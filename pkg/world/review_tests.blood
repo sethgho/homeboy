@@ -1,0 +1,134 @@
+namespace world
+
+// Five times the mass is the most that 4 small steps keep good: docs/physics.md, "Limits".
+test "A a sleeper with a small number that something heavy hits stays above the floor" {
+    let (w, g) = (World.new(), room())
+    let _ = w.box(stage.vec(8.0, -0.1, 8.0), stage.vec(0.3, 0.1, 0.3), NO_TURN, 1.0, 0)
+    run(mut w, g, 120)
+    assert w.bodies[0].sleeps()
+    let _ = w.box(stage.vec(8.0, -2.6, 8.0), stage.vec(0.3, 0.3, 0.3), NO_TURN, 5.0, 0)
+    w.kick(1, stage.vec(0.0, 8.0, 0.0))
+    let deep: f32 = -9.0
+    for _ in 0..60 { w.step(g, 1.0 / 60.0, 4); deep = std.f32.max(deep, w.bodies[0].at.y) }
+    assert deep < -0.08
+}
+test "A2 the same with the numbers the other way" {
+    let (w, g) = (World.new(), room())
+    let _ = w.box(stage.vec(2.0, -0.3, 2.0), stage.vec(0.3, 0.3, 0.3), NO_TURN, 5.0, 0)
+    let _ = w.box(stage.vec(8.0, -0.1, 8.0), stage.vec(0.3, 0.1, 0.3), NO_TURN, 1.0, 0)
+    run(mut w, g, 120)
+    w.bodies[0].at = stage.vec(8.0, -2.6, 8.0)
+    w.kick(0, stage.vec(0.0, 8.0, 0.0))
+    let deep: f32 = -9.0
+    for _ in 0..60 { w.step(g, 1.0 / 60.0, 4); deep = std.f32.max(deep, w.bodies[1].at.y) }
+    assert deep < -0.08
+}
+test "B a fast ball stays in a house with cells of half a metre" {
+    let g = Ground.new(16, 16, 0.5)
+    let w = World.new()
+    let _ = w.ball(stage.vec(4.0, -1.0, 4.0), 0.1, 1.0, 0)
+    w.kick(0, stage.vec(-45.0, 0.0, 0.0))
+    run(mut w, g, 30)
+    assert w.bodies[0].at.x > 0.0
+}
+test "B2 a fast ball stays in a house with cells of a metre" {
+    let g = Ground.new(16, 16, 1.0)
+    let w = World.new()
+    let _ = w.ball(stage.vec(8.0, -1.0, 8.0), 0.3, 1.0, 0)
+    w.kick(0, stage.vec(-58.0, 0.0, 0.0))
+    run(mut w, g, 30)
+    assert w.bodies[0].at.x > 0.0
+}
+test "C a box falls when the one under it is gone" {
+    let (w, g) = (World.new(), room())
+    for k in 0u64..2 { let _ = w.box(stage.vec(8.0, -0.25 - k.to_f32() * 0.5, 8.0), stage.vec(0.25, 0.25, 0.25), NO_TURN, 1.0, 0) }
+    run(mut w, g, 300)
+    assert w.bodies[1].sleeps()
+    w.remove(0)
+    run(mut w, g, 120)
+    assert w.bodies[1].at.y > -0.3
+}
+test "D a box that lands flat knocks one time" {
+    let (w, g) = (World.new(), room())
+    let _ = w.box(stage.vec(8.0, -2.0, 8.0), stage.vec(0.25, 0.25, 0.25), NO_TURN, 1.0, 0)
+    let most: u32 = 0
+    for _ in 0..120 { w.step(g, 1.0 / 60.0, 4); most = std.num.max(most, w.many_hits) }
+    assert most == 1
+}
+test "E a new light ball in the place of a heavy one lies still" {
+    let (w, g) = (World.new(), room())
+    let _ = w.ball(stage.vec(8.0, -0.2, 8.0), 0.2, 100.0, 0)
+    run(mut w, g, 20)
+    w.remove(0)
+    let _ = w.ball(stage.vec(8.0, -0.2, 8.0), 0.2, 0.1, 0)
+    let high: f32 = 0.0
+    for _ in 0..60 { w.step(g, 1.0 / 60.0, 4); high = std.f32.min(high, w.bodies[0].at.y) }
+    assert high > -0.3
+}
+test "F a box does not go through the corner of a wall" {
+    let (w, g) = (World.new(), room())
+    // One cell of wall, and a long box whose side comes at its corner.
+    g.wall(10, 8)
+    let _ = w.box(stage.vec(9.0, -0.3, 7.95), stage.vec(0.2, 0.2, 0.9), NO_TURN, 1.0, 0)
+    w.bodies[0].grip = 0.0
+    w.kick(0, stage.vec(3.0, 0.0, 0.0))
+    let far: f32 = 0.0
+    for _ in 0..60 { w.step(g, 1.0 / 60.0, 4); far = std.f32.max(far, w.bodies[0].at.x) }
+    assert far < 9.9
+}
+test "G a big box lies on a small block" {
+    let (w, g) = (World.new(), room())
+    let _ = g.block(stage.vec(7.8, -0.8, 7.8), stage.vec(8.2, 0.0, 8.2))
+    let _ = w.box(stage.vec(8.0, -1.5, 8.0), stage.vec(0.5, 0.1, 0.5), NO_TURN, 1.0, 0)
+    run(mut w, g, 200)
+    assert w.bodies[0].at.y < -0.7
+}
+
+// The findings of the helper that read the diff.
+test "H a ball that a hit makes fast does not go through a thin block" {
+    let (w, g) = (World.new(), room())
+    let _ = g.block(stage.vec(10.0, -1.0, 7.0), stage.vec(10.1, 0.0, 9.0))
+    let _ = w.ball(stage.vec(9.75, -0.2, 8.0), 0.2, 1.0, 0)
+    let _ = w.ball(stage.vec(8.0, -0.2, 8.0), 0.2, 8.0, 0)
+    w.kick(1, stage.vec(30.0, 0.0, 0.0))
+    let far: f32 = 0.0
+    for _ in 0..60 { w.step(g, 1.0 / 60.0, 4); far = std.f32.max(far, w.bodies[0].at.x) }
+    assert far < 10.0
+}
+test "I nothing goes faster than 60 metres a second, also after a hit" {
+    let (w, g) = (World.new(), room())
+    let _ = w.ball(stage.vec(8.0, -0.2, 8.0), 0.2, 0.1, 0)
+    let _ = w.ball(stage.vec(6.0, -0.2, 8.0), 0.2, 50.0, 0)
+    w.kick(1, stage.vec(60.0, 0.0, 0.0))
+    let most: f32 = 0.0
+    for _ in 0..30 { w.step(g, 1.0 / 60.0, 4); most = std.f32.max(most, w.bodies[0].go.long()) }
+    assert most <= 60.01
+}
+test "J a new body does not take the pushes of the one that was in its place" {
+    let (w, g) = (World.new(), room())
+    let _ = w.box(stage.vec(8.0, -0.3, 8.0), stage.vec(0.3, 0.3, 0.3), NO_TURN, 200.0, 0)
+    run(mut w, g, 60)
+    w.remove(0)
+    let _ = w.box(stage.vec(8.0, -0.31, 8.0), stage.vec(0.3, 0.3, 0.3), NO_TURN, 0.1, 0)
+    let high: f32 = 0.0
+    for _ in 0..60 { w.step(g, 1.0 / 60.0, 4); high = std.f32.min(high, w.bodies[0].at.y) }
+    assert high > -0.4
+}
+test "K a box with a turn that is not a number is refused" {
+    let w = World.new()
+    let nan = 0.0f32 / 0.0
+    assert w.box(stage.vec(8.0, -0.3, 8.0), stage.vec(0.3, 0.3, 0.3), Turn { x: nan, y: 0.0, z: 0.0, w: 1.0 }, 0.0, 0) == BODIES
+    assert w.many == 0 && w.faults == 1
+}
+test "L a fast ball stays in a house with cells of a quarter metre, and a kick of 300 too" {
+    let g = Ground.new(40, 40, 0.25)
+    let w = World.new()
+    let _ = w.ball(stage.vec(5.0, -1.0, 5.0), 0.1, 1.0, 0)
+    w.kick(0, stage.vec(55.0, 0.0, 0.0))
+    let _ = w.ball(stage.vec(9.7, -1.0, 3.0), 0.1, 1.0, 0)
+    w.kick(1, stage.vec(300.0, 0.0, 0.0))
+    for _ in 0..60 {
+        w.step(g, 1.0 / 60.0, 4)
+        for i in 0u64..2 { assert w.bodies[i].at.x > 0.0 && w.bodies[i].at.x < 10.0 }
+    }
+}

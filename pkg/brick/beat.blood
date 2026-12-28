@@ -1,0 +1,226 @@
+/// The beat of the panel. It shows a picture each 16.616 ms, and the call that shows one comes back on the beat. So the beat is our only clock: a second one makes a hitch each few seconds.
+/// After the beat we wait as long as the last pictures allow, and only then the buttons are read. So a press is as new as it can be when its picture is there.
+namespace brick
+
+pub const BEAT: i64 = 16616
+/// What stays free in each picture, for what we do not know.
+const SPARE: i64 = 4000
+/// A picture that was quick can be followed by a hard one, when a poster comes for example. So we plan at least this.
+const LEAST: i64 = 11000
+
+/// A late picture: which one, how long it took, what we had planned for it, how much too late it began, how long the panel took, and what came after that.
+@derive(Copy)
+struct Slow { at: u32, took: i64, plan: i64, over: i64, call: i64, after: i64 }
+const NOT_SLOW: Slow = Slow { at: 0, took: 0, plan: 0, over: 0, call: 0, after: 0 }
+
+@derive(Copy)
+pub struct Beat {
+    /// How many beats a picture has: 1 is 60 pictures in a second, and 2 is 30.
+    beats: i64,
+    at: i64,
+    /// When the work on this picture began, how long the last one took, and the longest one of the last time, which fades slowly.
+    begun: i64,
+    last: i64,
+    work: i64,
+    shown: u32,
+    late: u32,
+    /// The last late picture, and the one before it.
+    slow: Slow,
+    slow_before: Slow,
+    plan: i64,
+    /// How long we wanted to sleep, and how much longer it was.
+    sleep: i64,
+    over: i64,
+    /// When the picture was ready, and when the call that shows it came back.
+    ready_at: i64,
+    back_at: i64,
+    /// Of this second, for `bin/press cost:`.
+    count: u32,
+    sum: i64,
+    most: i64,
+    late_before: u32,
+    file: i32,
+    /// Of the whole game, for `played`: the pictures, the late ones, their time together, and the longest one.
+    all: u32,
+    all_late: u32,
+    all_took: i64,
+    longest: i64,
+    longest_before: i64,
+    /// The game stands still, so its pictures say nothing about what it costs.
+    still: bool,
+    /// The last beat kept its picture, and we slept through it. So the next picture begins at any place of a beat, and it can take one more to come out.
+    woke: bool,
+}
+
+pub fn Beat.new() -> Beat { Beat { beats: 1, at: 0, begun: 0, last: 0, work: 0, shown: 0, late: 0, slow: NOT_SLOW, slow_before: NOT_SLOW, sleep: 0, over: 0, ready_at: 0, back_at: 0, plan: 0, count: 0, sum: 0, most: 0, late_before: 0, file: -2, all: 0, all_late: 0, all_took: 0, longest: 0, longest_before: 0, still: false, woke: false } }
+
+/// After a rest, when the time says nothing.
+pub fn Beat.forget(mut b: Beat) {
+    b.at = 0
+    b.begun = 0
+}
+
+/// The menu stopped us for a question. The picture that we worked on then is not late, however long it took.
+fn Beat.rested(mut b: Beat) {
+    if b.late > 0 && b.slow.at == b.shown {
+        b.late = b.late - 1
+        if !b.still && b.all_late > 0 { b.all_late = b.all_late - 1 }
+        b.work = b.slow.plan
+        b.slow = b.slow_before
+    }
+    // Its time has the rest in it.
+    if b.all > 0 && !b.still {
+        b.all = b.all - 1
+        b.all_took = b.all_took - b.last
+        b.longest = b.longest_before
+    }
+    b.count = 0
+    b.sum = 0
+    b.most = 0
+    b.forget()
+}
+
+/// The start is over. How long a picture takes stays: the next one begins early enough.
+fn Beat.count_from_here(mut b: Beat) {
+    b.forget()
+    b.shown = 0
+    b.late = 0
+    b.late_before = 0
+    b.all = 0
+    b.all_late = 0
+    b.all_took = 0
+    b.longest = 0
+    b.longest_before = 0
+}
+
+/// The processor runs slower from now on, so all takes longer.
+fn Beat.slower(mut b: Beat, before: i64, now: i64) { if now > 0 && now < before { b.work = b.work * before / now } }
+
+/// The picture is ready and goes to the panel now.
+fn Beat.ready(mut b: Beat, now: i64) {
+    b.last = if b.begun == 0 { 0 } else { now - b.begun }
+    b.plan = b.work
+    b.ready_at = now
+    b.work = if b.last > b.work { b.last } else { b.work - (b.work - b.last) / 64 }
+}
+
+/// The next picture can take this long. So it begins early enough, also when the last ones were quick.
+pub fn Beat.expect(mut b: Beat, us: i64) { b.work = std.num.max(b.work, us) }
+
+/// The panel has the picture. Returns how long to sleep.
+fn Beat.shown_at(mut b: Beat, now: i64) -> i64 {
+    if b.at != 0 {
+        b.shown = b.shown + 1
+        if now - b.at > BEAT * b.beats + BEAT / 2 + (if b.woke { BEAT } else { 0 }) {
+            b.late = b.late + 1
+            if !b.still { b.all_late = b.all_late + 1 }
+            b.slow_before = b.slow
+            b.slow = Slow { at: b.shown, took: b.last, plan: b.plan, over: b.over, call: b.back_at - b.ready_at, after: now - b.back_at }
+            b.work = BEAT
+        }
+    }
+    b.woke = false
+    b.at = now
+    b.sleep = BEAT - SPARE - std.num.max(b.work, LEAST)
+    b.sleep
+}
+
+/// The work on the next picture begins now.
+fn Beat.begins(mut b: Beat, now: i64) {
+    b.begun = now
+    b.over = now - b.at - std.num.max(b.sleep, 0)
+}
+
+/// We slept through a beat that kept its picture. The sleep is no work, and no picture waited in it.
+fn Beat.wakes(mut b: Beat, now: i64) {
+    b.at = now
+    b.begun = now
+    b.woke = true
+}
+
+/// How long to wait when the panel did not wait for us, for example when it is off.
+fn Beat.too_early(b: Beat, now: i64) -> i64 { if b.at != 0 && now - b.at < BEAT / 2 { BEAT - (now - b.at) } else { 0 } }
+
+/// One line in memory, new each second. Returns the mean and the longest time of that second, and if a picture was late.
+fn Beat.tell(mut b: Beat) -> Option<(i64, i64, bool)> needs { Kernel } {
+    b.sum = b.sum + b.last
+    b.most = std.num.max(b.most, b.last)
+    b.count = b.count + 1
+    if !b.still {
+        b.all = b.all + 1
+        b.all_took = b.all_took + b.last
+        b.longest_before = b.longest
+        b.longest = std.num.max(b.longest, b.last)
+    }
+    if b.count < 60 { return .None }
+    if b.file == -2 { b.file = Kernel.open(c"/tmp/homeboy-cost", WRITE | CREATE | OWN, 0o644) }
+    let line = Line.new()
+    line.text("a picture takes ")
+    line.hundredths(b.sum / b.count.to_i64() / 10, 5)
+    line.text(" ms, at most ")
+    line.hundredths(b.most / 10, 5)
+    line.text(", of 16.62; ")
+    line.number((b.late - b.late_before).to_i64(), 3)
+    line.text(" late\n")
+    if b.file >= 0 { let _ = Kernel.write_at(b.file, line.bytes[0..line.used], 0) }
+    let second = (b.sum / b.count.to_i64(), b.most, b.late != b.late_before)
+    b.count = 0
+    b.sum = 0
+    b.most = 0
+    b.late_before = b.late
+    .Some(second)
+}
+
+/// What a whole game cost, as one line at the end of a file: its name, its version, the pictures, the late ones, and the mean and the longest time in microseconds. device/visit.sh brings it to the crib. It has no time of the day.
+fn Beat.played(b: Beat, game: [u8], version: u32) needs { Kernel } {
+    if b.all == 0 || game.len() == 0 || game.len() > 32 { return }
+    let line = Line.new()
+    for c in game { line.byte(c) }
+    for number in [version.to_i64(), b.all.to_i64(), b.all_late.to_i64(), b.all_took / b.all.to_i64(), b.longest] {
+        line.text(" ")
+        line.number(number, 1)
+    }
+    line.text("\n")
+    let file = Kernel.open(c"/tmp/homeboy-played", WRITE | CREATE | AT_END | OWN, 0o644)
+    if file < 0 { return }
+    // Not `write_at`: the C library of the handheld refuses it for a file that is open at its end, and the file stayed empty.
+    let _ = Kernel.write(file, line.bytes[0..line.used])
+    let _ = Kernel.close(file)
+}
+
+/// A line of text that needs no memory from the system, because it is made during a game.
+@derive(Copy)
+pub struct Line { bytes: [u8; 128], used: u64 }
+pub fn Line.new() -> Line { Line { bytes: [0; 128], used: 0 } }
+pub fn Line.byte(mut l: Line, b: u8) {
+    if l.used >= 127 { return }
+    l.bytes[l.used] = b
+    l.used = l.used + 1
+}
+pub fn Line.text(mut l: Line, text: str) { for i in 0..text.len() { l.byte(text.byte(i)) } }
+/// A number, with spaces before it until it is `wide`.
+pub fn Line.number(mut l: Line, value: i64, wide: u64) {
+    let digits = [32u8; 20]
+    let rest = std.num.max(value, 0)
+    let count: u64 = 0
+    loop {
+        digits[19 - count] = 48 + (rest % 10).to_u8()
+        rest = rest / 10
+        count = count + 1
+        if rest == 0 { break }
+    }
+    for i in 0..std.num.max(count, std.num.min(wide, 20)) { l.byte(digits[20 - std.num.max(count, std.num.min(wide, 20)) + i]) }
+}
+/// Hundredths, as `12.34`.
+pub fn Line.hundredths(mut l: Line, value: i64, wide: u64) {
+    l.number(value / 100, wide - 3)
+    l.text(".")
+    l.byte(48 + (value / 10 % 10).to_u8())
+    l.byte(48 + (value % 10).to_u8())
+}
+/// For a line in the log.
+pub fn Line.as_text(l: Line) -> str {
+    let out = ""
+    for i in 0..l.used { out.push_byte(l.bytes[i]) }
+    out
+}

@@ -1,0 +1,92 @@
+/// Can the menu draw over a game of the graphics chip? `over GAME ROUNDS [SECONDS]` does what the menu does for its panel, with the same calls: it starts the game, stops it, takes its picture from the panel, draws in front of it, and lets the game go on. Our menu must stand still. It writes how long each step took, and what the display driver says.
+/// The pictures that it took are `/tmp/over-1.ppm` and so on. If one is black, the menu cannot use it.
+namespace over
+
+@export("brick_put") pub fn put(px: [u32], mut page: [u32]) { brick.put(px, mut page) }
+
+fn say(text: str) needs { std.sys.Stdio } { try { std.sys.Stdio.write_out("$text\n")? } catch { _ => {} } }
+
+fn number(a: Vec<str>, at: u64, other: u64) -> u64 { if at < a.len() { std.num.parse_u64(a[at]) ?? other } else { other } }
+
+/// Lets the game play for so many milliseconds. False when it ended.
+fn plays(child: i32, ms: u64) -> bool needs { brick.Kernel } {
+    for _ in 0..ms / 10 {
+        if brick.over(child) == 1 { return false }
+        brick.sleep_us(10000)
+    }
+    true
+}
+
+/// How many dots are not black, in a hundred.
+fn lit(px: Vec<u32>) -> u64 {
+    let many: u64 = 0
+    for one in px { if one & 0xf0f0f0 != 0 { many += 1 } }
+    many * 100 / 786432
+}
+
+fn write(px: Vec<u32>, round: u64) needs { brick.Kernel } {
+    let out = std.bytes.of_str("P6\n1024 768\n255\n")
+    for one in px { for by in [0u32, 8, 16] { out.push(((one >> by) & 255).to_u8()) } }
+    let name = brick.Name.new()
+    name.text("/tmp/over-$round.ppm")
+    let _ = brick.write_file(name, out, 0o600)
+}
+
+fn run(game: brick.Name, rounds: u64, seconds: u64) needs { brick.Kernel, brick.Page, std.sys.Env, std.sys.Stdio, std.tasks.Tasks } {
+    let p = brick.Player.open(brick.Name.new())
+    if !p.works() { return say("no screen or no buttons") }
+    let st = stage.empty()
+    st.begin()
+    let behind = std.Vec.filled<u32>(786432, 0)
+    let child = brick.start(game, brick.Name.new(), brick.ALONE, p.pad)
+    if child < 0 { return say("the game does not start") }
+    brick.go_behind()
+    for round in 1..rounds + 1 {
+        if !plays(child, seconds * 1000) { return say("the game ended by itself in round $round") }
+        let from = brick.now_us()
+        brick.rest(child)
+        for _ in 0..50 { if brick.over(child) != 0 { break }; brick.sleep_us(1000) }
+        brick.go_first()
+        let stopped = brick.now_us()
+        p.screen.forget()
+        p.screen.take(mut behind)
+        let took = brick.now_us()
+        let longest: i64 = 0
+        for i in 0u32..seconds.to_u32() * 60 {
+            st.clear()
+            st.flat_ink(1, 0xff181410)
+            st.flat_ink(2, 0xffd2e8f2)
+            st.block(90.0, 90.0, 844.0, 300.0, stage.with(1).round(30.0))
+            st.write_mid(stage.Type.Sign, 512.0, 220.0, 90.0, "PANEL $round", stage.with(2))
+            st.block(162.0, 290.0, 700.0 * ((i % 120).to_f32() / 120.0) + 10.0, 40.0, stage.with(2).round(20.0))
+            st.close()
+            let begun = brick.now_us()
+            p.screen.show(st, [], behind)
+            if i > 4 { longest = std.num.max(longest, brick.now_us() - begun) }
+            if p.calls.stopped { break }
+        }
+        let end = brick.now_us()
+        say("round $round: stopped after ${(stopped - from) / 1000} ms, its picture taken in ${(took - stopped) / 1000} ms, ${lit(behind)} of 100 dots lit; the panel ran ${(end - took) / 1000} ms for ${seconds * 1000}, the longest picture ${longest / 1000} ms")
+        write(behind, round)
+        brick.go_behind()
+        brick.go_on_soon(child)
+    }
+    let alive = plays(child, seconds * 1000)
+    say(if alive { "the game still runs" } else { "the game ended by itself after the last round" })
+    let from = brick.now_us()
+    brick.stop(child)
+    say("the game was over ${(brick.now_us() - from) / 1000} ms after we asked")
+    p.close()
+}
+
+pub fn main() needs { std.sys.Stdio, std.sys.Env } {
+    provide { brick.Kernel, brick.Page, std.tasks.PoolTasks } {
+        let nothing = [0u32; 1]
+        put([], mut nothing)
+        let a = std.os.args()
+        if a.len() == 0 { return say("over GAME ROUNDS [SECONDS]") }
+        let game = brick.Name.new()
+        game.text(a[0])
+        run(game, number(a, 1, 3), std.num.clamp(number(a, 2, 4), 1, 30))
+    }
+}

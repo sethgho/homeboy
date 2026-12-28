@@ -1,0 +1,460 @@
+namespace brick
+
+fn event(kind: u8, code: u16, value: i32) -> [u8; 24] {
+    let e = [0u8; 24]
+    e[16] = kind
+    e[18] = (code & 255).to_u8()
+    e[19] = (code >> 8).to_u8()
+    for i in 0..4 { e[20 + i] = if value < 0 { 255 } else if i == 0 { value.to_u8() } else { 0 } }
+    e
+}
+
+const NOBODY: Pad = Pad { file: -1, held: 0, tapped: 0, pressed: 0, hidden: 0, start: false, used: false, sticks: [0; 4], middle: [0; 4], reach: [100; 4], told: 0 }
+
+test "the cross and the keys become bits, and a held key that repeats stays one" {
+    let p = NOBODY
+    p.note(event(3, 17, -1))
+    p.note(event(1, 305, 1))
+    assert p.held == 1 | 16
+    p.note(event(1, 305, 2))
+    assert p.held == 1 | 16
+    p.note(event(3, 17, 0))
+    p.note(event(1, 305, 0))
+    assert p.held == 0 && p.tapped == 1 | 16
+    // The kernel lost some.
+    assert p.note(event(0, 3, 0))
+    assert !p.note(event(0, 0, 0))
+}
+
+test "the left stick is the cross, and L2 goes in as a key" {
+    let p = NOBODY
+    p.note(event(3, 0, 90))
+    assert p.as_cross() == 8
+    p.note(event(3, 0, 10))
+    assert p.as_cross() == 0 && p.leans()[0] == 0
+    p.note(event(3, 1, 80))
+    assert p.as_cross() == 2
+    p.note(event(3, 2, 255))
+    assert p.held == 0x1000
+    p.note(event(3, 2, 0))
+    assert p.held == 0
+}
+
+test "START makes a pause, and START with L1 does not" {
+    let p = NOBODY
+    p.note(event(1, 315, 1))
+    assert !p.start
+    p.note(event(1, 315, 0))
+    assert p.start
+    p.start = false
+    p.note(event(1, 315, 1))
+    p.note(event(1, 310, 1))
+    p.note(event(1, 310, 0))
+    p.note(event(1, 315, 0))
+    assert !p.start
+}
+
+test "a wait on buttons that are gone still takes its time" {
+    provide { Kernel } {
+        for file in [-1i32, 999] {
+            let p = NOBODY
+            p.file = file
+            let from = now_us()
+            p.wait(20000)
+            assert now_us() - from >= 20000
+        }
+    }
+}
+
+test "the pictures begin as late as the work allows" {
+    let b = Beat.new()
+    b.shown_at(1000000)
+    b.begun = 1000000
+    b.ready(1004000)
+    assert b.last == 4000 && b.shown_at(1016616) == BEAT - SPARE - LEAST
+    assert b.late == 0 && b.shown == 1
+    // A long one: from now on we begin earlier, and slowly later again.
+    b.begun = 1016616
+    b.ready(1026616)
+    assert b.work == 10000
+    b.shown_at(1033232)
+    b.begun = 1033232
+    b.ready(1034232)
+    assert b.work < 10000 && b.work > 9000
+    b.shown_at(1066464)
+    assert b.late == 1 && b.work == BEAT
+}
+
+test "a question of the menu is no late picture" {
+    let b = Beat.new()
+    b.shown_at(1000000)
+    b.begun = 1000000
+    b.ready(1004000)
+    b.shown_at(1016616)
+    b.begun = 1016616
+    b.ready(5016616)
+    b.shown_at(5020000)
+    assert b.late == 1
+    b.rested()
+    assert b.late == 0 && b.all_late == 0 && b.work < BEAT / 2
+}
+
+test "a beat that kept its picture is no work, and the picture after it can come one beat later" {
+    let b = Beat.new()
+    b.shown_at(1000000)
+    b.begins(1000000)
+    b.ready(1000400)
+    b.shown_at(1000400)
+    b.wakes(1016000)
+    // Nothing changed again: only the look at it counts, and not the sleep.
+    b.ready(1016400)
+    assert b.last == 400
+    b.shown_at(1016400)
+    b.wakes(1032000)
+    b.ready(1036000)
+    b.shown_at(1032000 + 2 * BEAT)
+    assert b.late == 0 && b.last == 4000
+    // The next one has one beat again, as all in a motion.
+    b.begins(1032000 + 2 * BEAT)
+    b.ready(1070000)
+    b.shown_at(1032000 + 4 * BEAT)
+    assert b.late == 1
+    // One that takes too long after a sleep is late all the same.
+    b.wakes(2000000)
+    b.shown_at(2000000 + 3 * BEAT)
+    assert b.late == 2
+}
+
+test "a late picture in the panel is no fault of the game" {
+    let b = Beat.new()
+    b.shown_at(1000000)
+    b.shown_at(1050000)
+    b.still = true
+    for i in 1..20 { b.shown_at(1050000 + i.to_i64() * 50000) }
+    assert b.late == 20 && b.all_late == 1
+}
+
+test "a game whose file is gone from the shelf knows it" {
+    assert is_gone(stage.bytes("/mnt/SDCARD/homeboy/shelf/OWL.run (deleted)")[0..43]) && !is_gone(stage.bytes("/mnt/SDCARD/homeboy/older/OWL-5.run")[0..35]) && !is_gone([])
+    provide { Kernel } { assert !own_file_gone() }
+}
+
+test "a panel that is off does not make us run without a rest" {
+    let b = Beat.new()
+    b.shown_at(1000000)
+    assert b.too_early(1000100) == BEAT - 100
+    assert b.too_early(1016600) == 0
+}
+
+test "nobody asks the sound near the end of a block" {
+    assert near_the_end_of_a_block(10000, 1808, 0)
+    assert near_the_end_of_a_block(10000, 1908, 0)
+    assert near_the_end_of_a_block(10000, 1720, 0)
+    assert !near_the_end_of_a_block(10000, 2100, 0)
+    // The time goes on: 2 ms are 96.
+    assert near_the_end_of_a_block(10000, 2100, 2000)
+}
+
+test "the sound device gets the shape that the driver likes" {
+    let h = hardware(48000, 8192, 16384)
+    assert std.mem.size_of<Hard>() == 608 && std.mem.size_of<Soft>() == 136 && std.mem.size_of<Shape>() == 160
+    assert h.ranges[5].min == 8192 && h.ranges[9].max == 16384 && h.ranges[3].min == 48000 && h.ranges[2].max == 2
+}
+
+test "a line has numbers without memory from the system" {
+    let l = Line.new()
+    l.hundredths(870, 5)
+    l.text(" ms ")
+    l.number(7, 3)
+    l.number(123456, 1)
+    let want = " 8.70 ms   7123456"
+    assert l.used == want.len()
+    for i in 0..want.len() { assert l.bytes[i] == want.byte(i) }
+}
+
+test "a file has a name without its folder and its ending" {
+    let n = Name.new()
+    n.text("/mnt/SDCARD/homeboy/shelf/NIGHT-OWL.run")
+    let stem = Name.new()
+    stem.add(n.stem())
+    let want = Name.new()
+    want.text("NIGHT-OWL")
+    assert stem.same(want) && !stem.same(n)
+}
+
+test "the battery says it one time for each step" {
+    let s = Signs { memory: 0, seen: [0; 2], sign: Sign.None, since: 0, looked: 0, said: 0, percent: 100, news: [0; 128], news_at: 0 }
+    assert !s.gets_low(Battery { percent: 11, charges: false })
+    assert s.gets_low(Battery { percent: 10, charges: false })
+    assert !s.gets_low(Battery { percent: 8, charges: false })
+    assert s.gets_low(Battery { percent: 5, charges: false })
+    assert !s.gets_low(Battery { percent: 5, charges: false })
+    assert !s.gets_low(Battery { percent: 4, charges: true })
+    assert s.gets_low(Battery { percent: 4, charges: false })
+}
+
+test "red and blue change places for the panel" {
+    let page = [0u32; 16]
+    put([0xff112233u32; 16], mut page)
+    assert page[0] == 0xff332211 && page[15] == 0xff332211
+}
+
+test "the processor runs as fast as the pictures need" {
+    assert wanted(6000, 7000, 1200000) == 1200000
+    assert wanted(10000, 11000, 1200000) == 1416000
+    assert wanted(9000, 16000, 1200000) == 1800000
+    assert wanted(16000, 16000, 2000000) == 2000000
+    assert wanted(4000, 5000, 2000000) == 1200000
+}
+
+test "a game stands still in the dark, and goes on after A or START" {
+    let p = Pause { still: false, soon: 0 }
+    p.next(false, false, false, false, 4)
+    assert !p.still
+    p.next(true, false, false, false, 4)
+    assert p.still
+    p.next(false, false, false, false, 0)
+    assert p.still
+    p.next(false, false, false, false, 16)
+    assert !p.still
+    // A question of a friend.
+    p.next(false, true, false, false, 0)
+    // START and L change the brightness, and the game waits.
+    p.next(false, false, false, false, 512)
+    p.next(false, false, false, false, 1024)
+    assert p.still
+    p.next(false, false, false, true, 0)
+    assert !p.still
+    p.next(false, false, false, true, 0)
+    assert p.still
+}
+
+test "after the panel a game goes on by itself" {
+    let p = Pause { still: false, soon: 0 }
+    p.next(false, true, true, false, 0)
+    let count: u32 = 0
+    while p.still && count < 1000 {
+        p.next(false, false, false, false, 0)
+        count = count + 1
+    }
+    assert count == SOON - 1
+    // Not when the handheld sleeps in the middle of it.
+    p.next(false, true, true, false, 0)
+    p.next(true, false, false, false, 0)
+    for _ in 0..200 { p.next(false, false, false, false, 0) }
+    assert p.still
+}
+
+test "a driver that says dark for ever does not lock the buttons" {
+    let l = Light { file: -1, dark: false, count: 0, since: 0 }
+    l.says(true, 1000)
+    assert l.dark
+    l.says(true, 15000)
+    assert l.dark
+    l.says(true, 22000)
+    assert !l.dark
+    l.says(false, 23000)
+    l.says(true, 24000)
+    assert l.dark
+}
+
+test "the words are between the quotes, and only plain letters go on" {
+    let said = "{\"lang\": \"\", \"text\": \" I say \\\"hop\\\", ok?\", \"tokens\":[]}"
+    let out = [0u8; 160]
+    let size = find_words(stage.bytes(said), mut out)
+    let want = "I say \"hop\", ok?"
+    assert size == want.len()
+    for i in 0..size { assert out[i] == want.byte(i) }
+    assert find_words(stage.bytes("{}"), mut out) == 0
+    let small = [0u8; 5]
+    assert find_words(stage.bytes(said), mut small) == 5
+}
+
+test "a quiet voice gets loud, round the middle, and silence stays quiet" {
+    let heard = [100i16, 1100, -900, 100]
+    even(mut heard)
+    assert heard[0] == 0 && heard[1] == 16000 && heard[2] == -16000
+    let loud = [32767i16, -32768]
+    even(mut loud)
+    assert loud[0] <= 24100 && loud[0] > 23000 && loud[1] < -23000
+    let none: [i16; 2] = [5, 5]
+    even(mut none)
+    assert none[0] == 0
+}
+
+test "the head of the sound file says 16000 numbers in a second and how many there are" {
+    let head = wave_head(1000)
+    assert head[0] == 82 && head[12] == 102 && head[16] == 16 && head[20] == 1 && head[22] == 1
+    assert head[24].to_u32() + head[25].to_u32() * 256 == 16000
+    assert head[32] == 2 && head[34] == 16 && head[36] == 100 && head[39] == 97
+    assert head[40].to_u32() + head[41].to_u32() * 256 == 2000 && head[4].to_u32() + head[5].to_u32() * 256 == 2036
+    assert both([255, 255, 1, 0]) == 0 && both([0, 128, 0, 128]) == -32768
+}
+
+test "the sign is the one of the paper on SipHash, and each change gives another one" {
+    let s = secret_of(stage.bytes("000102030405060708090a0b0c0d0e0f")[0..32])
+    assert s.good
+    let bytes = [0u8; 15]
+    for i in 0..15 { bytes[i] = i.to_u8() }
+    assert s.sign(0, bytes) == 0xa129ca6149be45e5
+    assert s.sign(0, []) == 0x726fdb47dd0e0e31
+    let good = s.sign(from_whom(1, 27), bytes)
+    assert s.sign(from_whom(2, 27), bytes) != good && s.sign(from_whom(1, 28), bytes) != good
+    bytes[7] = 9
+    assert s.sign(from_whom(1, 27), bytes) != good
+    let other = secret_of(stage.bytes("000102030405060708090a0b0c0d0e1f")[0..32])
+    bytes[7] = 7
+    assert other.sign(from_whom(1, 27), bytes) != good
+}
+
+test "a key with a wrong letter or a wrong length is no key" {
+    assert !secret_of(stage.bytes("000102030405060708090a0b0c0d0e0g")[0..32]).good
+    assert !secret_of(stage.bytes("0001")[0..4]).good
+}
+
+test "a file has a size until it is taken away" {
+    let name = Name.new()
+    name.text("/tmp/homeboy-brick-test")
+    provide { Kernel } {
+        assert write_file(name, [1u8, 2, 3], 0o600)
+        assert size_at(name) == 3
+        remove(name)
+        assert size_at(name) == -1
+    }
+}
+
+test "the time in the panel and at rest is no cost of a game" {
+    let b = Beat.new()
+    provide { Kernel } {
+        for took in [9000i64, 11000, 60000000] { b.last = took; let _ = b.tell() }
+        b.rested()
+        b.still = true
+        b.last = 1000
+        let _ = b.tell()
+    }
+    assert b.all == 2 && b.all_took == 20000 && b.longest == 11000
+}
+
+test "each game writes one line with what all its pictures cost" {
+    let name = Name.new()
+    name.text("/tmp/homeboy-played")
+    let b = Beat.new()
+    b.all = 4000
+    b.all_late = 12
+    b.all_took = 36000000
+    b.longest = 15250
+    provide { Kernel } {
+        remove(name)
+        b.played(stage.bytes("OWL")[0..3], 5)
+        b.played(stage.bytes("DODGE-2")[0..7], 2)
+        // The menu has no name, and a game that showed nothing says nothing.
+        b.played([], 1)
+        Beat.new().played(stage.bytes("OWL")[0..3], 5)
+        let out = [0u8; 128]
+        let size = read_file(name, mut out)
+        remove(name)
+        assert same_bytes(out[0..size], stage.bytes("OWL 5 4000 12 9000 15250\nDODGE-2 2 4000 12 9000 15250\n")[0..size]) && size == 54
+    }
+}
+
+test "a lens covers the whole film, and each dot of the screen has its parts" {
+    let l = Lens.new()
+    for (film, many) in [(256u64, 1024u64), (320, 1024), (240, 960), (160, 800), (512, 1024)] {
+        l.set(film, 144, many, 720)
+        assert l.across[0] == 0
+        let last = many - 1
+        assert l.across[last].to_u64() + (if l.across_next[last] > 0 { 1 } else { 0 }) == film - 1
+        // What all dots of the screen show of each dot of the film is as much as of the others.
+        let shown = [0u32; 512]
+        for x in 0..many {
+            let at = l.across[x].to_u64()
+            let next = l.across_next[x].to_u32()
+            shown[at] = shown[at] + 256 - next
+            if next > 0 { shown[at + 1] = shown[at + 1] + next }
+        }
+        let each = (many * 256 / film).to_u32()
+        for i in 0..film { assert shown[i] + 3 >= each && shown[i] <= each + 3 }
+    }
+}
+
+test "a band of a film has the darkness around it, and blends two lines where it must" {
+    let l = Lens.new()
+    l.set(160, 144, 800, 720)
+    let film = std.Vec.filled<u32>(FILM, 0xffffffff)
+    let px = [0u32; 8192]
+    l.band(film, 0, mut px)
+    for p in px { assert p == 0xff000000 }
+    l.band(film, 48, mut px)
+    assert px[111] == 0xff000000 && px[112] == 0xffffffff && px[911] == 0xffffffff && px[912] == 0xff000000
+    l.set(256, 224, 1024, 768)
+    for x in 0..512 { film[512 + x] = 0xff000000 }
+    l.band(film, 0, mut px)
+    // Line 3 of the screen is where line 0 of the film ends and line 1 begins.
+    assert px[0] == 0xffffffff && px[4096] == 0xff000000
+    let mixed = px[3072] & 255
+    assert mixed > 90 && mixed < 130
+}
+
+test "the end of a cart says which machine plays it" {
+    let cart = std.Vec.filled<u8>(700, 0)
+    let (_, none) = sort_of(cart)
+    assert none == 0
+    cart[12] = 103
+    cart[13] = 98
+    cart[20] = 12
+    for i in 0..8 { cart[28 + i] = TAPE_MARK[i] }
+    let (sort, size) = sort_of(cart)
+    assert size == 12 && is_sort(sort, "gb") && !is_sort(sort, "gba") && !is_sort(sort, "g")
+}
+
+test "at 30 a picture has two beats, and only the third makes it late" {
+    let b = Beat.new()
+    b.beats = 2
+    let now: i64 = 1000000
+    let _ = b.shown_at(now)
+    for _ in 0..5 { now += BEAT * 2; let _ = b.shown_at(now) }
+    assert b.shown == 5 && b.late == 0
+    now += BEAT * 3
+    let _ = b.shown_at(now)
+    assert b.late == 1
+    b.beats = 1
+    now += BEAT * 2
+    let _ = b.shown_at(now)
+    assert b.late == 2
+}
+
+test "the loudspeaker is off only for the switch and at volume 0" {
+    assert wants_cut(true, 12)
+    assert wants_cut(false, 0)
+    assert !wants_cut(false, 1)
+    // Nobody can say the volume.
+    assert !wants_cut(false, -1)
+}
+
+test "headphones that take the sound keep it, and a pipe that stands gives it back to the speaker" {
+    let p = NO_PHONES
+    p.moved_at = 1000
+    // Each picture finds less than it left.
+    for i in 0u32..100 {
+        assert !p.stands(1000 + i * 17, 400, false)
+        p.left = p.left + 800
+    }
+    let now: u32 = 1000 + 99 * 17
+    assert p.stands(now + 17, 1200, false) == false && !p.stands(now + 400, 1200, false)
+    assert p.stands(now + 401, 1200, false)
+    // The program stood still behind the panel, and nobody could write.
+    assert !p.stands(now + 9000, 1200, true) && !p.stands(now + 9400, 1200, false) && p.stands(now + 9401, 1200, false)
+    // An empty pipe is one that somebody reads.
+    assert !p.stands(now + 20000, 0, false) && !p.stands(now + 30000, 0, false)
+}
+
+test "the volume of the headphones goes from nothing to all of it" {
+    let p = NO_PHONES
+    for (volume, want) in [(0u32, 0i32), (10, -8192), (20, -32768), (99, -32768)] {
+        p.volume = volume
+        assert p.loud(-32768) == want
+    }
+    // The switch at the side.
+    p.quiet = true
+    assert p.loud(-32768) == 0 && p.loud(32767) == 0
+}

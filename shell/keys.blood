@@ -1,0 +1,97 @@
+/// The buttons of the handheld: the one name of each, where it is, and what it does. The settings show them on a model, and every text about the handheld uses these names.
+/// The places are in millimeters from the top left corner of the front, as measured from photos.
+namespace shell
+
+/// Which side of the handheld a button is on.
+@derive(Copy)
+enum Face { Front, Left, Right, Back }
+
+struct Key { bits: u32, name: str, does: str, side: Face, x: f32, y: f32 }
+
+const KEYS: [Key; 21] = [
+    Key { bits: pixels.VOLUP, name: "VOLUME +", does: "Louder", side: Face.Left, x: 0.0, y: 17.0 },
+    Key { bits: pixels.VOLDOWN, name: "VOLUME -", does: "Quieter", side: Face.Left, x: 0.0, y: 28.0 },
+    Key { bits: pixels.HOME, name: "HOME", does: "Write to Homeboy", side: Face.Left, x: 0.0, y: 47.0 },
+    Key { bits: 15, name: "CROSS", does: "Moves", side: Face.Front, x: 16.5, y: 80.0 },
+    Key { bits: pixels.L3, name: "LEFT STICK", does: "Moves. L3 when you press it", side: Face.Front, x: 24.5, y: 105.0 },
+    Key { bits: pixels.SWITCH, name: "SWITCH", does: "Sound off and on", side: Face.Right, x: 86.0, y: 23.0 },
+    Key { bits: 0, name: "POWER", does: "Sleep. Hold it for off", side: Face.Right, x: 86.0, y: 39.0 },
+    Key { bits: pixels.X, name: "X", does: "Favorites", side: Face.Front, x: 69.0, y: 74.0 },
+    Key { bits: pixels.A, name: "A", does: "Open, and yes", side: Face.Front, x: 77.0, y: 82.0 },
+    Key { bits: pixels.B, name: "B", does: "No, and back", side: Face.Front, x: 69.0, y: 90.0 },
+    Key { bits: pixels.Y, name: "Y", does: "Grid or list", side: Face.Front, x: 61.0, y: 82.0 },
+    Key { bits: pixels.R3, name: "RIGHT STICK", does: "R3 when you press it", side: Face.Front, x: 61.5, y: 105.0 },
+    Key { bits: pixels.F1, name: "F1", does: "For games", side: Face.Front, x: 36.5, y: 73.5 },
+    Key { bits: pixels.F2, name: "F2", does: "For games", side: Face.Front, x: 49.5, y: 73.5 },
+    Key { bits: pixels.MENU, name: "MENU", does: "Pause, and Homeboy", side: Face.Front, x: 32.5, y: 123.5 },
+    Key { bits: pixels.SELECT, name: "SELECT", does: "Settings, in a game too", side: Face.Front, x: 43.0, y: 123.5 },
+    Key { bits: pixels.START, name: "START", does: "Play, pause, send", side: Face.Front, x: 53.5, y: 123.5 },
+    Key { bits: pixels.L1, name: "L1", does: "Tab. With START: darker", side: Face.Back, x: 9.0, y: 62.0 },
+    Key { bits: pixels.L2, name: "L2", does: "For games", side: Face.Back, x: 24.0, y: 62.0 },
+    Key { bits: pixels.R2, name: "R2", does: "Say the name of a game", side: Face.Back, x: 62.0, y: 62.0 },
+    Key { bits: pixels.R1, name: "R1", does: "Tab. With START: lighter", side: Face.Back, x: 77.0, y: 62.0 },
+]
+
+/// The body of the handheld and its buttons have inks of their own.
+const BODY: u32 = 9
+const CAP: u32 = 10
+const GLASS: u32 = 11
+/// What is lit: the rings of the sticks, F1 and F2, and the bar at the back.
+const LAMP: u32 = 12
+
+/// One long in the world is 25 millimeters. So a front that is 9 away is 4.4 dots for each millimeter.
+const MM: f32 = 0.04
+
+fn Shell.dress_model(s: Shell, mut st: stage.Stage) {
+    let black = is_second(s.link.me)
+    st.color_ink(LAMP, if s.desk.facts.lights == 0 { 0xff90989c } else { LAMPS[(s.desk.facts.color % 8).to_u64()] })
+    for i in 0u32..8 { st.flat_ink(LAMP_INKS + i, LAMPS[i.to_u64()]) }
+    st.color_ink(BODY, if black { 0xff3a332e } else { 0xffe6eef2 })
+    st.color_ink(CAP, if black { 0xff201b18 } else { 0xffb8c4c8 })
+    st.color_ink(GLASS, 0xff181410)
+}
+
+/// A place on the handheld, in millimeters. `z` is 0 on the front and goes to 22 at the back.
+fn on_model(at: stage.Place, x: f32, y: f32, z: f32) -> stage.Place { at.part((x - 43.0) * MM, (y - 65.0) * MM, (z - 11.0) * MM) }
+
+fn cuboid(mut st: stage.Stage, at: stage.Place, x: f32, y: f32, z: f32, wide: f32, high: f32, deep: f32, ink: u32) {
+    st.shape(stage.box(wide * MM, high * MM, deep * MM, ink), on_model(at, x, y, z))
+}
+
+/// Something round that stands `high` out of the front.
+fn coin(mut st: stage.Stage, at: stage.Place, x: f32, y: f32, radius: f32, high: f32, ink: u32) {
+    let r = radius * MM
+    let h = high * MM
+    let line = [(0.0f32, -h, ink), (r * 0.86, -h, ink), (r, -h * 0.8, ink), (r, 0.0, ink)]
+    st.shape(stage.lathe(line, 16), on_model(at, x, y, 0.0).nod(1.5707963))
+}
+
+fn key_ink(raw: u32, bits: u32, plain: u32) -> u32 { if bits != pixels.SWITCH && raw & bits != 0 { RED } else { plain } }
+
+/// The whole handheld. A button that is down is red and goes in. `sticks` are from -100 to 100: left x and y, then right x and y.
+fn draw_model(mut st: stage.Stage, at: stage.Place, raw: u32, sticks: [i32; 4]) {
+    // The thin part with the screen, and the thick part behind the buttons.
+    st.shape(stage.slab(86.0 * MM, 130.0 * MM, 10.0 * MM, 5.0 * MM, 1.0 * MM, BODY, BODY), on_model(at, 43.0, 65.0, 5.0))
+    st.shape(stage.slab(86.0 * MM, 66.0 * MM, 12.0 * MM, 6.0 * MM, 2.0 * MM, BODY, BODY), on_model(at, 43.0, 97.0, 15.5))
+    cuboid(mut st, at, 43.0, 33.5, 0.0, 82.0, 62.0, 0.6, GLASS)
+    // The cross: each arm goes in for itself.
+    cuboid(mut st, at, 16.5, 80.0, 0.0, 6.4, 6.4, 4.0, CAP)
+    for (bit, x, y) in [(pixels.UP, 0.0f32, -6.3f32), (pixels.DOWN, 0.0, 6.3), (pixels.LEFT, -6.3, 0.0), (pixels.RIGHT, 6.3, 0.0)] {
+        cuboid(mut st, at, 16.5 + x, 80.0 + y, if raw & bit != 0 { 1.0 } else { 0.0 }, 6.2, 6.2, 4.0, key_ink(raw, bit, CAP))
+    }
+    for i in [7u64, 8, 9, 10] { coin(mut st, at, KEYS[i].x, KEYS[i].y, 3.9, if raw & KEYS[i].bits != 0 { 1.0 } else { 2.4 }, key_ink(raw, KEYS[i].bits, CAP)) }
+    for i in [14u64, 15, 16] { coin(mut st, at, KEYS[i].x, KEYS[i].y, 2.5, if raw & KEYS[i].bits != 0 { 0.5 } else { 1.2 }, key_ink(raw, KEYS[i].bits, CAP)) }
+    for (i, lean) in [(4u64, 0u64), (11, 2)] {
+        let k = KEYS[i]
+        coin(mut st, at, k.x, k.y, 8.2, 0.8, LAMP)
+        coin(mut st, at, k.x + sticks[lean].to_f32() * 0.03, k.y + sticks[lean + 1].to_f32() * 0.03, 6.8, if raw & k.bits != 0 { 3.0 } else { 5.0 }, key_ink(raw, k.bits, CAP))
+    }
+    for i in [12u64, 13] { cuboid(mut st, at, KEYS[i].x, KEYS[i].y, 0.0, 8.0, 2.8, 1.6, key_ink(raw, KEYS[i].bits, LAMP)) }
+    // The sides.
+    for (i, high) in [(0u64, 8.0f32), (1, 8.0), (2, 7.0)] { cuboid(mut st, at, if raw & KEYS[i].bits != 0 { 0.4 } else { 0.0 }, KEYS[i].y, 5.0, 2.4, high, 4.4, key_ink(raw, KEYS[i].bits, CAP)) }
+    cuboid(mut st, at, 86.0, 23.0 + (if raw & pixels.SWITCH != 0 { 1.5 } else { -1.5 }), 5.0, 3.0, 5.0, 3.6, key_ink(raw, pixels.SWITCH, CAP))
+    cuboid(mut st, at, 86.0, 39.0, 5.0, 2.4, 6.5, 4.0, MINE)
+    // The ledge at the back, with the four keys and the socket between them.
+    for (i, wide) in [(17u64, 17.0f32), (18, 11.0), (19, 11.0), (20, 17.0)] { cuboid(mut st, at, KEYS[i].x, if raw & KEYS[i].bits != 0 { 62.6 } else { 61.4 }, 16.0, wide, 7.0, 10.0, key_ink(raw, KEYS[i].bits, CAP)) }
+    cuboid(mut st, at, 43.0, 7.0, 10.2, 40.0, 4.0, 1.0, LAMP)
+}

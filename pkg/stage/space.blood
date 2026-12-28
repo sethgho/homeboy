@@ -1,0 +1,62 @@
+/// Places and turns.
+namespace stage
+
+@repr(C) @derive(Copy)
+pub struct Vec3 { pub x: f32, pub y: f32, pub z: f32 }
+
+pub fn vec(x: f32, y: f32, z: f32) -> Vec3 { Vec3 { x, y, z } }
+pub fn Vec3.plus(a: Vec3, b: Vec3) -> Vec3 { Vec3 { x: a.x + b.x, y: a.y + b.y, z: a.z + b.z } }
+pub fn Vec3.minus(a: Vec3, b: Vec3) -> Vec3 { Vec3 { x: a.x - b.x, y: a.y - b.y, z: a.z - b.z } }
+pub fn Vec3.times(a: Vec3, n: f32) -> Vec3 { Vec3 { x: a.x * n, y: a.y * n, z: a.z * n } }
+pub fn Vec3.dot(a: Vec3, b: Vec3) -> f32 { a.x * b.x + a.y * b.y + a.z * b.z }
+pub fn Vec3.cross(a: Vec3, b: Vec3) -> Vec3 { Vec3 { x: a.y * b.z - a.z * b.y, y: a.z * b.x - a.x * b.z, z: a.x * b.y - a.y * b.x } }
+pub fn Vec3.long(a: Vec3) -> f32 { std.f32.sqrt(a.dot(a)) }
+/// The same direction, one long. Nothing stays nothing.
+pub fn Vec3.one_long(a: Vec3) -> Vec3 {
+    let l = a.long()
+    if l > 0.0 { a.times(1.0 / l) } else { a }
+}
+
+/// Where a thing is, how it is turned and how big it is. The three directions are those of the thing: its right, its down and its away.
+@repr(C) @derive(Copy)
+pub struct Place { pub spot: Vec3, pub right: Vec3, pub down: Vec3, pub away: Vec3 }
+
+pub fn Place.at(x: f32, y: f32, z: f32) -> Place {
+    Place { spot: vec(x, y, z), right: vec(1.0, 0.0, 0.0), down: vec(0.0, 1.0, 0.0), away: vec(0.0, 0.0, 1.0) }
+}
+
+/// Turns round the axis from top to bottom. Angles are in radians.
+pub fn Place.turn(p: Place, angle: f32) -> Place {
+    let (s, c) = std.f32.sin_cos(angle)
+    Place { right: p.right.times(c).minus(p.away.times(s)), away: p.away.times(c).plus(p.right.times(s)), ..p }
+}
+
+/// Nods: round the axis from left to right.
+pub fn Place.nod(p: Place, angle: f32) -> Place {
+    let (s, c) = std.f32.sin_cos(angle)
+    Place { down: p.down.times(c).plus(p.away.times(s)), away: p.away.times(c).minus(p.down.times(s)), ..p }
+}
+
+/// Rolls: round the axis that points away.
+pub fn Place.roll(p: Place, angle: f32) -> Place {
+    let (s, c) = std.f32.sin_cos(angle)
+    Place { right: p.right.times(c).plus(p.down.times(s)), down: p.down.times(c).minus(p.right.times(s)), ..p }
+}
+
+pub fn Place.size(p: Place, wide: f32, high: f32, deep: f32) -> Place {
+    Place { right: p.right.times(wide), down: p.down.times(high), away: p.away.times(deep), ..p }
+}
+
+/// From the numbers of the thing to those of the world.
+pub fn Place.out(p: Place, v: Vec3) -> Vec3 {
+    p.spot.plus(p.right.times(v.x)).plus(p.down.times(v.y)).plus(p.away.times(v.z))
+}
+
+/// A place on the thing, turned as the thing is: a wheel on a car.
+pub fn Place.part(p: Place, x: f32, y: f32, z: f32) -> Place { Place { spot: p.out(vec(x, y, z)), ..p } }
+
+/// From the world to what the eye sees. Only for a place with no size.
+pub fn Place.into(p: Place, v: Vec3) -> Vec3 {
+    let d = v.minus(p.spot)
+    vec(d.dot(p.right), d.dot(p.down), d.dot(p.away))
+}

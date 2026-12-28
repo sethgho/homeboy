@@ -1,0 +1,159 @@
+/// Puts one picture of the menu together: the shelf, a page over it, or two players and the game that flies between them.
+namespace shell
+
+/// Seconds since the menu began. It goes round after an hour, because small numbers move more smoothly.
+fn Shell.seconds(s: Shell, now: u32) -> f32 { (since(now, s.born) % 3600000).to_f32() / 1000.0 }
+
+/// The host draws the cartridges of `rack` itself, where the stage has its split.
+pub fn Shell.use_solid(mut s: Shell, there: bool) { s.solid = there }
+
+pub fn Shell.draw(mut s: Shell, now: u32, mut st: stage.Stage) {
+    let t = s.seconds(now)
+    let near = s.link.near(now)
+    st.clear()
+    // Over a game the host has its picture behind the panel.
+    if s.shows_side() && s.side.picture { return s.draw_side(now, t, mut st) }
+    if s.hides_shelf() { return s.draw_desk(now, t, mut st) }
+    s.draw_shelf(now, t, near, mut st)
+    if s.shows_side() { s.draw_side(now, t, mut st) }
+}
+
+/// Which one of the two persons has the game now: 0 for me and 1 for the friend, and all between them while it flies.
+fn Shell.flown(s: Shell) -> f32 {
+    let part = s.link.percent().to_f32() / 100.0
+    match s.link.phase {
+        link.Phase.Giving => part,
+        link.Phase.Taking => 1.0 - part,
+        link.Phase.Given | link.Phase.Has => 1.0,
+        link.Phase.Taken => 0.0,
+        link.Phase.Asked | link.Phase.Ready | link.Phase.Newer | link.Phase.Broken | link.Phase.Lost => 0.5,
+        _ => 0.0,
+    }
+}
+
+const GIVE_Y: f32 = 312.0
+
+/// The cartridges of a give: the two persons, and the game over them.
+fn Shell.put_given(s: Shell, mut out: rack.Rack) {
+    let come = 1.0 - s.away
+    for side in 0u32..2 {
+        // Mine is at the left.
+        let me_there = side == 0
+        let is = if me_there { 1 - players.other(s.link.me) } else { players.other(s.link.me) }
+        let far = if me_there { -1.0 } else { 1.0 }
+        let name = [0u8; 16]
+        let words = players.LOUD[is]
+        for i in 0..words.len() { name[i] = words.byte(i) }
+        out.put(rack.Cart {
+            slot: if is == 1 { rack.TWO } else { rack.ONE }, form: rack.HOMEBOY, color: if is == 1 { rack.CYAN } else { rack.PINK }, name, number: is.to_u32() + 1,
+            x: 512.0 + far * (278.0 + come * 500.0), y: GIVE_Y, wide: 410.0, lift: 8.0, turn: far * -0.05, nod: 0.0, roll: 0.0, light: 1.0, bare: false,
+        })
+    }
+    let i = s.find(s.link.title)
+    let known = i != 99
+    let slot = if known { s.shelf[i.to_u64()] } else { plain_slot(s.link.title, s.link.size, s.link.sum) }
+    let name = capitals(slot.shown)
+    let short = [0u8; 16]
+    for k in 0..16 { short[k] = name[k] }
+    let at = s.flown_now
+    let t = s.seconds(s.now)
+    let arc = std.f32.sin(at * 3.1415927)
+    let color = if known { s.board.colors[i.to_u64()] } else { NOBODY }
+    let fails = match s.link.phase { link.Phase.Refused | link.Phase.Newer | link.Phase.Broken | link.Phase.Lost => true, _ => false }
+    out.put(rack.Cart {
+        slot: if known { i } else { rack.PRESENT }, form: if known { FORMS[slot.stand.to_u64()] } else { rack.HOMEBOY }, color: if color != NOBODY { color } else if known { (s.number_in(i) + 5) % 6 } else { rack.LILAC }, name: short, number: if known { s.number_in(i) } else { 0 },
+        x: 234.0 + at * 556.0, y: GIVE_Y + 130.0 - arc * 110.0 + come * 500.0, wide: 210.0, lift: 60.0, turn: std.f32.sin(t * 1.6) * 0.2, nod: 0.0, roll: if fails { 0.22 } else { std.f32.sin(t * 2.3) * 0.03 }, light: 1.0, bare: false,
+    })
+}
+
+/// The words of a give are on the loud bar, and the game is under it.
+fn Shell.draw_give(s: Shell, mut st: stage.Stage) {
+    // The words speak of the other one.
+    let words = match s.link.phase {
+        link.Phase.Offering => if s.link.play { "ASKING @ TO PLAY" } else { "WAITING FOR @" },
+        link.Phase.Giving => if s.link.play { "YES! @ GETS IT FIRST" } else { "THERE IT GOES" },
+        link.Phase.Given => "@ HAS IT NOW",
+        link.Phase.Refused => "@ SAID: NOT NOW",
+        link.Phase.Asked => if s.full() { "NO ROOM ON YOUR SHELF" } else if s.link.play { "@ WANTS TO PLAY" } else {
+            match s.compares() {
+                1 => "@ GIVES YOU A NEWER ONE",
+                2 => "@ GIVES YOU AN OLDER ONE",
+                _ => "@ GIVES YOU A GAME",
+            }
+        },
+        link.Phase.Ready => "HERE WE GO",
+        link.Phase.Newer => "@ HAS A NEWER ONE AND MUST ASK",
+        link.Phase.Has => "@ HAS IT ALREADY",
+        link.Phase.Taking => "HERE IT COMES",
+        link.Phase.Taken => "YOU GOT IT",
+        link.Phase.Broken => "IT BROKE ON THE WAY",
+        link.Phase.Lost => "IT DID NOT ARRIVE",
+        link.Phase.Idle => "",
+    }
+    let y = 562.0 + (1.0 - s.away) * 200.0
+    let fails = match s.link.phase { link.Phase.Refused | link.Phase.Newer | link.Phase.Broken | link.Phase.Lost => true, _ => false }
+    st.block(0.0, y, 1024.0, 78.0, stage.with(if fails { PINK } else { YELLOW }))
+    let _ = words_in(mut st, face.HEAD, 28.0, y + 59.0, 54.0, 968.0, players.say(words, players.LOUD[players.other(s.link.me)]), stage.with(BLACK))
+    let flies = s.link.phase == link.Phase.Giving || s.link.phase == link.Phase.Taking
+    let name = capitals(s.shown(s.link.title))
+    let wide = words_in(mut st, face.HEAD, 28.0, y + 122.0, 38.0, 460.0, name, stage.with(PAPER))
+    if s.link.phase == link.Phase.Asked { s.draw_compared(28.0 + wide + 24.0, y + 118.0, mut st) }
+    if flies {
+        // The bar fills in the way that the game flies.
+        let part = s.link.percent().to_f32() / 100.0
+        let from = 28.0 + wide + 28.0
+        let all = 996.0 - from - 76.0
+        st.block(from, y + 97.0, all, 22.0, stage.with(PAPER).edge(3.0))
+        st.block(from + 6.0, y + 103.0, std.f32.max((all - 12.0) * part, 2.0), 10.0, stage.with(if s.link.phase == link.Phase.Giving { MINE } else { THEIRS }))
+        words_to(mut st, face.MONO, 996.0, y + 116.0, 22.0, with_percent(s.link.percent()), stage.with(PAPER))
+    }
+    let _ = match s.link.phase {
+        link.Phase.Asked => if s.full() { key(mut st, 28.0, "B", "OK", true) } else {
+            let next = go_key(mut st, 28.0, KEYS_AT, if s.link.play { "PLAY" } else { "YES" })
+            key(mut st, next, "B", "NOT NOW", true)
+        },
+        link.Phase.Offering | link.Phase.Giving | link.Phase.Taking => key(mut st, 28.0, "B", "STOP", true),
+        link.Phase.Taken => go_key(mut st, 28.0, KEYS_AT, "PUT IT ON MY SHELF"),
+        link.Phase.Ready => 0.0,
+        _ => go_key(mut st, 28.0, KEYS_AT, "OK"),
+    }
+    if s.link.phase == link.Phase.Taken || s.link.phase == link.Phase.Given || s.link.phase == link.Phase.Ready { house.party(mut st, s.seconds(s.now)) }
+}
+
+/// Which version comes, and which one is here.
+fn Shell.draw_compared(s: Shell, x: f32, y: f32, mut st: stage.Stage) {
+    let how = s.compares()
+    let i = s.find(s.link.title)
+    if (how == 0 && s.link.version < 2) || s.link.version == 0 { return }
+    let ink = stage.with(CYAN)
+    say(mut st, face.MONO, x, y, 21.0, "VERSION", ink)
+    let after = x + face.MONO.wide(stage.bytes("VERSION "), 21.0)
+    st.words(face.MONO, after, y, 21.0, number_of(s.link.version), ink)
+    if i == 99 { return }
+    let next = after + face.MONO.wide(number_of(s.link.version), 21.0)
+    say(mut st, face.MONO, next, y, 21.0, " / YOU HAVE", ink)
+    st.words(face.MONO, next + face.MONO.wide(stage.bytes(" / YOU HAVE "), 21.0), y, 21.0, number_of(s.shelf[i.to_u64()].version), ink)
+}
+
+/// Somebody wrote, or a new version waits, goes in or is here. It stands at the right of the title, over all that goes by there.
+fn Shell.has_notice(s: Shell) -> bool { s.has_news(HOMEBOY_NEWS) || s.has_update() || s.side.turn != Turn.Rests }
+
+fn Shell.draw_notice(s: Shell, t: f32, mut st: stage.Stage) {
+    if !s.has_notice() || s.on_page() { return }
+    let turns = s.side.turn != Turn.Rests
+    let works = s.side.turn == Turn.Works
+    let head = if works { "UPDATING" } else if turns { "UPDATED" } else { "MENU" }
+    let wait = stage.bytes("THE SHELF COMES BACK BY ITSELF")
+    let wrote = stage.bytes("HOMEBOY WROTE YOU")
+    let ready = stage.bytes("UPDATE READY")
+    let news = capitals(s.side.update)
+    let words = if works { wait[0..wait.len()] } else if turns { news[0..60] } else if s.has_news(HOMEBOY_NEWS) { wrote[0..wrote.len()] } else { ready[0..ready.len()] }
+    let first = face.MONO.wide(stage.bytes(head), 20.0) + 28.0
+    let size = std.f32.min(20.0, 560.0 / std.f32.max(face.MONO.wide(words, 1.0), 0.1))
+    let more = if words[0] == 0 { 0.0 } else { face.MONO.wide(words, size) + 28.0 }
+    let x = 996.0 - first - more
+    st.block(x + first, 101.0, more, 42.0, stage.with(YELLOW))
+    st.block(x, 101.0, first, 42.0, stage.with(BLACK))
+    say(mut st, face.MONO, x + 14.0, 129.0, 20.0, head, stage.with(YELLOW).strong(if works { 0.7 + 0.3 * std.f32.sin(t * 6.0) } else { 1.0 }))
+    if more > 0.0 { st.words(face.MONO, x + first + 14.0, 129.0, size, words, stage.with(BLACK)) }
+}

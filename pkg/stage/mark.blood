@@ -1,0 +1,142 @@
+/// Marks: all that is flat on the screen. Blocks, discs, lines, letters and drawings.
+/// A mark before the first solid thing of a picture is behind all of them. A mark after it is in front.
+namespace stage
+
+const BLOCK: u32 = 0
+const LETTER: u32 = 1
+const DRAWING: u32 = 2
+
+/// Such a thing lies turned and enlarged on the screen. `u` and `v` say for each dot of the screen which dot of the thing is there.
+@repr(C) @derive(Copy)
+struct Mark {
+    top: i32, bottom: i32, left: i32, right: i32,
+    kind: u32,
+    u: Plane, v: Plane, light: Plane,
+    /// Of a block: half its size, how round its corners are, and how thick its edge is. An edge of 0 is a full block.
+    half_wide: f32, half_high: f32, round: f32, edge: f32,
+    /// How many dots it is larger on each side.
+    fat: f32,
+    /// One divided by how many dots the edge needs to fade.
+    sharp: f32,
+    /// How far outside of its size it still has dots, in its own dots.
+    out: f32,
+    ink: u32,
+    /// From 0 for nothing to 256.
+    strength: u32,
+    over: bool,
+    art: u32, wide: u32, high: u32,
+    /// The same numbers above give the same sum.
+    sum: u32,
+}
+
+const NO_PLANE: Plane = Plane { base: 0.0, across: 0.0, down: 0.0 }
+const NO_MARK: Mark = Mark {
+    top: 0, bottom: 0, left: 0, right: 0, kind: 0, u: NO_PLANE, v: NO_PLANE, light: NO_PLANE,
+    half_wide: 0.0, half_high: 0.0, round: 0.0, edge: 0.0, fat: 0.0, sharp: 1.0, out: 0.0, ink: 0, strength: 0, over: false, art: 0, wide: 0, high: 0, sum: 0,
+}
+
+/// How a mark is printed. Begin with `stage.with(ink)` and change what you need: `stage.with(3).lit(0.5).turned(0.1)`.
+@repr(C) @derive(Copy)
+pub struct Look { ink: u32, top_light: f32, bottom_light: f32, round: f32, edge: f32, fat: f32, soft: f32, strength: f32, over: bool, turn: f32, flip: bool }
+
+/// Full light, square corners and no turn.
+pub fn with(ink: u32) -> Look { Look { ink, top_light: 1.0, bottom_light: 1.0, round: 0.0, edge: 0.0, fat: 0.0, soft: 1.0, strength: 1.0, over: false, turn: 0.0, flip: false } }
+/// The tone of the ink, from 0 for dark to 1 for light.
+pub fn Look.lit(l: Look, light: f32) -> Look { Look { top_light: light, bottom_light: light, ..l } }
+/// From one tone at the top to another at the bottom, in dots of the print.
+pub fn Look.fade(l: Look, top: f32, bottom: f32) -> Look { Look { top_light: top, bottom_light: bottom, ..l } }
+pub fn Look.round(l: Look, round: f32) -> Look { Look { round, ..l } }
+/// Only a line along the edge, this many dots thick.
+pub fn Look.edge(l: Look, edge: f32) -> Look { Look { edge, ..l } }
+/// Larger on each side by this many dots. A fat letter behind the same letter in another ink is a sticker.
+pub fn Look.fat(l: Look, fat: f32) -> Look { Look { fat, ..l } }
+/// The edge fades over this many dots. For a shadow or a glow.
+pub fn Look.soft(l: Look, soft: f32) -> Look { Look { soft: std.f32.max(soft, 1.0), ..l } }
+/// From 0 for nothing to 1 for all of the ink.
+pub fn Look.strong(l: Look, strength: f32) -> Look { Look { strength: std.f32.clamp(strength, 0.0, 1.0), ..l } }
+/// One ink printed over another: what is under it still shows, darker.
+pub fn Look.over(l: Look) -> Look { Look { over: true, ..l } }
+/// Turned round its middle, in radians with the clock.
+pub fn Look.turned(l: Look, turn: f32) -> Look { Look { turn, ..l } }
+/// Looks the other way.
+pub fn Look.flipped(l: Look, flip: bool) -> Look { Look { flip, ..l } }
+
+/// A mark with its middle at `x` and `y`. It is `half_wide` and `half_high` large on the screen, and one of its own dots is `size` dots there.
+fn Look.mark(l: Look, x: f32, y: f32, half_wide: f32, half_high: f32, size: f32) -> Mark {
+    let (s, c) = if l.turn == 0.0 { (0f32, 1f32) } else { std.f32.sin_cos(l.turn) }
+    let out = l.soft * 0.5 + 1.0 + l.fat
+    let reach_x = std.f32.abs(c) * half_wide + std.f32.abs(s) * half_high + out
+    let reach_y = std.f32.abs(s) * half_wide + std.f32.abs(c) * half_high + out
+    let over = 1.0 / size
+    let way = if l.flip { -over } else { over }
+    // The value of a dot is the one in its middle.
+    let (dx, dy) = (0.5 - x, 0.5 - y)
+    let v = Plane { base: (dy * c - dx * s) * over, across: -s * over, down: c * over }
+    let slope = (l.bottom_light - l.top_light) * 15.0 / std.f32.max(half_high * 2.0, 1.0) * size
+    Mark {
+        top: std.f32.clamp(y - reach_y, 0.0, 768.0).to_i32(), bottom: std.f32.clamp(y + reach_y + 1.0, 0.0, 768.0).to_i32(),
+        left: std.f32.clamp(x - reach_x, 0.0, 1024.0).to_i32(), right: std.f32.clamp(x + reach_x + 1.0, 0.0, 1024.0).to_i32(),
+        u: Plane { base: (dx * c + dy * s) * way, across: c * way, down: s * way }, v,
+        light: Plane { base: (l.top_light + l.bottom_light) * 7.5 + v.base * slope, across: v.across * slope, down: v.down * slope },
+        half_wide, half_high, round: std.f32.min(l.round, std.f32.min(half_wide, half_high)), edge: l.edge, fat: l.fat, sharp: 1.0 / l.soft, out: out * over,
+        ink: l.ink, strength: (l.strength * 256.0).to_u32(), over: l.over, ..NO_MARK
+    }
+}
+
+@overflow(wrap) fn Mark.all(m: Mark) -> u32 {
+    let sum = m.kind ^ (m.ink << 4) ^ (m.strength << 12) ^ (if m.over { 0x80000000 } else { 0 }) ^ (m.art * 31) ^ (m.wide << 20) ^ (m.high << 26)
+    sum = add(add(sum, m.top.to_f32()), m.bottom.to_f32() * 1024.0 + m.left.to_f32())
+    for p in [m.u, m.v, m.light] { sum = add(add(add(sum, p.base), p.across), p.down) }
+    for n in [m.right.to_f32(), m.half_wide, m.half_high, m.round, m.edge, m.fat, m.sharp] { sum = add(sum, n) }
+    sum
+}
+
+fn Stage.put(mut s: Stage, m: Mark) {
+    if s.mark_count >= MARKS || m.top >= m.bottom || m.left >= m.right || m.strength == 0 { return }
+    s.marks[s.mark_count.to_u64()] = Mark { sum: m.all(), ..m }
+    s.mark_count = s.mark_count + 1
+    if s.count == 0 && !s.ground.on { s.front = s.mark_count }
+}
+
+/// A block, from its top left corner.
+pub fn Stage.block(mut s: Stage, x: f32, y: f32, wide: f32, high: f32, look: Look) { s.put(look.mark(x + wide * 0.5, y + high * 0.5, wide * 0.5, high * 0.5, 1.0)) }
+
+/// A disc, or a ring when the look has an edge. `x` and `y` are its middle.
+pub fn Stage.disc(mut s: Stage, x: f32, y: f32, radius: f32, look: Look) { s.put(look.round(radius).mark(x, y, radius, radius, 1.0)) }
+
+/// A line with round ends.
+pub fn Stage.line(mut s: Stage, ax: f32, ay: f32, bx: f32, by: f32, thick: f32, look: Look) {
+    let (dx, dy) = (bx - ax, by - ay)
+    let long = std.f32.sqrt(dx * dx + dy * dy)
+    s.put(look.round(thick * 0.5).turned(std.f32.atan2(dy, dx)).mark((ax + bx) * 0.5, (ay + by) * 0.5, (long + thick) * 0.5, thick * 0.5, 1.0))
+}
+
+/// A drawing in the art of the game: where it begins, its size, and how many frames follow each other. Each byte is one dot. The low six bits are the ink, and the high two make it 0, 4, 8 or 12 tones darker. Byte 0 is see-through.
+@repr(C) @derive(Copy)
+pub struct Drawing { pub from: u32, pub wide: u32, pub high: u32, pub frames: u32 }
+
+/// One frame of a drawing with its middle at `x` and `y`, each of its dots `size` large. The ink of the look is added to the inks of the drawing: 0 leaves them, and another number gives the same drawing in other colors.
+pub fn Stage.drawing(mut s: Stage, d: Drawing, frame: u32, x: f32, y: f32, size: f32, look: Look) {
+    if d.frames == 0 || size <= 0.0 { return }
+    let half_wide = d.wide.to_f32() * 0.5
+    let half_high = d.high.to_f32() * 0.5
+    let m = look.mark(x, y, half_wide * size, half_high * size, size)
+    s.put(Mark { kind: DRAWING, art: d.from + frame % d.frames * d.wide * d.high, wide: d.wide, high: d.high, half_wide, half_high, ..m })
+}
+
+/// A world of tiles. `cells` has one byte for each tile, line by line and `wide` in a line: 0 is nothing, and the others are the frames of `tiles`, from 1. `x` and `y` are where the eye is in the world, in dots of the screen.
+pub fn Stage.tiles(mut s: Stage, cells: [u8], wide: u64, tiles: Drawing, size: f32, x: f32, y: f32, look: Look) {
+    let step_x = tiles.wide.to_f32() * size
+    let step_y = tiles.high.to_f32() * size
+    if step_x < 4.0 || step_y < 4.0 || wide == 0 { return }
+    let high = (cells.len() / wide).to_i32()
+    let left = std.f32.floor(x / step_x).to_i32()
+    let top = std.f32.floor(y / step_y).to_i32()
+    for row in std.num.max(top, 0)..std.num.min(top + std.f32.ceil(768.0 / step_y).to_i32() + 1, high) {
+        for col in std.num.max(left, 0)..std.num.min(left + std.f32.ceil(1024.0 / step_x).to_i32() + 1, wide.to_i32()) {
+            let cell = cells[row.to_u64() * wide + col.to_u64()].to_u32()
+            // Whole dots of the screen, so that no gap can be between two tiles.
+            if cell != 0 { s.drawing(tiles, cell - 1, std.f32.floor((col.to_f32() + 0.5) * step_x - x), std.f32.floor((row.to_f32() + 0.5) * step_y - y), size, look) }
+        }
+    }
+}

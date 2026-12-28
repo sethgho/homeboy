@@ -1,0 +1,174 @@
+/// The sound, straight from our program to the device of the kernel: 48000 times in a second and two channels.
+namespace brick
+
+/// After each picture 42 ms wait in the device: enough for one late picture, and no more, because each of them is a delay.
+const RATE: i64 = 48000
+const WAITING: i64 = 2016
+/// What one filling gives at most.
+const MOST: i64 = 1200
+/// The driver plays from a ring of blocks. It finds its place with two looks, and when a block ends between the two, it says one block too little. The kernel takes that for a whole round and stops the sound. Measured with blocks of 256: one time in some thousand block ends.
+/// So the blocks are long, and near the end of one we do not ask. A write asks too, and it comes after the work of the game: so more before the end than after it.
+const BLOCK: i64 = 8192
+const RING: i64 = 16384
+const BEFORE_END: i64 = 240
+const AFTER_END: i64 = 96
+/// So much less waits in the pipe of the headphones, because their way is long enough.
+const LESS: i64 = 816
+
+@derive(Copy)
+pub struct Speaker {
+    device: i32,
+    going: bool,
+    /// What we gave since the start, and the last answer of the device: how much waited, and when.
+    given: i64,
+    waited: i64,
+    asked_at: i64,
+    pub gaps: u32,
+    /// How much must wait after each picture.
+    full: i64,
+    /// The least that waited when a picture came: how near we are to a gap.
+    pub least: i64,
+    /// Headphones, when some are on, take all of it in the place of the device: phones.blood.
+    phones: Phones,
+}
+
+const NO_SPEAKER: Speaker = Speaker { device: -1, going: false, given: 0, waited: 0, asked_at: 0, gaps: 0, full: WAITING, least: 2016, phones: NO_PHONES }
+
+/// Two channels of 16 bits, `rate` times in a second, in blocks of `block` in a ring of `ring`.
+fn hardware(rate: u32, block: u32, ring: u32) -> Hard {
+    let all = Range { min: 0, max: 0xffffffff, flags: 0 }
+    let h = Hard { flags: 0, masks: [[0xffffffff; 8]; 8], ranges: [all; 21], asks: 0xffffffff, changed: 0, info: 0xffffffff, more: [0; 3], fifo: 0, rest: [0; 64] }
+    // Our program writes, the two channels one after the other, in numbers of 16 bits.
+    h.masks[0] = [8, 0, 0, 0, 0, 0, 0, 0]
+    h.masks[1] = [4, 0, 0, 0, 0, 0, 0, 0]
+    // The kernel wants nothing in the ranges and the masks that have no name.
+    for i in 3..8 { h.masks[i] = [0; 8] }
+    for i in 12..21 { h.ranges[i] = Range { min: 0, max: 0, flags: 0 } }
+    for (what, value) in [(2u64, 2u32), (3, rate), (5, block), (9, ring)] { h.ranges[what] = Range { min: value, max: value, flags: 4 } }
+    h
+}
+
+/// Where the kernel begins to count again: the largest number that has whole rings.
+fn round_of(ring: u64) -> u64 {
+    let round = ring
+    while round <= 0x3fffffffffffc000 { round = round * 2 }
+    round
+}
+
+/// With no device the game goes on without a sound.
+pub fn Speaker.open() -> Speaker needs { Kernel } {
+    let s = Speaker { device: Kernel.open(c"/dev/snd/pcmC0D0p", WRITE | NO_WAIT | OWN, 0), going: false, given: 0, waited: 0, asked_at: 0, gaps: 0, full: WAITING, least: WAITING, phones: NO_PHONES }
+    if s.device < 0 { return s }
+    let hard = hardware(48000, 8192, 16384)
+    let round = round_of(16384)
+    let soft = Soft { stamp: 0, step: 1, sleep: 0, fill: 0, least: 1, align: 0, start_at: 1, stop_at: 16384, quiet_at: 0, quiet: 0, boundary: round, proto: 0, kind: 0, rest: [0; 56] }
+    if Kernel.ask_hard(s.device, 0xc2604111, mut hard) != 0 || Kernel.ask_soft(s.device, 0xc0884113, mut soft) != 0 {
+        Kernel.close(s.device)
+        s.device = -1
+    }
+    s
+}
+
+/// With 30 pictures in a second the next filling comes one beat later, and one filling can be left out at the end of a block. So two beats more must wait.
+pub fn Speaker.for_beats(mut s: Speaker, beats: u32) { s.full = if beats == 2 { WAITING + 1600 } else { WAITING } }
+
+pub fn Speaker.works(s: Speaker) -> bool { s.device >= 0 }
+
+/// Lets another program have the device. What waited in it is not heard.
+pub fn Speaker.close(mut s: Speaker) needs { Kernel } {
+    s.phones.close()
+    if s.device >= 0 { let _ = Kernel.close(s.device) }
+    s = NO_SPEAKER
+}
+
+/// The volume from 0 to 20, for headphones. The speaker has it from the stock key program.
+pub fn Speaker.loudness(mut s: Speaker, volume: u32) { s.phones.volume = volume }
+
+/// As `wants`, while headphones have the sound. What waits for them is in the pipe, and `aplay` has some more behind it.
+fn Speaker.phones_want(mut s: Speaker, now: u32, rested: bool) -> u64 needs { Kernel } {
+    // The device plays what it has and stops by itself. It starts again as after a gap, and that is none.
+    s.going = false
+    let has = s.phones.waiting(now, rested)
+    if has < 0 { return 0 }
+    s.waited = has
+    (std.num.max(s.full - LESS - has, 0) / 2).to_u64()
+}
+
+/// To the headphones or to the device. False when it did not work.
+fn Speaker.put(mut s: Speaker, bytes: [u8]) -> bool needs { Kernel } {
+    let done = Kernel.write(if s.phones.on() { s.phones.pipe } else { s.device }, bytes)
+    if done <= 0 { return false }
+    s.waited = s.waited + done / 4
+    if s.phones.on() { s.phones.left = s.phones.left + done / 4 } else { s.given = s.given + done / 4 }
+    true
+}
+
+/// What the device still has and we know without a question.
+fn near_the_end_of_a_block(given: i64, waited: i64, after_us: i64) -> bool {
+    let place = (given - waited + after_us * RATE / 1000000) % BLOCK
+    place > BLOCK - BEFORE_END || place < AFTER_END
+}
+
+/// How many numbers the game must make for this picture, 0 for none. Each is played two times on both sides, because a game makes 24000 in a second.
+/// The clock of the sound and the beat of the panel are not the same, so this is what is missing, and not a fixed number.
+pub fn Speaker.wants(mut s: Speaker, rested: bool) -> u64 needs { Kernel } {
+    if s.phones.look(now_ms()) { return s.phones_want(now_ms(), rested) }
+    if s.device < 0 { return 0 }
+    let now = now_us()
+    // There is enough for this picture, and the next one is past the end.
+    if s.going && !rested && near_the_end_of_a_block(s.given, s.waited, now - s.asked_at) { return 0 }
+    let waiting = Count { n: 0 }
+    if s.going && (Kernel.ask_count(s.device, 0x80084121, mut waiting) != 0 || waiting.n <= 0) {
+        if !rested { s.gaps = s.gaps + 1 }
+        s.going = false
+    }
+    if !s.going {
+        if Kernel.tell(s.device, 0x4140, 0) != 0 { return 0 }
+        s.given = 0
+        waiting.n = 0
+    } else { s.least = std.num.min(s.least, waiting.n) }
+    s.waited = waiting.n
+    s.asked_at = now
+    s.going = true
+    (std.num.max(s.full - s.waited, 0) / 2).to_u64()
+}
+
+/// How much waited in the device after the last question and what we gave since, in 48000 parts of a second.
+pub fn Speaker.has(s: Speaker) -> i64 { s.waited }
+
+/// Gives sound as the device has it: 48000 times in a second, left and right after each other.
+pub fn Speaker.play_both(mut s: Speaker, made: [i16]) needs { Kernel } {
+    let from: u64 = 0
+    while from < made.len() {
+        let count = std.num.min(made.len() - from, 2048)
+        let bytes = [0u8; 4096]
+        for i in 0..count {
+            let one = made[from + i].to_i32()
+            let value = ((if s.phones.on() { s.phones.loud(one) } else { one }) + 65536).to_u32()
+            bytes[i * 2] = (value & 255).to_u8()
+            bytes[i * 2 + 1] = ((value >> 8) & 255).to_u8()
+        }
+        if !s.put(bytes[0..count * 2]) { return }
+        from = from + count
+    }
+}
+
+/// Gives what the game made. Call it with at most what `wants` said.
+pub fn Speaker.play(mut s: Speaker, made: [i16]) needs { Kernel } {
+    let from: u64 = 0
+    while from < made.len() {
+        let count = std.num.min(made.len() - from, 512)
+        let bytes = [0u8; 4096]
+        for i in 0..count {
+            let one = made[from + i].to_i32()
+            let value = ((if s.phones.on() { s.phones.loud(one) } else { one }) + 65536).to_u32()
+            for k in 0..4 {
+                bytes[i * 8 + k * 2] = (value & 255).to_u8()
+                bytes[i * 8 + k * 2 + 1] = ((value >> 8) & 255).to_u8()
+            }
+        }
+        // When the device stopped, the next picture finds it and counts it.
+        if !s.put(bytes[0..count * 8]) { return }
+        from = from + count
+    }
+}

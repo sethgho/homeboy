@@ -1,0 +1,28 @@
+/// Tries the way of the sound to the headphones with no game: ten seconds of silence, 60 pictures in a second. Each second it says how much it gave, how much waited in the pipe at the least and the most, and the longest time that one call took.
+namespace ears
+
+pub fn main() needs { std.sys.Stdio } { provide { brick.Kernel } { run() } }
+
+fn run() needs { std.sys.Stdio, brick.Kernel } {
+    let s = brick.Speaker.open()
+    s.loudness(10)
+    let next = brick.now_us()
+    for second in 0u32..10 {
+        let given: u64 = 0
+        let (least, most, slow) = (99999i64, 0i64, 0i64)
+        for _ in 0u32..60 {
+            let from = brick.now_us()
+            let wants = s.wants(false)
+            least = std.num.min(least, s.has())
+            let made = [0i16; 2048]
+            if wants > 0 { s.play(made[0..std.num.min(wants, 2048)]) }
+            most = std.num.max(most, s.has())
+            slow = std.num.max(slow, brick.now_us() - from)
+            given = given + wants * 2
+            next = next + 16616
+            brick.sleep_us(next - brick.now_us())
+        }
+        brick.say("second $second: gave $given, waited $least to $most, the longest call $slow us")
+    }
+    s.close()
+}

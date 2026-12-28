@@ -1,0 +1,69 @@
+namespace puck
+
+/// One handheld with this game, as host/duo runs it.
+struct Seat { pair: pair.Pair, game: Game, states: [Game; 16], dice: u32, pad: u32, back: u32 }
+
+fn seat(number: u32) -> Seat {
+    let game = new_game(77, 2)
+    Seat { pair: pair.Pair.new(number, 77, 0), game, states: [game; 16], dice: 50 + number, pad: 0, back: 0 }
+}
+
+fn Seat.picture(mut s: Seat, ms: u32) {
+    if pair.roll(mut s.dice) % 9 == 0 { s.pad = pair.roll(mut s.dice) & 31 }
+    let was = s.pair.now
+    let (from, to) = s.pair.turn(ms, s.pad, false)
+    if from < was {
+        s.game = s.states[(from % 16).to_u64()]
+        s.back = s.back + 1
+    }
+    for at in from..to {
+        s.states[(at % 16).to_u64()] = s.game
+        let (one, two) = s.pair.pads(at)
+        s.game.next(one, two)
+    }
+    if s.pair.to_prove() is .Some(at) { s.pair.proved(at, sum_of(s.states[(at % 16).to_u64()])) }
+}
+
+@overflow(wrap) fn sum_of(g: Game) -> u32 {
+    let sum: u32 = 7
+    for t in [g.mallets[0], g.mallets[1], g.puck] { for n in [t.x, t.y, t.vx, t.vy] { sum = (sum ^ (n.to_i64() + 0x10000000).to_u32()) * 16777619 } }
+    for n in [g.scores[0], g.scores[1], g.rests, g.pads] { sum = (sum ^ n) * 16777619 }
+    sum
+}
+
+test "two handhelds with a bad radio play the same match" {
+    let a = seat(0)
+    let b = seat(1)
+    let to_a = pair.air()
+    let to_b = pair.air()
+    let dice: u32 = 3
+    let goals: u32 = 0
+    for i in 0u32..9000 {
+        let ms = i * 1000 / 60
+        to_a.bring(mut a.pair, i, ms)
+        to_b.bring(mut b.pair, i, ms)
+        a.picture(ms)
+        b.picture(ms)
+        if a.game.news & GOAL != 0 { goals = goals + 1 }
+        // One packet of five is lost, and the others take one to five pictures.
+        if pair.roll(mut dice) % 5 != 0 { to_b.carry(a.pair, i + 1 + pair.roll(mut dice) % 5) }
+        if pair.roll(mut dice) % 5 != 0 { to_a.carry(b.pair, i + 1 + pair.roll(mut dice) % 5) }
+        assert a.pair.mood(ms) != pair.Mood.Apart && b.pair.mood(ms) != pair.Mood.Apart
+    }
+    assert a.pair.now > 8600 && b.pair.now > 8600
+    assert a.back > 100 && b.back > 100
+    assert goals > 0
+}
+
+test "alone the other one plays too, and a match has an end" {
+    let game = new_game(77, 1)
+    let ended = false
+    let (dice, pad) = (9u32, 0u32)
+    for i in 0u32..60000 {
+        if i % 20 == 0 { pad = pair.roll(mut dice) & 31 }
+        game.next(pad, 0)
+        for m in game.mallets { assert m.x >= LEFT + MALLET && m.x <= RIGHT - MALLET && m.y >= TOP + MALLET && m.y <= BOTTOM - MALLET }
+        if over(game) { ended = true }
+    }
+    assert ended
+}

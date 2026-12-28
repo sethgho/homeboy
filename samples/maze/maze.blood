@@ -1,0 +1,234 @@
+/// MAZE: a ball in a maze, seen from above. Take the three coins, then the door opens. Each door gives more time and a new maze.
+/// Make yours different: change WIDE and HIGH for a bigger maze, COINS, or the time in `again` and `solved`.
+namespace maze
+
+const WIDE: u64 = 10
+const HIGH: u64 = 7
+const CELLS: u64 = 70
+const COINS: u64 = 3
+/// How far the ball goes in one picture, in cells.
+const PACE: f32 = 0.13
+/// How far away the floor is from the eye.
+const DEEP: f32 = 11.5
+const WAIT: u32 = 30
+
+@repr(C) @derive(Copy)
+struct Shapes { wall: stage.Shape, ball: stage.Shape, coin: stage.Shape, door: stage.Shape, shut: stage.Shape }
+
+@repr(C) @derive(Copy)
+struct Game {
+    /// 1 where a cell has a wall on its right side, and on its lower side.
+    right: [u8; 70], below: [u8; 70],
+    /// The cell where the ball goes to, and where it is now.
+    col: u64, row: u64, x: f32, y: f32,
+    coins: [u64; 3], taken: [bool; 3], open: bool,
+    /// Pictures that are left.
+    left: u32,
+    was: u32, score: u32, pop: f32, over: bool, over_at: u32, record: bool, dice: u32, best: u32, picture: u32,
+    bits: house.Bits, sound: sound.Sound, shapes: Shapes,
+}
+
+@overflow(wrap) fn Game.roll(mut g: Game, most: u32) -> u32 {
+    g.dice = g.dice * 1664525 + 1013904223
+    (g.dice >> 16) % most
+}
+
+/// A new maze: all walls stand, and a walk that never goes to a cell two times takes one wall away at each step.
+fn Game.dig(mut g: Game) {
+    g.right = [1; 70]
+    g.below = [1; 70]
+    let seen = [false; 70]
+    let path = [0u64; 70]
+    let long: u64 = 1
+    seen[0] = true
+    for step in 0..1000 {
+        if long == 0 { break }
+        let at = path[long - 1]
+        let (c, r) = (at % WIDE, at / WIDE)
+        // The four neighbours: left, right, up, down. Begin with any of them.
+        let first = g.roll(4)
+        let found = false
+        for n in 0u32..4 {
+            let way = (first + n) % 4
+            let ok = match way { 0 => c > 0, 1 => c < WIDE - 1, 2 => r > 0, _ => r < HIGH - 1 }
+            if ok {
+                let next = match way { 0 => at - 1, 1 => at + 1, 2 => at - WIDE, _ => at + WIDE }
+                if !seen[next] {
+                    match way { 0 => g.right[next] = 0, 1 => g.right[at] = 0, 2 => g.below[next] = 0, _ => g.below[at] = 0 }
+                    seen[next] = true
+                    path[long] = next
+                    long = long + 1
+                    found = true
+                    break
+                }
+            }
+        }
+        if !found { long = long - 1 }
+    }
+}
+
+/// The ball starts at the bottom left, and the door is at the top right.
+fn Game.new_maze(mut g: Game) {
+    g.dig()
+    g.col = 0
+    g.row = HIGH - 1
+    g.x = 0.0
+    g.y = (HIGH - 1).to_f32()
+    g.open = false
+    for i in 0..COINS {
+        g.taken[i] = false
+        g.coins[i] = 1 + g.roll(22).to_u64() + i * 23
+        if g.coins[i] == (HIGH - 1) * WIDE || g.coins[i] == WIDE - 1 { g.coins[i] = g.coins[i] + 1 }
+    }
+}
+
+fn make_shapes() -> Shapes {
+    Shapes {
+        wall: stage.box(1.0, 1.0, 1.0, house.ICE),
+        ball: stage.ball(0.3, 14, house.VOLT),
+        coin: stage.lathe([(0.0f32, -0.05f32, house.VOLT), (0.16, -0.05, house.DARK), (0.2, -0.05, house.VOLT), (0.28, -0.05, house.VOLT), (0.28, 0.05, house.VOLT)], 14),
+        door: stage.slab(0.8, 0.8, 0.08, 0.2, 0.02, house.VOLT, house.BLACK),
+        shut: stage.slab(0.8, 0.8, 0.08, 0.2, 0.02, house.RED, house.BLACK),
+    }
+}
+
+@export("cart_size") pub fn cart_size() -> u32 { std.mem.size_of<Game>().to_u32() }
+
+@export("cart_start") pub fn cart_start(mut g: Game, dice: u32) {
+    g.shapes = make_shapes()
+    g.best = 0
+    g.sound = sound.Sound.new()
+    g.dice = dice
+    g.again()
+}
+
+fn Game.again(mut g: Game) {
+    g.left = 45 * 60
+    g.was = 0xffffffff
+    g.score = 0
+    g.pop = 0.0
+    g.over = false
+    g.over_at = 0
+    g.record = false
+    g.picture = 0
+    g.bits = house.Bits.new()
+    g.new_maze()
+}
+
+/// Where a place in the maze is on the screen.
+fn dot_x(x: f32) -> f32 { 560.0 + (x - 4.5) * 900.0 / DEEP }
+fn dot_y(y: f32) -> f32 { 400.0 + (y - 3.0) * 900.0 / DEEP }
+
+const BASS: [u8; 16] = [40, 0, 0, 47, 0, 0, 45, 0, 40, 0, 0, 43, 0, 45, 0, 0]
+const DRUMS: [u8; 8] = [1, 0, 3, 0, 2, 0, 3, 3]
+
+@export("cart_step") pub fn cart_step(mut g: Game, pad: u32) {
+    let press = pad & (pad ^ g.was)
+    g.was = pad
+    g.picture = g.picture + 1
+    g.pop = std.f32.max(g.pop - 0.07, 0.0)
+    g.bits.step()
+    if g.over {
+        g.over_at = g.over_at + 1
+        if g.over_at > WAIT + 40 && pixels.down(press, pixels.A) { g.again() }
+        return
+    }
+    g.sound.groove(g.picture, if g.left < 600 { 7 } else { 10 }, BASS, DRUMS, 38)
+    g.left = g.left - 1
+    if g.left == 0 {
+        g.over = true
+        g.record = g.score > g.best
+        g.best = std.num.max(g.best, g.score)
+        g.sound.slide(0, sound.Shape.Saw, 60, 36, 700, 70)
+        return
+    }
+    let (to_x, to_y) = (g.col.to_f32(), g.row.to_f32())
+    let (dx, dy) = (to_x - g.x, to_y - g.y)
+    if std.f32.abs(dx) + std.f32.abs(dy) > PACE {
+        g.x = g.x + std.f32.clamp(dx, -PACE, PACE)
+        g.y = g.y + std.f32.clamp(dy, -PACE, PACE)
+        return
+    }
+    // The ball is in the middle of a cell: here it can turn.
+    g.x = to_x
+    g.y = to_y
+    let at = g.row * WIDE + g.col
+    for i in 0..COINS {
+        if !g.taken[i] && g.coins[i] == at {
+            g.taken[i] = true
+            g.score = g.score + 1
+            g.pop = 1.0
+            g.sound.note(1, sound.Shape.Square, 83, 60, 26)
+            g.sound.slide(0, sound.Shape.Square, 88, 88, 220, 26)
+            g.bits.burst(dot_x(g.x), dot_y(g.y), 10, 9.0, house.VOLT, house.PAPER)
+            if g.taken[0] && g.taken[1] && g.taken[2] {
+                g.open = true
+                g.sound.slide(1, sound.Shape.Triangle, 60, 84, 400, 60)
+            }
+        }
+    }
+    if g.open && at == WIDE - 1 {
+        g.solved()
+        return
+    }
+    if pixels.down(pad, pixels.LEFT) && g.col > 0 && g.right[at - 1] == 0 { g.col = g.col - 1 }
+    else if pixels.down(pad, pixels.RIGHT) && g.col < WIDE - 1 && g.right[at] == 0 { g.col = g.col + 1 }
+    else if pixels.down(pad, pixels.UP) && g.row > 0 && g.below[at - WIDE] == 0 { g.row = g.row - 1 }
+    else if pixels.down(pad, pixels.DOWN) && g.row < HIGH - 1 && g.below[at] == 0 { g.row = g.row + 1 }
+}
+
+fn Game.solved(mut g: Game) {
+    g.score = g.score + 2
+    g.pop = 1.0
+    g.left = std.num.min(g.left + 20 * 60, 60 * 60)
+    g.sound.slide(0, sound.Shape.Square, 72, 96, 500, 50)
+    g.bits.burst(dot_x(g.x), dot_y(g.y), 40, 16.0, house.VOLT, house.ICE)
+    g.new_maze()
+}
+
+@export("cart_begin") pub fn cart_begin(g: Game, mut st: stage.Stage) {
+    house.dress(mut st)
+    st.shade = 0.45
+    // The eye looks straight down. It is a little beside the middle of the floor, so that the score has room.
+    st.eye = stage.Place.at(-48.0 * DEEP / 900.0, -DEEP, 16.0 * DEEP / 900.0).nod(-1.5707963)
+}
+
+/// A wall or a thing on the floor. In the maze `x` goes right and `y` goes down the screen, and that is toward you.
+fn on_floor(x: f32, y: f32, up: f32) -> stage.Place { stage.Place.at(x - 4.5, -up, 3.0 - y) }
+
+@export("cart_show") pub fn cart_show(g: Game, mut st: stage.Stage) {
+    st.block(0.0, 0.0, 1024.0, 768.0, stage.with(house.TABLE).fade(0.7, 0.3))
+    st.block(dot_x(-0.62), dot_y(-0.62), 10.24 * 900.0 / DEEP, 7.24 * 900.0 / DEEP, stage.with(house.PLATE).fade(0.7, 0.5).round(10.0))
+    // The four walls around, and then the walls inside.
+    for side in [-0.56f32, 6.56] { st.shape(g.shapes.wall, on_floor(4.5, side, 0.3).size(10.24, 0.6, 0.12)) }
+    for side in [-0.56f32, 9.56] { st.shape(g.shapes.wall, on_floor(side, 3.0, 0.3).size(0.12, 0.6, 7.24)) }
+    for i in 0..CELLS {
+        let (c, r) = ((i % WIDE).to_f32(), (i / WIDE).to_f32())
+        if g.right[i] == 1 && i % WIDE < WIDE - 1 { st.shape(g.shapes.wall, on_floor(c + 0.5, r, 0.3).size(0.12, 0.6, 1.12)) }
+        if g.below[i] == 1 && i / WIDE < HIGH - 1 { st.shape(g.shapes.wall, on_floor(c, r + 0.5, 0.3).size(1.12, 0.6, 0.12)) }
+    }
+    let t = g.picture.to_f32()
+    st.shape(if g.open { g.shapes.door } else { g.shapes.shut }, on_floor(9.0, 0.0, 0.05).nod(1.5707963).roll(if g.open { t * 0.05 } else { 0.0 }))
+    for i in 0..COINS {
+        if !g.taken[i] { st.shape(g.shapes.coin, on_floor((g.coins[i] % WIDE).to_f32(), (g.coins[i] / WIDE).to_f32(), 0.2 + std.f32.sin(t * 0.1 + i.to_f32()) * 0.08).turn(t * 0.06)) }
+    }
+    st.shape(g.shapes.ball, on_floor(g.x, g.y, 0.3).roll(g.x * 3.0).nod(g.y * 3.0))
+    g.bits.show(mut st)
+    house.score(mut st, g.score, g.pop)
+    // The time that is left, as a line at the bottom.
+    let part = g.left.to_f32() / 3600.0
+    st.block(160.0, 730.0, 704.0, 22.0, stage.with(house.BLACK).round(11.0))
+    st.block(164.0, 734.0, 696.0 * part, 14.0, stage.with(if g.left < 600 { house.RED } else { house.VOLT }).round(7.0))
+    if !g.over && g.picture < 200 { house.bubble(mut st, 20.0, "Three coins open the door") }
+    if g.over && g.over_at > WAIT { house.ending(mut st, (g.over_at - WAIT).to_f32() / 60.0, g.score, g.best, g.record) }
+}
+
+/// The best score, for the next time.
+@export("cart_load") pub fn cart_load(mut g: Game, kept: [u8]) { g.best = kept[0].to_u32() + kept[1].to_u32() * 256 }
+
+@export("cart_keep") pub fn cart_keep(g: Game, mut kept: [u8]) {
+    kept[0] = (g.best % 256).to_u8()
+    kept[1] = (g.best / 256 % 256).to_u8()
+}
+
+@export("cart_sound") pub fn cart_sound(mut g: Game, mut out: [i16]) { g.sound.fill(mut out) }

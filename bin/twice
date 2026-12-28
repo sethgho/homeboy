@@ -1,0 +1,19 @@
+#!/bin/sh
+# bin/twice NAME: plays the matches of a game for two on this computer, each one two times, and says if the two stay the same. host/twice says what it finds. `bin/game check` and `bin/test` run it for each game for two.
+set -eu
+cd "$(dirname "$0")/.."
+export PATH="$HOME/.blood/bin:$PATH" BLOOD_CC=clang-19
+name=$1 out=$PWD/build/twice/$1
+mkdir -p build/twice build/own
+exec 9> "build/own/$name.lock"; flock 9
+own=$(bin/own "$name")
+# It draws with the engine of now, so it is built each time. Blood builds only what changed.
+cd "$own"
+blood build "$name" --release --emit staticlib --rt-prefix cart -o "$out.a" > "$out.log" 2>&1 || { cat "$out.log"; exit 1; }
+missing=
+for f in begin mix art_size art; do nm "$out.a" 2> /dev/null | grep -q " T cart_$f\$" || missing="$missing -Wl,--defsym=cart_$f=$([ $f = art_size ] && echo cart_zero || echo cart_none)"; done
+printf '#!/bin/sh\n# %s\ncase " $* " in *" -c "*) exec clang-19 "$@" ;; esac\nexec clang-19 "$@" %s %s -lm\n' "$(sha256sum < "$out.a")" "$out.a" "$missing" > "$out.cc"
+chmod +x "$out.cc"
+BLOOD_CC=$out.cc blood build twice.main --release -o "$out" > "$out.log" 2>&1 || { cat "$out.log"; exit 1; }
+exec 9>&-
+exec "$out"

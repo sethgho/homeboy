@@ -1,0 +1,178 @@
+/// The signs that the system shows over the menu and over each game: the volume, the brightness, a low battery, and that something new is here.
+namespace brick
+
+/// The stock key program changes the two when a button is pressed, saves them, and has them in shared memory with this key: first the volume, then the brightness.
+const KEY: i32 = 0x4e4f4d4b
+const SHOW_FOR: u32 = 1200
+/// The stock warning comes from a program that we do not run. The stock key program still makes the lights at the sticks red from 10 percent on, and turns the handheld off at 1.
+const LOW_FROM: u32 = 10
+const EACH_FROM: u32 = 5
+const LOW_FOR: u32 = 4000
+const LOOK_EVERY: u32 = 10000
+
+@derive(Copy)
+pub enum Sign { None, Volume, Light, Low, News }
+
+@derive(Copy)
+pub struct Signs { memory: u64, seen: [i32; 2], sign: Sign, since: u32, looked: u32, said: u32, percent: u32, news: [u8; 128], news_at: u32 }
+
+pub fn Signs.open() -> Signs needs { Kernel } {
+    let s = Signs { memory: 0, seen: [0i32; 2], sign: Sign.None, since: 0, looked: 0, said: 0, percent: 100, news: [0; 128], news_at: 0 }
+    let id = Kernel.find_shared(KEY, 0, 0)
+    if id < 0 { return s }
+    let at = Kernel.open_shared(id, 0, 0o10000)
+    if at % 4096 != 0 { return s }
+    s.memory = at
+    let _ = Kernel.look(mut s.seen, at, 8)
+    s
+}
+
+/// The volume of this moment, from 0 to 20, also while a game has the screen. -1 when the stock key program does not say it.
+fn Signs.volume(s: Signs) -> i32 needs { Kernel } {
+    let values = [0i32; 2]
+    if s.memory == 0 { return -1 }
+    let _ = Kernel.look(mut values, s.memory, 8)
+    values[0]
+}
+
+const NEWS_FOR: u32 = 7000
+
+fn sign_file() -> Name {
+    let name = Name.new()
+    name.text("/tmp/homeboy-sign")
+    name
+}
+
+/// Where a sign says that no key belongs to it.
+const NO_KEY_AT: u64 = 63
+
+/// The menu has something for the player while a game runs: what is here, and what is new in it. The game takes the file and shows it one time.
+pub fn tell_game(what: str, news: [u8; 60]) needs { Kernel } {
+    let words = [0u8; 128]
+    for i in 0..std.num.min(what.len(), 63) { words[i] = what.byte(i) }
+    for i in 0..60 { words[64 + i] = news[i] }
+    let _ = write_file(sign_file(), words, 0o600)
+}
+
+/// As `tell_game`, with no word on MENU: this is only something that he must know. A game from before this shows MENU beside it.
+pub fn tell_plain(what: str, more: str) needs { Kernel } {
+    let words = [0u8; 128]
+    for i in 0..std.num.min(what.len(), 62) { words[i] = what.byte(i) }
+    for i in 0..std.num.min(more.len(), 59) { words[64 + i] = more.byte(i) }
+    words[NO_KEY_AT] = 1
+    let _ = write_file(sign_file(), words, 0o600)
+}
+
+pub fn forget_sign() needs { Kernel } { remove(sign_file()) }
+
+/// Nothing else is on the screen, so there is room for the news.
+fn Signs.take_news(mut s: Signs, now: u32) needs { Kernel } {
+    if !(s.sign is .None) || since(now, s.news_at) < 1000 { return }
+    s.news_at = now
+    if read_file(sign_file(), mut s.news) != 128 { return }
+    forget_sign()
+    s.sign = Sign.News
+    s.since = now
+}
+
+/// True when it is time to say that the battery is low: at 10 percent, and at each one from 5 on.
+fn Signs.gets_low(mut s: Signs, b: Battery) -> bool {
+    s.percent = b.percent
+    let level = if b.charges || b.percent > LOW_FROM { 0 } else if b.percent > EACH_FROM { LOW_FROM } else { b.percent + 1 }
+    let news = level != 0 && level != s.said
+    s.said = level
+    news
+}
+
+/// Call this in each picture.
+pub fn Signs.look(mut s: Signs, now: u32) needs { Kernel } {
+    if s.looked == 0 || since(now, s.looked) >= LOOK_EVERY {
+        s.looked = now | 1
+        if Battery.read() is .Some(b) {
+            if s.gets_low(b) {
+                s.sign = Sign.Low
+                s.since = now
+            }
+        }
+    }
+    if s.memory != 0 {
+        let values = [0i32; 2]
+        let _ = Kernel.look(mut values, s.memory, 8)
+        if values[0] != s.seen[0] || values[1] != s.seen[1] {
+            s.sign = if values[0] != s.seen[0] { Sign.Volume } else { Sign.Light }
+            s.since = now
+            s.seen = values
+        }
+    }
+    s.take_news(now)
+    let long = match s.sign { Sign.Low => LOW_FOR, Sign.News => NEWS_FOR, _ => SHOW_FOR }
+    if since(now, s.since) >= long { s.sign = Sign.None }
+}
+
+/// The three inks that the signs take for themselves. A game must not use them.
+pub const DARK: u32 = 255
+pub const LIGHT: u32 = 254
+pub const HOT: u32 = 253
+
+/// What is here, what is new in it, and the key that opens the panel.
+fn Signs.draw_news(s: Signs, y: f32, mut st: stage.Stage) {
+    st.block(182.0, y + 6.0, 660.0, 88.0, stage.with(DARK).round(30.0).soft(14.0).strong(0.4))
+    st.block(182.0, y, 660.0, 88.0, stage.with(DARK).round(30.0))
+    st.block(185.0, y + 3.0, 654.0, 82.0, stage.with(LIGHT).round(27.0).edge(3.0))
+    let plain = s.news[NO_KEY_AT] != 0
+    let x = if plain { 224.0 } else { 330.0 }
+    if !plain {
+        st.block(204.0, y + 25.0, 104.0, 38.0, stage.with(LIGHT).round(19.0))
+        st.write_mid(stage.Type.Text, 256.0, y + 53.0, 26.0, "MENU", stage.with(DARK))
+    }
+    let (what, news) = ([0u8; 64], [0u8; 64])
+    for i in 0..64 {
+        what[i] = if i == NO_KEY_AT { 0 } else { s.news[i] }
+        news[i] = s.news[64 + i]
+    }
+    let bare = news[0] == 0
+    st.letters(stage.Type.Text, x, y + (if bare { 56.0 } else { 40.0 }), 34.0, what, stage.with(LIGHT))
+    let size = std.f32.min(26.0, 490.0 / std.f32.max(stage.wide_of(stage.Type.Text, news, 1.0), 0.1))
+    if !bare { st.letters(stage.Type.Text, x, y + 71.0, size, news, stage.with(LIGHT).strong(0.8)) }
+}
+
+/// Puts the sign on the stage. Call it last, so that it is in front.
+pub fn Signs.draw(s: Signs, now: u32, mut st: stage.Stage) {
+    let part = match s.sign {
+        Sign.None => return,
+        Sign.Volume => std.num.clamp(s.seen[0], 0, 20).to_f32() / 20.0,
+        Sign.Light => std.num.clamp(s.seen[1], 0, 10).to_f32() / 10.0,
+        Sign.Low => s.percent.to_f32() / 100.0,
+        Sign.News => 0.0,
+    }
+    st.flat_ink(DARK, 0xff181410)
+    st.flat_ink(LIGHT, 0xffd2e8f2)
+    st.flat_ink(HOT, 0xff3040e8)
+    // It slides in from the top.
+    let y = 24.0 - 90.0 * std.f32.max(1.0 - since(now, s.since).to_f32() / 120.0, 0.0)
+    if s.sign is .News { return s.draw_news(y, mut st) }
+    st.block(262.0, y + 6.0, 500.0, 72.0, stage.with(DARK).round(36.0).soft(14.0).strong(0.4))
+    st.block(262.0, y, 500.0, 72.0, stage.with(DARK).round(36.0))
+    st.block(265.0, y + 3.0, 494.0, 66.0, stage.with(LIGHT).round(33.0).edge(3.0))
+    match s.sign {
+        Sign.Volume => {
+            st.block(290.0, y + 28.0, 12.0, 16.0, stage.with(LIGHT))
+            for i in 0u32..5 { st.block(300.0 + i.to_f32() * 3.0, y + 26.0 - i.to_f32() * 2.5, 4.0, 20.0 + i.to_f32() * 5.0, stage.with(LIGHT)) }
+        }
+        Sign.Light => {
+            st.disc(304.0, y + 36.0, 9.0, stage.with(LIGHT))
+            for i in 0u32..8 {
+                let (sin, cos) = std.f32.sin_cos(i.to_f32() * 0.785398)
+                st.line(304.0 + cos * 14.0, y + 36.0 + sin * 14.0, 304.0 + cos * 19.0, y + 36.0 + sin * 19.0, 4.0, stage.with(LIGHT))
+            }
+        }
+        _ => {
+            st.block(284.0, y + 24.0, 38.0, 24.0, stage.with(HOT).round(5.0).edge(4.0))
+            st.block(324.0, y + 31.0, 5.0, 10.0, stage.with(HOT))
+            st.write(stage.Type.Text, 352.0, y + 49.0, 38.0, "Battery low: plug me in", stage.with(LIGHT))
+            return
+        }
+    }
+    st.block(344.0, y + 28.0, 384.0, 16.0, stage.with(LIGHT).round(8.0).strong(0.25))
+    if part > 0.0 { st.block(344.0, y + 28.0, std.f32.max(384.0 * part, 16.0), 16.0, stage.with(LIGHT).round(8.0)) }
+}

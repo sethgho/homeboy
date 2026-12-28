@@ -1,0 +1,196 @@
+/// The page "Bluetooth" of the settings: the headphones and speakers that are near, and what came of a question. This file has the rules, and blue_draw.blood shows them.
+/// The host carries files between this page and device/blue.sh, which asks the radio. That file says what is in them. It is made as the page "Wi-Fi", and has no letters.
+namespace shell
+
+const MOST_PHONES: u64 = 16
+
+@repr(C, u32) @derive(Copy, Eq)
+enum BluePage { List, Waits, Said, Forget }
+
+/// What he wants of the one that he picked.
+@repr(C, u32) @derive(Copy, Eq)
+enum BlueWish { Join, Leave, Forget }
+
+/// What came of it. `Mute`: they are on and take no sound. `Refused`: they do not want us. `Dead` is ours: nobody answered.
+@repr(C, u32) @derive(Copy, Eq)
+enum BlueWord { None, Joins, On, Mute, Gone, Refused, Left, Forgot, Dead }
+
+/// One thing for the ears: its address as letters, and in `net` its name, how strong it is, and if we know it.
+@repr(C) @derive(Copy)
+struct Phone { address: [u8; 17], net: Net }
+
+const NO_PHONE: Phone = Phone { address: [0; 17], net: NO_NET }
+
+@repr(C) @derive(Copy)
+struct Blue {
+    page: BluePage,
+    /// The strongest is first.
+    phones: [Phone; 16],
+    count: u32,
+    pick: u32,
+    /// The radio looked around since the page is open, and since when it is open.
+    loaded: bool,
+    opened_at: u32,
+    /// The one that has our sound, or nothing.
+    on: Phone,
+    /// What the question is about.
+    chosen: Phone,
+    wish: BlueWish,
+    /// The number of the last question, when it was, and if the host still has to carry it.
+    number: u32,
+    asked_at: u32,
+    waits: bool,
+    word: BlueWord,
+}
+
+fn new_blue() -> Blue {
+    Blue { page: BluePage.List, phones: [NO_PHONE; 16], count: 0, pick: 0, loaded: false, opened_at: 0, on: NO_PHONE, chosen: NO_PHONE, wish: BlueWish.Join, number: 0, asked_at: 0, waits: false, word: BlueWord.None }
+}
+
+/// A pairing has 30 seconds, and the rest of the way is as long again.
+const BLUE_AT_MOST: u32 = 90000
+
+fn same_phone(a: Phone, b: Phone) -> bool {
+    for i in 0..17 { if a.address[i] != b.address[i] { return false } }
+    a.net.size > 0 && b.net.size > 0
+}
+fn Shell.has_sound(s: Shell, phone: Phone) -> bool { same_phone(s.blue.on, phone) }
+fn Shell.picked_phone(s: Shell) -> Phone { if s.blue.pick < s.blue.count { s.blue.phones[s.blue.pick.to_u64()] } else { NO_PHONE } }
+
+fn Shell.open_blue(mut s: Shell, now: u32) {
+    s.go_to(now, Room.Blue)
+    let on = s.blue.on
+    s.blue = new_blue()
+    s.blue.on = on
+    s.blue.opened_at = now
+}
+
+fn Shell.ask_blue(mut s: Shell, now: u32, phone: Phone, wish: BlueWish) {
+    s.blue.chosen = phone
+    s.blue.wish = wish
+    s.blue.number = now | 1
+    s.blue.asked_at = now
+    s.blue.waits = true
+    s.blue.word = BlueWord.None
+    s.blue.page = BluePage.Waits
+    s.sound.slide(1, sound.Shape.Triangle, 60, 72, 160, 45)
+}
+
+fn Shell.step_blue(mut s: Shell, now: u32, pad: u32, press: u32) {
+    s.desk.raw_was = s.desk.raw
+    let yes = pixels.down(press, pixels.A)
+    let no = pixels.down(press, pixels.B)
+    match s.blue.page {
+        BluePage.List => s.step_phones(now, pad, press),
+        BluePage.Waits => {
+            if since(now, s.blue.asked_at) > BLUE_AT_MOST { s.hear_blue(BlueWord.Dead) }
+            // The radio finishes what it does, and the list shows it.
+            if no { s.blue.page = BluePage.List }
+        }
+        BluePage.Said => if yes || no { s.blue.page = BluePage.List },
+        BluePage.Forget => {
+            let chosen = s.blue.chosen
+            if yes { s.ask_blue(now, chosen, BlueWish.Forget) }
+            if no { s.blue.page = BluePage.List }
+        }
+    }
+}
+
+fn Shell.step_phones(mut s: Shell, now: u32, pad: u32, press: u32) {
+    if pixels.down(press, pixels.B | pixels.SELECT) { return s.go_to(now, Room.Settings) }
+    if s.blue.count == 0 { return }
+    let way = s.again(now, pad, press, pixels.DOWN, pixels.UP)
+    if way != 0 {
+        s.blue.pick = (s.blue.pick + (if way > 0 { 1 } else { s.blue.count - 1 })) % s.blue.count
+        s.sound.note(0, sound.Shape.Triangle, if way > 0 { 79 } else { 76 }, 45, 35)
+        return
+    }
+    let phone = s.picked_phone()
+    if pixels.down(press, pixels.X) && phone.net.mark == Mark.Added {
+        s.blue.chosen = phone
+        s.blue.page = BluePage.Forget
+        s.sound.note(0, sound.Shape.Triangle, 67, 60, 40)
+        return
+    }
+    let wish = if s.has_sound(phone) { BlueWish.Leave } else { BlueWish.Join }
+    if pixels.down(press, pixels.A) { s.ask_blue(now, phone, wish) }
+}
+
+/// The end of a question.
+fn Shell.hear_blue(mut s: Shell, word: BlueWord) {
+    s.blue.word = word
+    s.blue.waits = false
+    if word == BlueWord.Joins { return }
+    if word == BlueWord.Forgot || word == BlueWord.Left {
+        s.blue.page = BluePage.List
+        return
+    }
+    if word == BlueWord.On {
+        s.sound.note(0, sound.Shape.Triangle, 76, 60, 40)
+        s.sound.note(1, sound.Shape.Triangle, 83, 160, 45)
+    } else { s.sound.slide(0, sound.Shape.Triangle, 64, 52, 220, 45) }
+    s.blue.page = BluePage.Said
+}
+
+/// What the page wants of the radio: 0 when it is closed, 1 to look around, and 2 to hold still while he waits or reads.
+pub fn Shell.blue_wants(s: Shell) -> u32 { if s.desk.room != Room.Blue { 0 } else if s.blue.page == BluePage.List && !s.link.busy() { 1 } else { 2 } }
+
+/// The question that the host must carry. Returns how long it is, or 0 for none. Call `blue_carried` when that worked.
+pub fn Shell.blue_question(s: Shell, mut out: [u8]) -> u64 {
+    if !s.blue.waits || s.desk.room != Room.Blue { return 0 }
+    let line = Line { at: 0 }
+    line.number(s.blue.number, mut out)
+    line.text(match s.blue.wish { BlueWish.Join => " join ", BlueWish.Leave => " leave ", BlueWish.Forget => " forget " }, mut out)
+    for c in s.blue.chosen.address { line.byte(c, mut out) }
+    line.text("\n", mut out)
+    line.at
+}
+pub fn Shell.blue_carried(mut s: Shell) { s.blue.waits = false }
+
+/// An address and a name. Nothing when the address is not one.
+fn phone_from(address: [u8], name: [u8]) -> Phone {
+    let phone = NO_PHONE
+    if address.len() != 17 { return phone }
+    for i in 0..17 {
+        let c = address[i]
+        if i % 3 == 2 { if c != 58 { return NO_PHONE } } else if !((c >= 48 && c <= 57) || (c >= 65 && c <= 70)) { return NO_PHONE }
+        phone.address[i] = c
+    }
+    phone.net = named(name)
+    phone
+}
+
+/// Always, also when the page is closed: the one that has our sound.
+pub fn Shell.tell_blue_on(mut s: Shell, text: [u8]) { s.blue.on = phone_from(word_at(text, 0), word_at(text, 1)) }
+
+/// The radio looked around.
+pub fn Shell.tell_phones(mut s: Shell, text: [u8]) {
+    let was = s.picked_phone()
+    s.blue.loaded = true
+    s.blue.count = 0
+    s.blue.pick = 0
+    let from: u64 = 0
+    while from < text.len() && s.blue.count.to_u64() < MOST_PHONES {
+        let to = from
+        while to < text.len() && text[to] != 10 { to = to + 1 }
+        let line = text[from..to]
+        from = to + 1
+        let phone = phone_from(word_at(line, 0), word_at(line, 3))
+        if phone.net.size == 0 { continue }
+        phone.net.strong = std.num.min(number_in(word_at(line, 1)), 100)
+        phone.net.mark = if first_of(word_at(line, 2)) == 109 { Mark.Added } else { Mark.New }
+        // What he has picked stays picked, wherever it is now.
+        if same_phone(phone, was) { s.blue.pick = s.blue.count }
+        s.blue.phones[s.blue.count.to_u64()] = phone
+        s.blue.count = s.blue.count + 1
+    }
+}
+
+/// The answer to a question. One to an older question says nothing.
+pub fn Shell.tell_blue(mut s: Shell, text: [u8]) {
+    if s.blue.page != BluePage.Waits || s.blue.waits || number_in(word_at(text, 0)) != s.blue.number { return }
+    let said = word_at(text, 1)
+    for (name, word) in [("joins", BlueWord.Joins), ("on", BlueWord.On), ("mute", BlueWord.Mute), ("gone", BlueWord.Gone), ("no", BlueWord.Refused), ("left", BlueWord.Left), ("forgot", BlueWord.Forgot)] {
+        if is_word(said, name) && s.blue.word != word { return s.hear_blue(word) }
+    }
+}

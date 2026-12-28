@@ -1,0 +1,73 @@
+/// What goes through the air. A packet is at most `PACKET` bytes, and every number in it is little-endian.
+namespace link
+
+pub const PACKET: u64 = 1024
+pub const PIECE: u64 = 960
+pub const TITLE: u64 = 16
+
+/// Magic (2), version (1), kind (1), sender (4), offer (4).
+const HEAD: u64 = 12
+
+/// `Hello` says "I am near", and which offer the sender gives now, or 0. `Offer` starts a give. `Want` asks for the pieces from a place on, and the first one means yes.
+@derive(Copy, Eq) enum Kind { Hello, Offer, Want, Piece, Got, No }
+
+@derive(Copy) struct Head { kind: Kind, from: u32, offer: u32 }
+
+fn kind_byte(kind: Kind) -> u8 {
+    match kind { Kind.Hello => 1, Kind.Offer => 2, Kind.Want => 3, Kind.Piece => 4, Kind.Got => 5, Kind.No => 6 }
+}
+
+fn put_u32(mut out: [u8], at: u64, value: u32) {
+    for i in 0..4 { out[at + i] = ((value >> (i * 8).to_u32()) & 255).to_u8() }
+}
+
+fn get_u32(bytes: [u8], at: u64) -> u32 {
+    let value: u32 = 0
+    for i in 0..4 { value = value | (bytes[at + i].to_u32() << (i * 8).to_u32()) }
+    value
+}
+
+fn put_head(mut out: [u8], head: Head) {
+    out[0] = 72
+    out[1] = 66
+    out[2] = 1
+    out[3] = kind_byte(head.kind)
+    put_u32(mut out, 4, head.from)
+    put_u32(mut out, 8, head.offer)
+}
+
+/// Nothing, when the bytes are not a packet of ours.
+fn get_head(bytes: [u8]) -> Option<Head> {
+    if bytes.len() < HEAD || bytes.len() > PACKET { return .None }
+    if bytes[0] != 72 || bytes[1] != 66 || bytes[2] != 1 { return .None }
+    let kind = match bytes[3] {
+        1 => Kind.Hello,
+        2 => Kind.Offer,
+        3 => Kind.Want,
+        4 => Kind.Piece,
+        5 => Kind.Got,
+        6 => Kind.No,
+        _ => return .None,
+    }
+    .Some(Head { kind, from: get_u32(bytes, 4), offer: get_u32(bytes, 8) })
+}
+
+/// CRC-32. It finds damage. It does not prove who sent the bytes.
+pub fn sum(bytes: [u8]) -> u32 { sum_on(0, bytes) }
+
+/// The sum of what came before and of `bytes`. So a long cart is never summed in one go, which would hold a picture up.
+fn sum_on(before: u32, bytes: [u8]) -> u32 {
+    let crc = before ^ 4294967295
+    for i in 0..bytes.len() {
+        crc = crc ^ bytes[i].to_u32()
+        crc = (crc >> 4) ^ FOUR_BITS[(crc & 15).to_u64()]
+        crc = (crc >> 4) ^ FOUR_BITS[(crc & 15).to_u64()]
+    }
+    crc ^ 4294967295
+}
+
+/// What four bits do to the sum.
+const FOUR_BITS: [u32; 16] = [
+    0x00000000, 0x1db71064, 0x3b6e20c8, 0x26d930ac, 0x76dc4190, 0x6b6b51f4, 0x4db26158, 0x5005713c,
+    0xedb88320, 0xf00f9344, 0xd6d6a3e8, 0xcb61b38c, 0x9b64c2b0, 0x86d3d2d4, 0xa00ae278, 0xbdbdf21c,
+]

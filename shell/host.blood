@@ -1,0 +1,65 @@
+/// What a host does with the menu. The host around it owns the screen, the radio and the stored carts.
+namespace shell
+
+/// A menu with an empty shelf. `me` is the number of the handheld.
+pub fn blank(me: u32) -> Shell {
+    Shell {
+        link: link.Link.new(me), shelf: [plain_slot([0; 16], 0, 0); 60], count: 0, pick: 0, gives: 0, was: 0, seen: link.Phase.Idle, seen_at: 0,
+        battery: NO_BATTERY, charges: false, born: 0, away: 0.0, flown_now: 0.0, drops: 0, gone: false, art: [0u8; 482456], solid: false, board: new_board(), sound: sound.Sound.new(), tune: Tune.None, tune_at: 0, tune_next: 0, moved_at: 0, again_after: 0, desk: new_desk(), talk: new_talk(), side: new_side(), wifi: new_wifi(), blue: new_blue(), news: new_news(), now: 0, aside: Row { shelf: [plain_slot([0; 16], 0, 0); 60], count: 0, pick: 0 },
+    }
+}
+
+pub fn Shell.begin(mut s: Shell, now: u32, mut st: stage.Stage) {
+    face.dots(mut s.art[0..face.SIZE])
+    s.dress(mut st)
+    s.now = now
+    s.born = now
+    s.pick_in_tab()
+    s.be_there()
+    s.play(Tune.Hello, now)
+}
+
+pub fn Shell.show_battery(mut s: Shell, percent: u32, charges: bool) {
+    s.battery = std.num.min(percent, 100)
+    s.charges = charges
+}
+
+/// False when it is there already or the shelf is full.
+pub fn Shell.put(mut s: Shell, title: [u8], cart: [u8]) -> bool {
+    let name = [0u8; 16]
+    for i in 0..std.num.min(title.len(), 16) { name[i] = title[i] }
+    s.put_end(name, cart, cart.len().to_u32(), link.sum(cart))
+}
+
+/// As `put`, with only the end of the cart, for a host that knows its size and its sum.
+pub fn Shell.put_end(mut s: Shell, name: [u8; 16], end: [u8], size: u32, sum: u32) -> bool {
+    let slot = plain_slot(name, size, sum)
+    let _ = slot.look(end)
+    s.add(slot)
+}
+
+pub fn Shell.look(mut s: Shell, slot: u32, cart: [u8]) -> bool {
+    if slot >= s.count || !s.shelf[slot.to_u64()].look(cart) { return false }
+    // Only now we know where a cart that a friend gave stands.
+    if slot == s.pick { s.go_to_game(slot) }
+    true
+}
+
+pub fn Shell.turn(mut s: Shell, now: u32, pad: u32) -> u32 {
+    if !s.desk.feels { s.desk.raw = pad }
+    let step = s.step(now, pad)
+    let todo = s.step_update(now, pad, step)
+    s.glide(now)
+    todo
+}
+
+pub fn Shell.shelf_size(s: Shell) -> u32 { s.count }
+pub fn Shell.slot_size(s: Shell, slot: u32) -> u32 { if slot < s.count { s.shelf[slot.to_u64()].size } else { 0 } }
+pub fn Shell.slot_title(s: Shell, slot: u32) -> [u8; 16] { if slot < s.count { s.shelf[slot.to_u64()].title } else { [0; 16] } }
+
+pub fn Shell.phase(s: Shell) -> u32 {
+    match s.link.phase {
+        link.Phase.Idle => 0, link.Phase.Offering => 1, link.Phase.Giving => 2, link.Phase.Given => 3, link.Phase.Refused => 4,
+        link.Phase.Asked => 5, link.Phase.Taking => 6, link.Phase.Taken => 7, link.Phase.Broken => 8, link.Phase.Lost => 9, link.Phase.Has => 10, link.Phase.Ready => 11, link.Phase.Newer => 12,
+    }
+}

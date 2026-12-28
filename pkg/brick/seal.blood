@@ -1,0 +1,66 @@
+/// The sign on each packet between the two handhelds. Only they have the key, so nobody else on the home Wi-Fi can offer them a game or play in one. It is SipHash-2-4, which is made for short packets.
+namespace brick
+
+const SEAL: u64 = 8
+/// The largest packet with its sign.
+const SEALED: u64 = 1400
+
+@derive(Copy) pub struct Secret { a: u64, b: u64, good: bool }
+const NO_SECRET: Secret = Secret { a: 0, b: 0, good: false }
+
+/// The key of the link: 32 letters from 0 to f, from run.sh.
+fn read_secret() -> Secret needs { Kernel } {
+    let file = Name.new()
+    file.text("/tmp/homeboy.key")
+    let text = [0u8; 64]
+    if read_file(file, mut text) < 32 { return NO_SECRET }
+    secret_of(text[0..32])
+}
+
+fn secret_of(text: [u8]) -> Secret {
+    let s = Secret { a: 0, b: 0, good: text.len() == 32 }
+    for i in 0..text.len() {
+        let c = text[i]
+        let value = if c >= 48 && c <= 57 { c - 48 } else if c >= 97 && c <= 102 { c - 87 } else { 255u8 }
+        if value > 15 || i >= 32 { return NO_SECRET }
+        // Two letters are one byte, and the first byte is the lowest.
+        let place = (i % 16 / 2 * 8 + (if i % 2 == 0 { 4u64 } else { 0 })).to_u32()
+        if i < 16 { s.a = s.a | (value.to_u64() << place) } else { s.b = s.b | (value.to_u64() << place) }
+    }
+    s
+}
+
+@derive(Copy) struct Mix { a: u64, b: u64, c: u64, d: u64 }
+
+fn turn(v: u64, by: u32) -> u64 { (v << by) | (v >> (64 - by)) }
+
+@overflow(wrap) fn Mix.round(mut m: Mix) {
+    m.a = m.a + m.b
+    m.b = turn(m.b, 13) ^ m.a
+    m.a = turn(m.a, 32)
+    m.c = m.c + m.d
+    m.d = turn(m.d, 16) ^ m.c
+    m.a = m.a + m.d
+    m.d = turn(m.d, 21) ^ m.a
+    m.c = m.c + m.b
+    m.b = turn(m.b, 17) ^ m.c
+    m.c = turn(m.c, 32)
+}
+
+/// The sign of some bytes. `who` says who sends and at which port, so that a packet is good in one direction and one place only.
+fn Secret.sign(s: Secret, who: u64, bytes: [u8]) -> u64 {
+    let m = Mix { a: s.a ^ who ^ 0x736f6d6570736575, b: s.b ^ 0x646f72616e646f6d, c: s.a ^ 0x6c7967656e657261, d: s.b ^ 0x7465646279746573 }
+    let whole = bytes.len() / 8
+    for i in 0..whole + 1 {
+        let word: u64 = if i == whole { (bytes.len() & 255) << 56 } else { 0 }
+        let count = if i == whole { bytes.len() % 8 } else { 8 }
+        for k in 0..count { word = word | (bytes[i * 8 + k].to_u64() << (k * 8).to_u32()) }
+        m.d = m.d ^ word
+        m.round()
+        m.round()
+        m.a = m.a ^ word
+    }
+    m.c = m.c ^ 255
+    for _ in 0..4 { m.round() }
+    m.a ^ m.b ^ m.c ^ m.d
+}

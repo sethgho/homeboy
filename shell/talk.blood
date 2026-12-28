@@ -1,0 +1,575 @@
+/// The talk on the paper, of a game or with Homeboy: what was said, a line to write in, and the letters to write with.
+namespace shell
+
+const MOST_SAID: u64 = 4096
+const MOST_WORDS: u64 = 1000
+/// The name of the talk with Homeboy. Each other talk has the name of its game, with no spaces.
+const HOMEBOY: [u8; 16] = [72, 79, 77, 69, 66, 79, 89, 0, 0, 0, 0, 0, 0, 0, 0, 0]
+/// Its place between the news. The places before it are the slots of the shelf.
+pub const HOMEBOY_NEWS: u32 = 63
+const LETTERS: [str; 4] = ["1234567890", "QWERTYUIOP", "ASDFGHJKL'", "ZXCVBNM,.?"]
+
+/// X in the letters: the player holds it and talks, and then the handheld writes down what he said.
+@repr(C, u32) @derive(Copy, Eq)
+enum Ear { Rests, Hears, Reads }
+
+@repr(C, u32) @derive(Copy, Eq)
+enum Who { Me, Friend, Homeboy, Note }
+
+@repr(C) @derive(Copy)
+struct Talk {
+    /// Which talk is on the paper.
+    name: [u8; 16],
+    /// The end of what was said, one line each: `me`, `homeboy`, `note`, or `friend` for the other player, and then the words.
+    said: [u8; 4096],
+    said_size: u32,
+    /// How long all of it is, so that a new line shows.
+    total: u32,
+    /// The host told what is in this talk.
+    loaded: bool,
+    /// How high all of it is, in dots.
+    high: f32,
+    /// How far below its place it is. What is new comes up from there.
+    rise: f32,
+    /// What he writes, and in which talk he began it.
+    words: [u8; 1000],
+    count: u32,
+    words_for: [u8; 16],
+    x: u32,
+    y: u32,
+    /// The player said something and has no answer yet: since when, and in which talk.
+    waits_from: u32,
+    waits_for: [u8; 16],
+    /// The agent of this talk works.
+    busy: bool,
+    /// The three dots, from 0 for away to 1.
+    dots: f32,
+    /// One bit for each talk with something that he did not see, and one for each that the host looked at.
+    news: u64,
+    looked: u64,
+    /// The crib answers.
+    up: bool,
+    /// How far up the player looks, in dots.
+    back: f32,
+    ear: Ear,
+    ear_from: u32,
+    /// How loud it was in the last pictures.
+    bars: [f32; 40],
+    /// He talked, and no words came. Since when.
+    deaf_at: u32,
+    undo_at: u32,
+}
+
+fn new_talk() -> Talk {
+    Talk {
+        name: HOMEBOY, said: [0; 4096], said_size: 0, total: 0, loaded: false, high: 0.0, rise: 0.0, words: [0; 1000], count: 0, words_for: HOMEBOY, x: 4, y: 2, waits_from: 0, waits_for: HOMEBOY, busy: false, dots: 0.0, news: 0, looked: 0,
+        up: false, back: 0.0, ear: Ear.Rests, ear_from: 0, bars: [0.0; 40], deaf_at: 0, undo_at: 0,
+    }
+}
+
+/// The name of the talk of a game, and of its file: no spaces, and only letters, digits and `-`, because a title can come through the air.
+pub fn talk_of(title: [u8; 16]) -> [u8; 16] {
+    let name = [0u8; 16]
+    let at: u64 = 0
+    for c in title {
+        if c == 0 { break }
+        if c == 32 { continue }
+        name[at] = if (c >= 48 && c <= 57) || (c >= 65 && c <= 90) { c } else { 45 }
+        at = at + 1
+    }
+    name
+}
+
+/// What the host must do: `line` goes to the crib, and then it calls `sent` when that worked.
+pub const SAY: u32 = 6
+
+fn Shell.words(s: Shell) -> [u8] { s.talk.words[0..s.talk.count.to_u64()] }
+
+/// The name of the talk and what he wrote in it. Returns how long that is.
+pub fn Shell.line(s: Shell, mut out: [u8]) -> u64 {
+    let at: u64 = 0
+    for c in s.talk.name { if c != 0 { out[at] = c; at = at + 1 } }
+    out[at] = 32
+    for c in s.words() { at = at + 1; out[at] = c }
+    at + 1
+}
+
+pub fn Shell.sent(mut s: Shell, now: u32) {
+    s.talk.count = 0
+    s.talk.waits_from = now | 1
+    s.talk.waits_for = s.talk.name
+    s.talk.back = 0.0
+    s.sound.slide(1, sound.Shape.Triangle, 60, 84, 160, 45)
+}
+
+/// The talk that the host must tell with `hear`.
+pub fn Shell.talk_name(s: Shell) -> [u8; 16] { s.talk.name }
+fn Shell.with_homeboy(s: Shell) -> bool { same_title(s.talk.name, HOMEBOY) }
+
+/// Puts another talk on the paper. It comes from below when `way` is 1, and from above when it is -1. The host then calls `hear` in the same picture.
+fn Shell.turn_to(mut s: Shell, name: [u8; 16], way: f32) {
+    if same_title(name, s.talk.name) { return }
+    s.talk.name = name
+    s.talk.said_size = 0
+    s.talk.total = 0
+    s.talk.loaded = false
+    s.talk.busy = false
+    s.talk.high = 0.0
+    s.talk.back = 0.0
+    s.talk.rise = way * 90.0
+}
+
+/// The letters come up. A line that he began in another talk is not for this one.
+fn Shell.open_letters(mut s: Shell) {
+    if !same_title(s.talk.words_for, s.talk.name) { s.talk.count = 0 }
+    s.talk.words_for = s.talk.name
+    s.talk.ear = Ear.Rests
+    s.side.writes = true
+}
+
+/// The host tells what is in the talk on the paper. `tail` is only needed when `total` is not the same as before.
+pub fn Shell.hear(mut s: Shell, now: u32, up: bool, busy: bool, total: u32, tail: [u8]) {
+    s.talk.up = up
+    s.talk.busy = busy
+    // The first time it is what was there before.
+    let first = !s.talk.loaded
+    s.talk.loaded = true
+    if total == s.talk.total { return }
+    s.talk.total = total
+    let from = tail.len() - std.num.min(tail.len(), MOST_SAID)
+    if total.to_u64() > tail.len() - from {
+        // The first line is not whole.
+        let next = from
+        while next < tail.len() && tail[next] != 10 { next = next + 1 }
+        if next + 1 < tail.len() { from = next + 1 }
+    }
+    for i in from..tail.len() { s.talk.said[i - from] = tail[i] }
+    s.talk.said_size = (tail.len() - from).to_u32()
+    let was = s.talk.high
+    s.talk.high = s.talk.tall()
+    if s.talk.answered() && same_title(s.talk.waits_for, s.talk.name) { s.talk.waits_from = 0 }
+    if first || s.desk.room != Room.Side { return }
+    let grew = std.f32.clamp(s.talk.high - was, 0.0, 600.0)
+    // While he reads what is further up, that stays where it is.
+    if s.talk.back > 0.0 { s.talk.back = s.talk.back + grew } else { s.talk.rise = grew }
+    let key: u32 = match s.talk.last() { Who.Me => return, Who.Homeboy => 72, Who.Friend => 67, Who.Note => 60 }
+    s.sound.note(0, sound.Shape.Triangle, key, 110, 45)
+    s.sound.note(1, sound.Shape.Triangle, key + 7, 160, 45)
+}
+
+/// The host looks if there is something that he did not see: `place` is a slot of the shelf or `HOMEBOY_NEWS`.
+pub fn Shell.news(mut s: Shell, now: u32, place: u32, there: bool) {
+    let bit = 1u64 << place
+    let first = s.talk.looked & bit == 0
+    s.talk.looked = s.talk.looked | bit
+    if !there { s.talk.news = s.talk.news & ~bit }
+    if !there || s.talk.news & bit != 0 || (s.reads() && s.on_paper() == bit) { return }
+    s.talk.news = s.talk.news | bit
+    // What is there at the start is not new.
+    if !first { s.play(Tune.Asks, now) }
+}
+
+/// He sees the talk on the paper, so nothing in it is news.
+pub fn Shell.reads(s: Shell) -> bool { s.desk.room == Room.Side && !s.link.busy() }
+
+fn Shell.has_news(s: Shell, place: u32) -> bool { s.talk.news & (1u64 << place) != 0 }
+
+/// The bit of the talk on the paper.
+fn Shell.on_paper(s: Shell) -> u64 {
+    if s.with_homeboy() { return 1u64 << HOMEBOY_NEWS }
+    for i in 0..s.count { if same_title(talk_of(s.shelf[i.to_u64()].title), s.talk.name) { return 1u64 << i } }
+    0
+}
+
+/// Where the line begins that ends at `end`.
+fn Talk.line_from(t: Talk, end: u64) -> u64 {
+    let from = end
+    while from > 0 && t.said[from - 1] != 10 { from = from - 1 }
+    from
+}
+
+/// Who said the words, and where they begin.
+fn speaker(line: [u8]) -> (Who, u64) {
+    if line.len() < 3 { return (Who.Note, line.len()) }
+    let (who, from) = match line[0] {
+        109 => (Who.Me, 3u64),
+        110 => (Who.Note, 5u64),
+        104 => (Who.Homeboy, 8u64),
+        _ => (Who.Friend, 7u64),
+    }
+    (who, std.num.min(from, line.len()))
+}
+
+fn Talk.last(t: Talk) -> Who {
+    let size = t.said_size.to_u64()
+    if size < 2 { return Who.Me }
+    let (who, _) = speaker(t.said[t.line_from(size - 1)..size - 1])
+    who
+}
+
+/// Homeboy said something after the last words of the player.
+fn Talk.answered(t: Talk) -> bool {
+    let end = t.said_size.to_u64()
+    while end > 1 {
+        let from = t.line_from(end - 1)
+        let (who, _) = speaker(t.said[from..end - 1])
+        if who == Who.Homeboy { return true }
+        if who == Who.Me { return false }
+        end = from
+    }
+    false
+}
+
+/// Somebody works on an answer.
+fn Shell.thinks(s: Shell, now: u32) -> bool { s.talk.busy || (s.talk.waits_from != 0 && same_title(s.talk.waits_for, s.talk.name) && since(now | 1, s.talk.waits_from) < WAITS_AT_MOST) }
+
+const BARS: u32 = 40
+const UNDO_WORDS_AFTER: u32 = 500
+const UNDO_NEXT: u32 = 120
+/// A press this short is not a word.
+const HOLD_AT_LEAST: u32 = 400
+const TALK_AT_MOST: u32 = 12000
+const READ_AT_MOST: u32 = 30000
+const SAY_DEAF: u32 = 5000
+
+/// What the host does with the microphone in this picture: 0 for closed, 1 for open, and 2 when it must find the words and call `wrote`.
+pub fn Shell.ear(s: Shell) -> u32 {
+    if s.seeks() { return if s.board.seek.ear == Ear.Hears { 1 } else { 2 } }
+    if s.link.busy() || s.desk.room != Room.Side || !s.side.writes { return 0 }
+    match s.talk.ear { Ear.Rests => 0, Ear.Hears => 1, Ear.Reads => 2 }
+}
+
+/// The letters are open and he can talk at any moment, so the ears get ready.
+pub fn Shell.may_talk(s: Shell) -> bool { s.desk.facts.ears && !s.link.busy() && s.desk.room == Room.Side && s.side.writes }
+
+/// He is where R2 finds a game by voice, so the ears can get ready before he presses it.
+pub fn Shell.may_seek(s: Shell) -> bool { s.desk.facts.ears && !s.starts_or_answers() && (s.desk.room == Room.Shelf || s.desk.room == Room.Page) }
+
+/// A game needs the memory that the ears have, and a question of the friend can start one.
+pub fn Shell.starts_or_answers(s: Shell) -> bool { s.gone || s.link.busy() }
+
+/// How loud the last picture was, from 0 to 1.
+pub fn Shell.loud(mut s: Shell, level: f32) {
+    if s.seeks() { return s.seek_loud(level) }
+    for i in 1..BARS.to_u64() { s.talk.bars[i - 1] = s.talk.bars[i] }
+    s.talk.bars[BARS.to_u64() - 1] = level
+}
+
+/// The words that the ears heard: he looks for a game, or they go behind what is in the line. He can change them before he sends them.
+pub fn Shell.wrote(mut s: Shell, now: u32, words: [u8]) {
+    if s.seeks() { return s.sought(now, words) }
+    s.talk.ear = Ear.Rests
+    if words.len() == 0 {
+        s.talk.deaf_at = now | 1
+        s.sound.slide(0, sound.Shape.Triangle, 60, 52, 160, 45)
+        return
+    }
+    s.talk.deaf_at = 0
+    let at = s.talk.count.to_u64()
+    if at > 0 && s.talk.words[at - 1] != 32 { s.put_byte(32) }
+    for c in words { s.put_byte(c) }
+    s.sound.note(0, sound.Shape.Triangle, 76, 60, 40)
+    s.sound.note(1, sound.Shape.Triangle, 83, 110, 40)
+}
+
+fn Shell.put_byte(mut s: Shell, c: u8) {
+    if s.talk.count.to_u64() >= MOST_WORDS { return }
+    s.talk.words[s.talk.count.to_u64()] = c
+    s.talk.count = s.talk.count + 1
+}
+
+/// While he talks and while the ears work the letters rest. True as long as that lasts.
+fn Shell.step_ear(mut s: Shell, now: u32, pad: u32, press: u32) -> bool {
+    let long = since(now, s.talk.ear_from)
+    match s.talk.ear {
+        Ear.Rests => {
+            if !s.desk.facts.ears || !pixels.down(press, pixels.X) { return false }
+            s.talk.ear = Ear.Hears
+            s.talk.ear_from = now
+            s.talk.deaf_at = 0
+            s.talk.bars = [0.0; 40]
+        }
+        Ear.Hears => {
+            if pad & pixels.X != 0 && long < TALK_AT_MOST { return true }
+            s.talk.ear = if long < HOLD_AT_LEAST { Ear.Rests } else { Ear.Reads }
+            s.talk.ear_from = now
+            if long >= HOLD_AT_LEAST { s.sound.note(0, sound.Shape.Triangle, 72, 60, 40) }
+        }
+        Ear.Reads => {
+            if pixels.down(press, pixels.B) { s.talk.ear = Ear.Rests }
+            if long > READ_AT_MOST { s.wrote(now, []) }
+        }
+    }
+    true
+}
+
+/// The letters: the cross goes round, A writes, B takes one away, Y is a space and START sends. B with no words puts the letters away.
+fn Shell.step_talk(mut s: Shell, now: u32, pad: u32, press: u32, fresh: u32) -> u32 {
+    // A long B begins with a press in the letters, and not with the one that stopped the ears.
+    if s.talk.ear != Ear.Rests || pad & pixels.B == 0 { s.talk.undo_at = now }
+    if s.step_ear(now, pad, press) { return REST }
+    if pixels.down(press, pixels.B) && s.talk.count == 0 {
+        s.side.writes = false
+        s.sound.note(0, sound.Shape.Triangle, 64, 60, 35)
+        return REST
+    }
+    // This START is used, so its way up does not open anything.
+    if pixels.down(fresh, pixels.START) { s.desk.start = false }
+    if pixels.down(fresh, pixels.START) && s.talk.count > 0 { return SAY }
+    let side = s.again(now, pad, press, pixels.RIGHT | pixels.DOWN, pixels.LEFT | pixels.UP)
+    if side != 0 {
+        if pad & (pixels.LEFT | pixels.RIGHT) != 0 { s.talk.x = (s.talk.x + (if side > 0 { 1 } else { 9 })) % 10 } else { s.talk.y = (s.talk.y + (if side > 0 { 1 } else { 3 })) % 4 }
+        s.sound.note(0, sound.Shape.Triangle, 76, 30, 25)
+    }
+    if pixels.down(press, pixels.A) { s.write_letter(LETTERS[s.talk.y.to_u64()].byte(s.talk.x.to_u64())) }
+    if pixels.down(press, pixels.Y) { s.write_letter(32) }
+    if pixels.down(press, pixels.B) {
+        s.talk.count = s.talk.count - 1
+        s.talk.undo_at = now
+        s.sound.note(0, sound.Shape.Triangle, 64, 40, 35)
+    } else if pad & pixels.B != 0 && s.talk.count > 0 && since(now, s.talk.undo_at) >= UNDO_WORDS_AFTER {
+        // A long B takes whole words.
+        s.talk.undo_at = now - (UNDO_WORDS_AFTER - UNDO_NEXT)
+        while s.talk.count > 0 && s.talk.words[s.talk.count.to_u64() - 1] == 32 { s.talk.count = s.talk.count - 1 }
+        while s.talk.count > 0 && s.talk.words[s.talk.count.to_u64() - 1] != 32 { s.talk.count = s.talk.count - 1 }
+        s.sound.note(0, sound.Shape.Triangle, 60, 40, 35)
+    }
+    REST
+}
+
+fn Shell.write_letter(mut s: Shell, letter: u8) {
+    let at = s.talk.count.to_u64()
+    if at >= MOST_WORDS || (letter == 32 && at == 0) { return }
+    // The first letter is large, and the others are small, as one writes.
+    let small = at > 0 && letter >= 65 && letter <= 90
+    s.talk.words[at] = if small { letter + 32 } else { letter }
+    s.talk.count = s.talk.count + 1
+    s.sound.note(0, sound.Shape.Square, 84, 25, 20)
+}
+
+/// After three minutes the three dots go away: Homeboy is busy, and its answer comes later.
+const WAITS_AT_MOST: u32 = 180000
+const TYPE: f32 = 29.0
+const HIGH: f32 = 35.0
+const WIDEST: f32 = 460.0
+
+const NOTE_TYPE: f32 = 25.0
+const NOTE_HIGH: f32 = 30.0
+/// The name of the friend stands over his words.
+const NAME_HIGH: f32 = 26.0
+
+/// How many bytes of `text` fit in one line. It breaks at a space when there is one.
+fn fits(text: [u8], size: f32, wide: f32) -> u64 {
+    let used: f32 = 0.0
+    let space: u64 = 0
+    for i in 0..text.len() {
+        if text[i] == 32 { space = i }
+        used = used + stage.wide_of(stage.Type.Text, text[i..i + 1], size)
+        if used > wide { return if space > 0 { space } else { std.num.max(i, 1) } }
+    }
+    text.len()
+}
+
+/// How many lines the words have, and how wide the widest one is.
+fn measure(text: [u8], size: f32, most: f32) -> (f32, f32) {
+    let lines: f32 = 0.0
+    let wide: f32 = 0.0
+    let at: u64 = 0
+    while at < text.len() {
+        let end = at + fits(text[at..text.len()], size, most)
+        wide = std.f32.max(wide, stage.wide_of(stage.Type.Text, text[at..end], size))
+        lines = lines + 1.0
+        at = after_line(text, end)
+    }
+    (lines, wide)
+}
+
+/// How high the words of somebody are, with the room to the ones before.
+fn step_of(who: Who, lines: f32) -> f32 {
+    match who { Who.Note => lines * NOTE_HIGH + 22.0, Who.Friend => lines * HIGH + 30.0 + NAME_HIGH, _ => lines * HIGH + 30.0 }
+}
+
+fn Talk.tall(t: Talk) -> f32 {
+    let all: f32 = 0.0
+    let end = t.said_size.to_u64()
+    while end > 1 {
+        let from = t.line_from(end - 1)
+        let (who, skip) = speaker(t.said[from..end - 1])
+        let note = who == Who.Note
+        let (lines, _) = measure(t.said[from + skip..end - 1], if note { NOTE_TYPE } else { TYPE }, WIDEST)
+        all = all + step_of(who, lines)
+        end = from
+    }
+    all
+}
+
+/// How wide the words can be that the player writes.
+const LINE: f32 = 586.0
+
+/// The field of his words shows this many lines. Of a longer message he sees the end.
+const LINES_AT_MOST: u32 = 7
+
+/// How many lines his words have.
+fn Shell.lines(s: Shell) -> u32 {
+    let text = s.words()
+    let at: u64 = 0
+    let lines: u32 = 0
+    while at < text.len() {
+        at = after_line(text, at + fits(text[at..text.len()], TYPE, LINE))
+        lines = lines + 1
+    }
+    lines
+}
+
+/// How much higher the field of his words is than one line.
+fn Shell.grown(s: Shell) -> f32 { std.num.clamp(s.lines(), 1, LINES_AT_MOST).to_f32() * HIGH - HIGH }
+
+/// The space where a line breaks is not in the next one.
+fn after_line(text: [u8], at: u64) -> u64 { if at < text.len() && text[at] == 32 { at + 1 } else { at } }
+
+/// Where the paper has its middle.
+const MIDDLE: f32 = 700.0
+
+/// Draws what was said, from the bottom up. `x` is how far the panel is away.
+fn Shell.draw_said(s: Shell, x: f32, bottom: f32, top: f32, mut st: stage.Stage) {
+    let end = s.talk.said_size.to_u64()
+    let y = bottom + s.talk.back + s.talk.rise
+    // The last byte of each line is its end.
+    while end > 1 && y > top {
+        let from = s.talk.line_from(end - 1)
+        let (who, skip) = speaker(s.talk.said[from..end - 1])
+        let text = s.talk.said[from + skip..end - 1]
+        end = from
+        if text.len() == 0 { continue }
+        // First how many lines it has and how wide it is, and then the bubble before the words.
+        let note = who == Who.Note
+        let size = if note { NOTE_TYPE } else { TYPE }
+        let step = if note { NOTE_HIGH } else { HIGH }
+        let (lines, wide) = measure(text, size, WIDEST)
+        y = y - step_of(who, lines)
+        if y > BAR { continue }
+        let high = lines * HIGH + 20.0
+        let left = x + (if who == Who.Me { 1000.0 - wide - 36.0 } else { EDGE + 28.0 })
+        let from_y = y + 38.0
+        if note {
+            from_y = y + 31.0
+            st.block(x + MIDDLE - wide * 0.5 - 18.0, y + 3.0, wide + 36.0, lines * NOTE_HIGH + 10.0, stage.with(WORDS).edge(2.5).strong(0.4))
+        } else if who == Who.Friend {
+            st.write(stage.Type.Text, left + 16.0, y + 19.0, 23.0, players.NAMES[players.other(s.link.me)], stage.with(WORDS).strong(0.7))
+            st.block(left, y + NAME_HIGH, wide + 36.0, high, stage.with(THEIRS))
+            from_y = from_y + NAME_HIGH
+        } else { st.block(left, y, wide + 36.0, high, stage.with(if who == Who.Me { MINE } else { BUBBLE })) }
+        let at: u64 = 0
+        while at < text.len() {
+            let to = at + fits(text[at..text.len()], size, WIDEST)
+            let line_x = if note { x + MIDDLE - stage.wide_of(stage.Type.Text, text[at..to], size) * 0.5 } else { left + 18.0 }
+            st.letters(stage.Type.Text, line_x, from_y, size, text[at..to], stage.with(if who == Who.Homeboy { PAPER } else if note { WORDS } else { BLACK }))
+            from_y = from_y + step
+            at = after_line(text, to)
+        }
+    }
+}
+
+/// What an empty talk says.
+fn Shell.greet(s: Shell, left: f32, y: f32, mut st: stage.Stage) {
+    let ink = stage.with(WORDS)
+    if s.with_homeboy() {
+        st.write(stage.Type.Text, left, y, 40.0, "Hi! I am Homeboy.", ink)
+        return st.write(stage.Type.Text, left, y + 46.0, 32.0, "I make games. Which one do you want?", ink)
+    }
+    let first = stage.bytes("Here we talk about ")
+    let a = stage.wide_of(stage.Type.Text, first, 1.0)
+    let name = s.shown(s.side.title)
+    let size = std.f32.min(40.0, 590.0 / (a + stage.wide_of(stage.Type.Text, name, 1.0)))
+    st.letters(stage.Type.Text, left, y, size, first, ink)
+    st.letters(stage.Type.Text, left + a * size, y, size, name, ink)
+    st.write(stage.Type.Text, left, y + 46.0, 32.0, "Tell me what to change, or what to add.", ink)
+    st.letters(stage.Type.Text, left, y + 84.0, 26.0, players.say("@ sees this too, after getting the game.", players.NAMES[players.other(s.link.me)]), ink.strong(0.6))
+}
+
+fn Shell.draw_talk(s: Shell, now: u32, t: f32, x: f32, mut st: stage.Stage) {
+    let left = x + EDGE + 28.0
+    let floor = if s.side.writes { 414.0 - s.grown() } else { 696.0 }
+    if s.talk.said_size == 0 { s.greet(left, 146.0 + s.talk.rise, mut st) } else { s.draw_said(x, floor - 54.0 * s.talk.dots, 88.0, mut st) }
+    if s.talk.dots > 0.0 { s.draw_dots(t, left, floor + 60.0 * (1.0 - s.talk.dots), mut st) }
+    // The head is over what went up.
+    st.block(x + EDGE + 4.0, 0.0, 700.0, TOP, stage.with(BLACK))
+    st.block(x + EDGE + 4.0, TOP, 700.0, 3.0, stage.with(PAPER))
+    let name = capitals(if s.with_homeboy() { HOMEBOY } else { s.shown(s.side.title) })
+    let state = left + words_in(mut st, face.HEAD, left, 56.0, 40.0, 300.0, name, stage.with(PAPER)) + 28.0
+    st.disc(state, 42.0, 7.0, stage.with(if s.talk.up { MINE } else { RED }))
+    say(mut st, face.MONO, state + 16.0, 49.0, 21.0, if s.talk.up { "HEARS YOU" } else { "NO WI-FI" }, stage.with(PAPER))
+    if x == 0.0 { let _ = s.draw_battery(mut st) }
+    if s.side.writes { s.draw_writing(now, t, x, mut st) }
+}
+
+/// He thinks. In the talk of a game he builds, once he said that he does.
+fn Shell.draw_dots(s: Shell, t: f32, left: f32, y: f32, mut st: stage.Stage) {
+    let builds = s.talk.busy && !s.with_homeboy() && s.talk.answered()
+    st.block(left, y - 48.0, if builds { 306.0 } else { 104.0 }, 42.0, stage.with(BUBBLE))
+    for i in 0u32..3 { st.disc(left + 28.0 + i.to_f32() * 24.0, y - 27.0 - std.f32.max(std.f32.sin(t * 6.0 - i.to_f32() * 0.8), 0.0) * 8.0, 6.0, stage.with(PAPER)) }
+    if builds { st.write(stage.Type.Text, left + 100.0, y - 17.0, TYPE, "Homeboy builds", stage.with(PAPER)) }
+}
+
+fn Shell.draw_writing(s: Shell, now: u32, t: f32, x: f32, mut st: stage.Stage) {
+    let grown = s.grown()
+    st.block(x + EDGE + 4.0, 420.0 - grown, 700.0, 290.0 + grown, stage.with(BLACK))
+    st.block(x + EDGE + 4.0, 420.0 - grown, 700.0, 3.0, stage.with(PAPER))
+    let left = x + EDGE + 18.0
+    st.block(left, 434.0 - grown, 622.0, 52.0 + grown, stage.with(PAPER))
+    let text = s.words()
+    let at: u64 = 0
+    let lines = s.lines()
+    for _ in LINES_AT_MOST..std.num.max(lines, LINES_AT_MOST) { at = after_line(text, at + fits(text[at..text.len()], TYPE, LINE)) }
+    let y = 470.0 - grown
+    let end = left + 18.0
+    while at < text.len() {
+        let size = fits(text[at..text.len()], TYPE, LINE)
+        st.letters(stage.Type.Text, left + 18.0, y, TYPE, text[at..at + size], stage.with(BLACK))
+        end = left + 18.0 + stage.wide_of(stage.Type.Text, text[at..at + size], TYPE)
+        at = after_line(text, at + size)
+        if at < text.len() { y = y + HIGH }
+    }
+    if text.len() == 0 && s.desk.facts.ears {
+        let deaf = s.talk.deaf_at != 0 && since(now | 1, s.talk.deaf_at) < SAY_DEAF
+        if s.talk.ear == Ear.Rests { st.write(stage.Type.Text, left + 32.0, 470.0, TYPE, if deaf { "I heard no words. Try again" } else { "Hold X and talk" }, stage.with(BLACK).strong(0.45)) }
+    }
+    if s.talk.ear != Ear.Rests { return s.draw_ear(t, left, mut st) }
+    if (t * 2.0).to_u32() % 2 == 0 { st.block(end + 2.0, y - 27.0, 4.0, 32.0, stage.with(BLACK)) }
+    for row in 0u32..4 {
+        for place in 0u32..10 {
+            let on = place == s.talk.x && row == s.talk.y
+            let kx = left + place.to_f32() * 62.4
+            let ky = 496.0 + row.to_f32() * 52.0
+            st.block(kx, ky, 58.4, 47.0, stage.with(if on { YELLOW } else { DARK }).lit(0.5))
+            let letter = [LETTERS[row.to_u64()].byte(place.to_u64()), 0u8]
+            st.letters(stage.Type.Text, kx + 29.2 - stage.wide_of(stage.Type.Text, letter, 32.0) * 0.5, ky + 35.0, 32.0, letter, stage.with(if on { BLACK } else { PAPER }))
+        }
+    }
+}
+
+/// In the place of the letters: how loud he talks, or that the ears work.
+fn Shell.draw_ear(s: Shell, t: f32, left: f32, mut st: stage.Stage) {
+    let hears = s.talk.ear == Ear.Hears
+    let middle: f32 = 576.0
+    for i in 0u32..BARS {
+        let wave = if hears { s.talk.bars[i.to_u64()] } else { 0.12 + 0.12 * std.f32.sin(t * 9.0 - i.to_f32() * 0.45) }
+        let high = 8.0 + std.f32.min(wave, 1.0) * 132.0
+        let x = left + 4.0 + i.to_f32() * 15.4
+        st.block(x, middle - high * 0.5, 9.0, high, stage.with(if hears { YELLOW } else { PAPER }))
+    }
+    st.write_mid(stage.Type.Text, left + 311.0, 686.0, 32.0, if hears { "I hear you. Let X go when you are done" } else { "I write it down" }, stage.with(PAPER))
+}
+
+fn Shell.draw_writing_keys(s: Shell, y: f32, mut st: stage.Stage) {
+    if s.talk.ear == Ear.Hears { return }
+    if s.talk.ear == Ear.Reads {
+        let _ = key_at(mut st, 28.0, y, "B", "STOP", true)
+        return
+    }
+    let next = key_at(mut st, 28.0, y, "A", "WRITE", true)
+    let after = key_at(mut st, next, y, "Y", "SPACE", true)
+    let undo = key_at(mut st, after, y, "B", if s.talk.count == 0 { "BACK" } else { "UNDO" }, true)
+    let last = if s.desk.facts.ears { key_at(mut st, undo, y, "X", "TALK", true) } else { undo }
+    let _ = icon_key(mut st, last, y, 16, "SEND")
+}

@@ -1,0 +1,47 @@
+/// Carries files between the page "Wi-Fi" and device/wifi.sh, which has the radio and says what is in them.
+namespace menu
+
+const RADIO_EVERY: u32 = 250
+/// The script takes the page as closed when nobody writes `open` for six seconds.
+const OPEN_EVERY: u32 = 1000
+
+/// When we looked, and what the page wanted the last time.
+@derive(Copy)
+struct Air { looked_at: u32, told_at: u32, wants: u32 }
+
+fn new_air() -> Air { Air { looked_at: 0, told_at: 0, wants: 0 } }
+
+fn air_file(name: str) -> brick.Name {
+    let file = brick.Name.new()
+    file.text("/tmp/homeboy-wifi/")
+    file.text(name)
+    file
+}
+
+fn Air.carry(mut a: Air, now: u32, mut s: shell.Shell) needs { brick.Kernel } {
+    let wants = s.wifi_wants()
+    if wants != a.wants || (wants != 0 && brick.since(now, a.told_at) >= OPEN_EVERY) {
+        if wants == 0 { brick.remove(air_file("open")) } else {
+            // What is there is from the last time, and perhaps from another place.
+            if a.wants == 0 { for name in ["nets", "told", "ask"] { brick.remove(air_file(name)) } }
+            let _ = brick.write_file(air_file("open"), stage.bytes(if wants == 1 { "look\n" } else { "hold\n" })[0..5], 0o600)
+        }
+        a.wants = wants
+        a.told_at = now
+    }
+    let question = [0u8; 224]
+    let long = s.wifi_question(mut question)
+    if long > 0 && brick.write_file(air_file("ask"), question[0..long], 0o600) { s.wifi_carried() }
+    if a.looked_at != 0 && brick.since(now, a.looked_at) < RADIO_EVERY { return }
+    a.looked_at = now | 1
+    let text = [0u8; 4096]
+    let size = brick.read_file(air_file("on"), mut text)
+    s.tell_wifi_on(text[0..size])
+    if wants == 0 { return }
+    if brick.size_at(air_file("nets")) >= 0 {
+        size = brick.read_file(air_file("nets"), mut text)
+        s.tell_nets(text[0..size])
+    }
+    size = brick.read_file(air_file("told"), mut text)
+    s.tell_word(text[0..size])
+}

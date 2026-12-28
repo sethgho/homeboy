@@ -1,0 +1,188 @@
+/// All that a program with a picture needs: the screen, the buttons, the sound, the signs of the system and what a game keeps.
+namespace brick
+
+/// How many bytes a game keeps from one time to the next.
+pub const KEPT: u64 = 64
+const KEEP_EVERY: u32 = 60
+
+@derive(Copy)
+pub struct Player {
+    pub screen: Screen, pub pad: Pad, pub speaker: Speaker, pub calls: Calls, signs: Signs, light: Light, pause: Pause, speed: i64,
+    /// START belongs to the game, and does not stop it.
+    pub own_start: bool,
+    name: Name, kept: [u8; 64], writer: Writer, count: u32, warm: u32,
+}
+
+/// `name` is the file of what the game keeps. Without a name nothing is kept.
+pub fn Player.open(name: Name) -> Player needs { Kernel, std.sys.Env } { Player.with(true, name) }
+
+/// For a program whose pictures go to the panel by the graphics chip. It ends each picture with `went_out`, and not with `show`.
+pub fn Player.for_chip(name: Name) -> Player needs { Kernel, std.sys.Env } { Player.with(false, name) }
+
+fn Player.with(own_screen: bool, name: Name) -> Player needs { Kernel, std.sys.Env } {
+    go_first()
+    let calls = Calls.open()
+    Player { screen: if own_screen { Screen.open() } else { NO_SCREEN }, pad: Pad.open(), speaker: NO_SPEAKER, calls, signs: Signs.open(), light: Light.open(), pause: Pause { still: false, soon: 0 }, speed: 0, own_start: false, name, kept: [0; 64], writer: Writer.new(), count: 0, warm: 0 }
+}
+
+/// The volume from 0 to 20 and the brightness from 0 to 10, as the stock key program has them.
+pub fn Player.levels(p: Player) -> (u32, u32) { (std.num.clamp(p.signs.seen[0], 0, 20).to_u32(), std.num.clamp(p.signs.seen[1], 0, 10).to_u32()) }
+
+/// The volume of this moment, also while a game has the screen: `levels` is as old as the last picture of this program.
+pub fn Player.volume(p: Player) -> i32 needs { Kernel } { p.signs.volume() }
+
+pub fn Player.works(p: Player) -> bool { p.screen.works() && p.pad.works() }
+
+/// The first pictures of a program get new memory from the system, for all cores. That takes longer than a beat, so the sound and the clock begin after them.
+const WARM: u32 = 2
+
+/// Call this when all is loaded and the first picture is next.
+pub fn Player.begin(mut p: Player) needs { Kernel } {
+    stay_in_memory()
+    p.screen.pace.begin()
+}
+
+/// The buttons for the next picture. Call it first in each picture.
+pub fn Player.buttons(mut p: Player) -> u32 needs { Kernel } {
+    p.calls.look()
+    if p.calls.rested {
+        // The buttons are not as they were, and the time at rest is no part of a picture.
+        p.pad.forget()
+        p.screen.forget()
+    }
+    p.count = std.num.max((p.count + 1) % 0x10000000, 1)
+    p.light.look(now_ms())
+    let pad = p.pad.read()
+    if !p.light.dark { return pad }
+    // In the dark a press is one of a pocket.
+    p.pad.hide()
+    0
+}
+
+/// START, for a game with `own_start`: down now, or pressed since the last picture.
+pub fn Player.start_down(p: Player) -> bool { !p.light.dark && !p.pause.still && p.pad.all() & START != 0 }
+
+/// For a game, after `buttons`: true when it must not go on in this picture. It is dark, the menu had the screen, or the player pressed START.
+pub fn Player.stands_still(mut p: Player) -> bool needs { Kernel } {
+    let was = p.pause.still
+    // The menu says with the same sign that something is new, and that the panel is closed.
+    p.pause.next(p.light.dark, p.calls.rested, p.calls.changed, p.pad.start && !p.light.dark && (p.pause.still || !p.own_start), p.pad.pressed)
+    p.calls.changed = false
+    if p.pause.still {
+        if !was { p.speed = p.screen.pace.speed }
+        // The first picture after a pause is a whole new one.
+        p.screen.beat.expect(12000)
+    } else if was {
+        // The processor went slower in the pause. The press that ends it is not one for the game.
+        p.screen.pace.set(p.speed)
+        p.pad.hide()
+    }
+    was || p.pause.still
+}
+
+/// What the game kept the last time.
+pub fn Player.load(mut p: Player) -> [u8; 64] needs { Kernel } {
+    if !p.name.is_empty() && !read_kept(p.name, mut p.kept) { p.kept = [0; 64] }
+    p.kept
+}
+
+pub fn Player.time_to_keep(p: Player) -> bool { !p.name.is_empty() && p.count % KEEP_EVERY == 0 }
+
+/// Writes it when it is new. At the end of a game it waits until the card has it.
+pub fn Player.keep(mut p: Player, now: [u8; 64], ends: bool) needs { Kernel } {
+    if p.name.is_empty() || !p.writer.ready(ends) { return }
+    if !same_bytes(now, p.kept) {
+        p.kept = now
+        p.writer.write(p.name, now, 0o644)
+    }
+    if ends { let _ = p.writer.ready(true) }
+}
+
+fn same_bytes(a: [u8], b: [u8]) -> bool {
+    for i in 0..a.len() { if a[i] != b[i] { return false } }
+    true
+}
+
+/// Shows the stage, and the signs of the system in front of it.
+pub fn Player.show(mut p: Player, mut st: stage.Stage, art: [u8], small: [u32]) needs { Kernel, Page, std.tasks.Tasks } {
+    p.add_signs(mut st)
+    p.screen.show(st, art, small)
+    p.shown(mut st)
+}
+
+/// The pause and the signs of the system in front of a stage. Nothing comes after them.
+pub fn Player.add_signs(mut p: Player, mut st: stage.Stage) needs { Kernel } {
+    let now = now_ms()
+    p.pause.draw(mut st)
+    p.signs.look(now)
+    p.speaker.loudness(p.levels().0)
+    p.signs.draw(now, mut st)
+    st.close()
+    p.screen.beat.still = p.pause.still || p.light.dark
+}
+
+/// After a picture of the graphics chip. It was ready at `ready`, the panel took it at `back`, and each picture has so many beats.
+pub fn Player.went_out(mut p: Player, mut st: stage.Stage, ready: i64, back: i64, beats: u32) needs { Kernel } {
+    p.screen.went_out(ready, back, beats)
+    p.shown(mut st)
+}
+
+/// In place of `went_out` when nothing changed: sleeps until the next beat, or until a button moves. No picture goes to the panel, so no wait for the panel paces the menu, and this must sleep the whole beat.
+pub fn Player.kept(mut p: Player, mut st: stage.Stage, ready: i64) needs { Kernel } {
+    p.screen.went_out(ready, now_us(), 1)
+    p.shown(mut st)
+    p.pad.wait(p.screen.beat.at + BEAT - REST_SPARE - now_us())
+    p.screen.beat.wakes(now_us())
+}
+
+/// What the menu does in a beat at rest takes less than this.
+const REST_SPARE: i64 = 1000
+
+fn Player.shown(mut p: Player, mut st: stage.Stage) needs { Kernel } {
+    // For a game that wants to say what it costs.
+    st.took = p.screen.took.to_u32()
+    st.speed = (p.screen.pace.speed / 1000).to_u32()
+    if p.warm < WARM {
+        p.warm = p.warm + 1
+        if p.warm == WARM {
+            p.speaker = Speaker.open()
+            p.screen.beat.count_from_here()
+        }
+    }
+}
+
+/// The version of this game, from the label at the end of its own file: bin/label. The file on the shelf can be a newer one by now. A machine for old games has no label, and its games have one version.
+fn own_version() -> u32 needs { Kernel } {
+    let own = Name.new()
+    own.text("/proc/self/exe")
+    let label = [0u8; 72]
+    let mark = stage.bytes("HBCART03")
+    if read_tail(own, mut label) != 72 { return 1 }
+    for i in 0..8 { if label[64 + i] != mark[i] { return 1 } }
+    label[0].to_u32() | (label[1].to_u32() << 8)
+}
+
+/// True for the name that Linux gives a file that nobody can open any more.
+fn is_gone(path: [u8]) -> bool {
+    let mark = stage.bytes(" (deleted)")
+    if path.len() < 10 { return false }
+    for i in 0..10 { if path[path.len() - 10 + i] != mark[i] { return false } }
+    true
+}
+
+/// A repair with the same version took our place on the shelf while we ran. The crib would count what we cost for it.
+fn own_file_gone() -> bool needs { Kernel } {
+    let path = [0u8; 256]
+    let size = Kernel.read_link(c"/proc/self/exe", mut path)
+    size > 0 && is_gone(path[0..size.to_u64()])
+}
+
+/// The end of the program. The log gets how it went.
+pub fn Player.close(mut p: Player) needs { Kernel, std.sys.Stdio } {
+    p.screen.pace.end()
+    p.screen.close()
+    let b = p.screen.beat
+    // The crib counts what a game costs. Of a picture of the graphics chip the time is only the part of the processor, but the late ones are right.
+    if !own_file_gone() { b.played(p.name.stem(), own_version()) }
+    say("${b.shown} pictures, ${b.late} late${if b.late > 0 { ", the last at ${b.slow.at} took ${b.slow.took} us and ${b.slow.plan} were planned, and it began ${b.slow.over} us too late, the panel took ${b.slow.call} us, then ${b.slow.after} us" } else { "" }}; sound: ${p.speaker.gaps} gaps, the least was ${p.speaker.least / 48} ms")
+}

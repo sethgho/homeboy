@@ -1,0 +1,15 @@
+#!/bin/sh
+# Plays a cart from build/carts with no page and no clock, so 60 seconds of a game are over in a moment. The steps are those of bin/press:
+#     A            a tap of 80 ms          LEFT:500     held for 500 ms        LEFT+A:300   two at once
+#     wait:500     does nothing            shot:name    the picture, into shots/name.png
+#     cost         what a picture took since the last cost. It plays all the steps three times and takes the fastest time of each picture, because other work on this computer counts too
+# And these are only here:
+#     dice:7       another game: the number that it starts with    kept    what it keeps, as numbers
+#     again        the cart starts again with what it kept
+#     sticks:80,0,-30,0   how far the sticks lean from here on, until the next `sticks`: the left one to the right and down, then the right one
+# And these for a game for two:
+#     people:2     two people play. With people:1, which is the default, the game plays the second one itself
+#     side:2       the picture is the one of the second player
+#     /LEFT+A:300  the second player holds LEFT and A. RIGHT/LEFT:300 is one button for each of them, at the same time
+# Build first: bin/build CART.
+exec bun run "$(dirname "$0")/../sim/src/play.ts" "$@"

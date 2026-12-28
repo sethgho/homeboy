@@ -1,0 +1,159 @@
+/// Plays the matches of a game for two on this computer, each one two times with the same buttons: `bin/twice NAME`. The two must stay the same, byte for byte, or on two handhelds the match ends with "This game has a fault".
+/// Before each step the free part of the stack gets other rubbish for each of the two. So it also finds a state with bytes that nobody wrote: in `struct { a: u8, b: u32 }` three bytes between a and b belong to nobody, and they keep what was there before.
+/// On two handhelds a game goes back when the buttons of the friend were others than it thought, and does those steps again. Only the moving part goes back. So the second of the two does wrong steps now and then and goes back, and must be the same as the first after it.
+/// It draws the matches and plays their sound too, so a drawing or a sound that breaks the game is found here and not on a handheld.
+namespace twice
+
+shareable extern service Cart {
+    fn size() -> u32 = "cart_size";
+    fn moving() -> u32 = "cart_moving";
+    fn fault() -> i32 = "cart_last_trap_code";
+    fn art_size() -> u32 = "cart_art_size";
+    fn art(mut out: [u8]) = "cart_art";
+    fn start(@ptr mut game: [u64], dice: u32) = "cart_start";
+    fn seats(@ptr mut game: [u64], people: u32) = "cart_seats";
+    fn begin(@ptr mut game: [u64], mut st: stage.Stage) = "cart_begin";
+    fn pair(@ptr mut game: [u64], one: u32, two: u32) = "cart_pair";
+    fn look(@ptr game: [u64], me: u32, mut st: stage.Stage) = "cart_look";
+    fn news(@ptr game: [u64]) -> u32 = "cart_news";
+    fn ring(mut s: sound.Sound, picture: u32, news: u32) = "cart_ring";
+    fn mix(mut s: sound.Sound, mut out: [i16]) = "cart_mix";
+}
+
+/// bin/twice gives these in the place of what a cart does not have.
+@export("cart_none") pub fn none() {}
+@export("cart_zero") pub fn zero() -> u32 { 0 }
+
+const MATCHES: u32 = 16
+const PICTURES: u32 = 12000
+/// It looks at each so many-th picture, and draws each so many-th one.
+const LOOKS_EVERY: u32 = 9
+/// After so many pictures the second one goes on with wrong buttons, for one picture and up to `pair.MOST_BACK`, and then back.
+const BACK_EVERY: u32 = 23
+/// docs/engine.md: a handheld keeps `pair.STATES` states of a game, and copies one for each step.
+const MOST_MOVING: u64 = 16384
+const DRAWS_EVERY: u32 = 450
+
+@inline(never) @overflow(wrap) fn rubbish(seed: u32) -> u64 {
+    let stack = [(seed.to_u64() * 0x9e3779b97f4a7c15) | 0x0101010101010101; 16000]
+    stack[(seed % 16000).to_u64()]
+}
+
+@overflow(wrap) fn roll(mut dice: u32, most: u32) -> u32 {
+    dice = dice ^ (dice << 13)
+    dice = dice ^ (dice >> 17)
+    dice = dice ^ (dice << 5)
+    dice % most
+}
+
+const KEYS: [u32; 11] = [pixels.A, pixels.B, pixels.X, pixels.Y, pixels.L1, pixels.R1, pixels.L2, pixels.R2, pixels.L3, pixels.R3, pixels.SELECT]
+
+/// A hand that holds a button for some pictures, and A more often than the others.
+struct Hand { pad: u32, left: u32 }
+fn Hand.next(mut h: Hand, mut dice: u32, aims: bool) -> u32 {
+    if h.left == 0 {
+        h.left = roll(mut dice, if roll(mut dice, 4) == 0 { 30 } else { 6 }) + 1
+        h.pad = if roll(mut dice, 4) == 0 { 0 } else { 1u32 << roll(mut dice, 4) }
+        if roll(mut dice, 2) == 0 { h.pad = h.pad | KEYS[if roll(mut dice, 3) == 0 { roll(mut dice, 11) } else { 0 }.to_u64()] }
+        if aims && roll(mut dice, 3) == 0 { h.pad = pixels.with_aim(h.pad, roll(mut dice, 201).to_i32() - 100, roll(mut dice, 201).to_i32() - 100) }
+    }
+    h.left = h.left - 1
+    h.pad
+}
+
+/// The first byte that is not the same, or `None`.
+fn apart(a: [u64], b: [u64]) -> Option<u64> {
+    for i in 0..a.len() { if a[i] != b[i] {
+        for k in 0u64..8 { if (a[i] ^ b[i]) >> (k * 8).to_u32() & 255 != 0 { return .Some(i * 8 + k) } }
+    } }
+    .None
+}
+
+/// Says that a call into the game broke. Each call forgets the fault of the call before it, so this comes after each.
+fn broke(call: str, seed: u32, picture: u32) -> bool needs { Cart, std.sys.Stdio } {
+    let code = Cart.fault()
+    if code != 0 { tell("match $seed, picture $picture: the game breaks in $call, with fault $code") }
+    code != 0
+}
+
+/// One match. False when something is wrong with it, and it says what.
+fn play(seed: u32, art: [u8], mut px: [u32]) -> bool needs { Cart, std.sys.Stdio } {
+    let size = Cart.size().to_u64()
+    let moving = Cart.moving().to_u64()
+    if moving == 0 || moving > size || moving > MOST_MOVING {
+        tell("cart_moving says $moving: it must be more than 0, not more than cart_size ($size), and $MOST_MOVING at the most")
+        return false
+    }
+    // As the hosts count it.
+    let words = (moving + 7) / 8
+    let kept = std.Vec.filled<u64>(words, 0)
+    let games = [std.Vec.filled<u64>(size / 8 + 1, 0), std.Vec.filled<u64>(size / 8 + 1, 0)]
+    let st = stage.empty()
+    for k in 0u64..2 {
+        let _ = rubbish(seed * 2 + k.to_u32())
+        Cart.start(mut games[k], seed * 104729)
+        if broke("cart_start", seed, 0) { return false }
+        let _ = rubbish(seed * 3 + k.to_u32())
+        Cart.seats(mut games[k], 2)
+        if broke("cart_seats", seed, 0) { return false }
+        st.begin()
+        Cart.begin(mut games[k], mut st)
+        if broke("cart_begin", seed, 0) { return false }
+    }
+    let dice = seed * 7919 + 1
+    let voices = sound.Sound.new()
+    let made = [0i16; 400]
+    let hands = [Hand { pad: 0, left: 0 }, Hand { pad: 0, left: 0 }]
+    // The wrong buttons have dice of their own, so the match is the same with them.
+    let (guess, wrong) = (seed * 6151 + 1, [Hand { pad: 0, left: 0 }, Hand { pad: 0, left: 0 }])
+    for picture in 0..PICTURES {
+        if picture % BACK_EVERY == 0 {
+            for i in 0..words { kept[i] = games[1][i] }
+            for _ in 0..picture / BACK_EVERY % pair.MOST_BACK + 1 {
+                Cart.pair(mut games[1], wrong[0].next(mut guess, true), wrong[1].next(mut guess, true))
+                if broke("cart_pair", seed, picture) { return false }
+            }
+            for i in 0..words { games[1][i] = kept[i] }
+        }
+        let (one, two) = (hands[0].next(mut dice, true), hands[1].next(mut dice, true))
+        for k in 0u64..2 {
+            let _ = rubbish(picture * 2 + k.to_u32() + 77)
+            Cart.pair(mut games[k], one, two)
+            if broke("cart_pair", seed, picture) { return false }
+        }
+        Cart.ring(mut voices, picture, Cart.news(games[0]))
+        if broke("cart_ring", seed, picture) { return false }
+        voices.fill(mut made)
+        Cart.mix(mut voices, mut made)
+        if broke("cart_mix", seed, picture) { return false }
+        if picture % LOOKS_EVERY == 0 {
+            for k in 0u64..2 {
+                st.clear()
+                Cart.look(games[k], k.to_u32(), mut st)
+                if broke("cart_look", seed, picture) { return false }
+                st.close()
+                if picture % DRAWS_EVERY == 0 { for number in 0..stage.BANDS { st.band(number, art, mut px) } }
+            }
+        }
+        if apart(games[0][0..words], games[1][0..words]) is .Some(byte) {
+            tell("match $seed, picture $picture: the two are not the same any more, from byte $byte of the state on")
+            return false
+        }
+    }
+    true
+}
+
+fn tell(words: str) needs { std.sys.Stdio } { try { std.sys.Stdio.write_out("$words\n")? } catch { _ => {} } }
+
+pub fn main() -> u8 needs { std.sys.Stdio } {
+    provide { Cart } {
+        none()
+        let _ = zero()
+        let art = std.Vec.filled<u8>(Cart.art_size().to_u64(), 0)
+        Cart.art(mut art)
+        let px = std.Vec.filled<u32>(stage.BAND_DOTS, 0)
+        for seed in 1..MATCHES + 1 { if !play(seed, art, mut px) { return 1 } }
+        tell("$MATCHES matches of $PICTURES pictures, and the two were always the same, also after they went back")
+        0
+    }
+}

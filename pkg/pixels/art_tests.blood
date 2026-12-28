@@ -1,0 +1,47 @@
+namespace pixels
+
+const TWO: [u8; 8] = [0, 1, 1, 0, 2, 0, 0, 2]
+const COLORS: [u32; 3] = [7, 8, 9]
+
+test "a sprite is see-through, flips and picks its frame" {
+    let px = [5u32; 49152]
+    sprite(mut px, TWO, COLORS, 2, 2, 0, 10, 0, false)
+    assert px[10] == 5 && px[11] == 8 && px[266] == 8 && px[267] == 5
+    sprite(mut px, TWO, COLORS, 2, 2, 0, 20, 0, true)
+    assert px[20] == 8 && px[21] == 5
+    sprite(mut px, TWO, COLORS, 2, 2, 1, 30, 0, false)
+    assert px[30] == 9 && px[287] == 9
+}
+
+test "a sprite can be anywhere" (x: i16, y: i16) {
+    let px = [5u32; 49152]
+    sprite(mut px, TWO, COLORS, 2, 2, 1, x.to_i32(), y.to_i32(), true)
+    sprite(mut px, TWO, COLORS, 2, 2, 1, x.to_i32() % 300, y.to_i32() % 200, false)
+    light(mut px, x.to_i32() % 300, y.to_i32() % 200, 255, 9, 0)
+}
+
+test "scenery goes round" (scroll: u32) {
+    let px = [5u32; 49152]
+    scenery(mut px, TWO, COLORS, 4, 190, scroll, false)
+    let from = (scroll % 4).to_u64()
+    for i in 0..8 { assert px[190 * 256 + i] == COLORS[TWO[(from + i) % 4].to_u64()] }
+    scenery(mut px, TWO, COLORS, 4, -1, scroll, true)
+    assert px[(4 - from) % 4] == 9 && px[(4 - from) % 4 + 1] == 5
+}
+
+test "light does not turn over" {
+    let px = [0xfff0f0f0u32; 49152]
+    light(mut px, 0, 0, 200, 1, 0)
+    assert px[0] == 0xfff0f1ff
+}
+
+test "the right stick goes in the pad and comes out again, beside the buttons" {
+    for (right, below) in [(0i32, 0i32), (100, -100), (-100, 100), (43, -15), (-28, 71)] {
+        let pad = with_aim(A | SWITCH, right, below)
+        assert pad & 0x7fffff == A | SWITCH
+        let (x, y) = aim(pad)
+        assert (x - right) * (x - right) <= 64 && (y - below) * (y - below) <= 64
+    }
+    assert with_aim(A, 0, 0) == A && with_aim(0, 14, -14) != 0
+    assert aim(LEFT | R2) == (0, 0)
+}

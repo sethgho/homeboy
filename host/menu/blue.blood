@@ -1,0 +1,37 @@
+/// Carries files between the page "Bluetooth" and device/blue.sh, which asks the radio and says what is in them. It is as wifi.blood.
+namespace menu
+
+fn blue_file(name: str) -> brick.Name {
+    let file = brick.Name.new()
+    file.text("/tmp/homeboy-blue/")
+    file.text(name)
+    file
+}
+
+fn Air.carry_blue(mut a: Air, now: u32, mut s: shell.Shell) needs { brick.Kernel } {
+    let wants = s.blue_wants()
+    if wants != a.wants || (wants != 0 && brick.since(now, a.told_at) >= OPEN_EVERY) {
+        if wants == 0 { brick.remove(blue_file("open")) } else {
+            // What is there is from the last time.
+            if a.wants == 0 { for name in ["near", "told", "ask"] { brick.remove(blue_file(name)) } }
+            let _ = brick.write_file(blue_file("open"), stage.bytes(if wants == 1 { "look\n" } else { "hold\n" })[0..5], 0o600)
+        }
+        a.wants = wants
+        a.told_at = now
+    }
+    let question = [0u8; 64]
+    let long = s.blue_question(mut question)
+    if long > 0 && brick.write_file(blue_file("ask"), question[0..long], 0o600) { s.blue_carried() }
+    if a.looked_at != 0 && brick.since(now, a.looked_at) < RADIO_EVERY { return }
+    a.looked_at = now | 1
+    let text = [0u8; 2048]
+    let size = brick.read_file(blue_file("on"), mut text)
+    s.tell_blue_on(text[0..size])
+    if wants == 0 { return }
+    if brick.size_at(blue_file("near")) >= 0 {
+        size = brick.read_file(blue_file("near"), mut text)
+        s.tell_phones(text[0..size])
+    }
+    size = brick.read_file(blue_file("told"), mut text)
+    s.tell_blue(text[0..size])
+}

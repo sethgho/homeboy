@@ -1,0 +1,30 @@
+* { box-sizing: border-box; }
+body { margin: 0; background: #f2e8d2; color: #101418; font: 14px/1.4 system-ui, sans-serif; touch-action: manipulation; }
+#build { margin: 0; padding: 6px 12px; font: 12px/1.4 ui-monospace, monospace; white-space: pre-wrap; color: #555; }
+#build.bad { background: #202020; color: #fff; }
+main { display: flex; flex-wrap: wrap; justify-content: center; align-items: center; gap: 16px; padding: 8px; }
+#handheld-1 { --ink: #88c0d0; }
+#handheld-2 { --ink: #e6dc28; }
+.handheld { width: min(100%, 360px); padding: 14px; background: #1b2026; border: 3px solid #101418; border-radius: 22px; box-shadow: 8px 8px 0 var(--ink); }
+canvas { display: block; width: 100%; aspect-ratio: 4 / 3; border-radius: 6px; background: #101418; }
+.controls { display: flex; justify-content: space-between; align-items: center; padding-top: 14px; }
+.cross, .face { display: grid; width: 126px; height: 126px; grid-template: repeat(3, 42px) / repeat(3, 42px); }
+[data-button] { padding: 0; border: 0; background: #f2e8d2; color: #101418; font: 600 14px system-ui, sans-serif; touch-action: none; user-select: none; -webkit-user-select: none; }
+[data-button].held { background: var(--ink); }
+.face [data-button] { border-radius: 50%; }
+[data-button="UP"], [data-button="X"] { grid-area: 1 / 2; }
+[data-button="LEFT"], [data-button="Y"] { grid-area: 2 / 1; }
+[data-button="RIGHT"], [data-button="A"] { grid-area: 2 / 3; }
+[data-button="DOWN"], [data-button="B"] { grid-area: 3 / 2; }
+.middle { display: grid; gap: 14px; justify-items: center; }
+.middle [data-button] { padding: 10px 8px; font-size: 11px; border-radius: 6px; }
+.middle label { color: #f2e8d2; font-size: 11px; }
+.who { font-size: 22px; font-weight: 700; color: var(--ink); }
+.keys { margin: 10px 0 0; font-size: 12px; color: #b9b2a0; text-align: center; }
+.radio { display: grid; gap: 10px; width: min(100%, 200px); }
+.radio label { display: block; }
+.radio output { float: right; }
+input { accent-color: #101418; }
+.radio input[type="range"] { width: 100%; }
+@media (max-width: 760px) { .keys { display: none; } }
+.cost { min-height: 1.4em; margin: 4px 0 0; color: #f2e8d2; }

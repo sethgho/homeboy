@@ -1,0 +1,30 @@
+/// The screen of the simulated handheld: it draws a stage as the handheld does, for a host in another language. The host copies the stage here from the program that made it, because the two have a memory each.
+namespace glass
+
+@export("glass_size") pub fn size() -> u32 { std.mem.size_of<stage.Stage>().to_u32() }
+/// The memory must be all zeros before.
+@export("glass_begin") pub fn begin(mut st: stage.Stage) { st.begin() }
+@export("glass_clear") pub fn clear(mut st: stage.Stage) { st.clear() }
+
+/// Draws the bands that are not as they were. `sums` belongs to this picture: one number for each band, and all zero for a new picture. `behind` is a whole picture that goes under the stage, or empty. Returns how many bands it drew. A dot is red, green, blue and alpha, as a web page wants it.
+@export("glass_show") pub fn show(mut st: stage.Stage, art: [u8], mut sums: [u64], mut picture: [u32], behind: [u32]) -> u32 {
+    st.close()
+    let drawn: u32 = 0
+    for number in 0..stage.BANDS {
+        let sum = st.band_sum(number)
+        if sums[number] == sum { continue }
+        sums[number] = sum
+        let from = number * stage.BAND_DOTS
+        if behind.len() < from + stage.BAND_DOTS { st.band(number, art, mut picture[from..from + stage.BAND_DOTS]) } else {
+            for i in from..from + stage.BAND_DOTS { picture[i] = behind[i] }
+            st.paint(number, art, mut picture[from..from + stage.BAND_DOTS])
+        }
+        drawn = drawn + 1
+    }
+    drawn
+}
+
+/// The voices of a game for two: the host has them, and not the game.
+@export("glass_sound_size") pub fn sound_size() -> u32 { std.mem.size_of<sound.Sound>().to_u32() }
+@export("glass_sound_new") pub fn sound_new(mut s: sound.Sound) { s = sound.Sound.new() }
+@export("glass_sound_fill") pub fn sound_fill(mut s: sound.Sound, mut out: [i16]) { s.fill(mut out) }

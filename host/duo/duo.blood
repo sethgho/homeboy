@@ -1,0 +1,197 @@
+/// Runs a game for two as a program of its own. When the menu says so, the friend plays on the other handheld, and else the game plays the second one itself.
+/// The cart is a library that the linker puts beside this program: see "A game for two" in docs/engine.md. Its one argument is the file for what the cart keeps.
+namespace duo
+
+shareable extern service Cart {
+    fn size() -> u32 = "cart_size";
+    fn moving() -> u32 = "cart_moving";
+    /// Not 0 when a fault of the game was caught in one of these calls. The state of the game is only half right then.
+    fn fault() -> i32 = "cart_last_trap_code";
+    fn art_size() -> u32 = "cart_art_size";
+    fn art(mut out: [u8]) = "cart_art";
+    fn start(@ptr mut game: [u64], dice: u32) = "cart_start";
+    fn seats(@ptr mut game: [u64], people: u32) = "cart_seats";
+    fn begin(@ptr mut game: [u64], mut st: stage.Stage) = "cart_begin";
+    /// Not 0 when the game wants the right stick in the pads.
+    fn aims() -> u32 = "cart_aims";
+    fn pair(@ptr mut game: [u64], one: u32, two: u32) = "cart_pair";
+    fn look(@ptr game: [u64], me: u32, mut st: stage.Stage) = "cart_look";
+    fn news(@ptr game: [u64]) -> u32 = "cart_news";
+    fn ring(mut s: sound.Sound, picture: u32, news: u32) = "cart_ring";
+    /// Adds the recordings that play now to what the voices made.
+    fn mix(mut s: sound.Sound, mut out: [i16]) = "cart_mix";
+    fn load(@ptr mut game: [u64], kept: [u8]) = "cart_load";
+    fn keep(@ptr game: [u64], mut kept: [u8]) = "cart_keep";
+}
+
+/// bin/device gives this in the place of a function that a cart does not have.
+@export("cart_none") pub fn none() {}
+/// As `cart_none`, for a function that gives a number.
+@export("cart_zero") pub fn zero() -> u32 { 0 }
+
+/// The other end of `brick.Page`.
+@export("brick_put") pub fn put(px: [u32], mut page: [u32]) { brick.put(px, mut page) }
+
+fn copy(mut to: [u64], from: [u64]) { for i in 0..to.len() { to[i] = from[i] } }
+
+/// Keeps the first fault of the game in `code`. Each call into the cart forgets the fault of the call before it, so this comes after each call that changes the game.
+fn ask(mut code: i32) needs { Cart } { if code == 0 { code = Cart.fault() } }
+
+fn run(name: brick.Name) needs { brick.Kernel, brick.Page, Cart, std.sys.Env, std.sys.Stdio, std.tasks.Tasks } {
+    let p = brick.Player.open(name)
+    if !p.works() { return brick.say("no screen or no buttons") }
+    let game = std.Vec.filled<u64>(Cart.size().to_u64() / 8 + 1, 0)
+    let words = std.num.min((Cart.moving().to_u64() + 7) / 8, game.len())
+    let states = std.Vec.filled<u64>(words * pair.STATES.to_u64(), 0)
+    let art = std.Vec.filled<u8>(Cart.art_size().to_u64(), 0)
+    Cart.art(mut art)
+    let st = stage.empty()
+    st.begin()
+    let order = brick.pair_order()
+    let two = order.session != 0
+    let (code, keeps) = (0i32, !two)
+    Cart.start(mut game, if two { order.session } else { brick.now_ms() | 1 })
+    ask(mut code)
+    Cart.seats(mut game, if two { 2 } else { 1 })
+    ask(mut code)
+    let kept = [0u8; 64]
+    if !two {
+        kept = p.load()
+        Cart.load(mut game, kept)
+        if Cart.fault() != 0 {
+            // What the player has stays for a version that can read it. Until then each game is a new one.
+            brick.say("the game cannot read what it kept: ${Cart.fault()}")
+            keeps = false
+            for i in 0..game.len() { game[i] = 0 }
+            Cart.start(mut game, brick.now_ms() | 1)
+            Cart.seats(mut game, 1)
+        }
+    }
+    Cart.begin(mut game, mut st)
+    ask(mut code)
+    let radio = brick.Radio.to_game(order.seat + 1, 2 - order.seat)
+    let both = pair.Pair.new(order.seat, order.session, brick.now_ms())
+    let voices = sound.Sound.new()
+    let made = [0i16; 1024]
+    let packet = [0u8; 256]
+    let count: u32 = 0
+    let gone: u32 = 0
+    let (back, most, waited, apart) = (0u32, 0u32, 0u32, false)
+    let aims = Cart.aims() != 0
+    let told = false
+    p.begin()
+    loop {
+        let pad = p.buttons() & ~brick.MENU
+        if aims {
+            let at = p.pad.leans()
+            pad = pixels.with_aim(pad, at[2], at[3])
+        }
+        if p.calls.stopped { break }
+        let now = brick.now_ms()
+        let still = p.stands_still()
+        let heard: u32 = 0
+        let steps = false
+        if two {
+            loop {
+                let size = radio.hear(now, mut packet)
+                if size == 0 { break }
+                let _ = both.hear(now, packet[0..size])
+            }
+            let was = both.now
+            let (from, to) = both.turn(now, pad, still)
+            if from < was {
+                let at = (from % pair.STATES).to_u64() * words
+                copy(mut game[0..words], states[at..at + words])
+                back = back + 1
+                most = std.num.max(most, was - from)
+            }
+            for picture in from..to {
+                let at = (picture % pair.STATES).to_u64() * words
+                copy(mut states[at..at + words], game[0..words])
+                let (first, second) = both.pads(picture)
+                Cart.pair(mut game, first, second)
+                ask(mut code)
+                heard = heard | both.fresh(picture, Cart.news(game))
+            }
+            if both.to_prove() is .Some(picture) {
+                let at = (picture % pair.STATES).to_u64() * words
+                both.proved(picture, pair.sum(states[at..at + words]))
+            }
+            steps = to > was
+            if !steps { waited = waited + 1 }
+            count = both.now
+            radio.send(now, packet[0..both.speak(mut packet)])
+        } else if !still {
+            Cart.pair(mut game, pad, 0)
+            ask(mut code)
+            heard = Cart.news(game)
+            steps = true
+            count = count + 1
+        }
+        if steps || heard != 0 {
+            Cart.ring(mut voices, count, heard)
+            ask(mut code)
+        }
+        let samples = p.speaker.wants(p.calls.rested)
+        if samples > 0 {
+            if still { made = [0; 1024] } else {
+                voices.fill(mut made[0..samples])
+                Cart.mix(mut voices, mut made[0..samples])
+                ask(mut code)
+            }
+            p.speaker.play(made[0..samples])
+        }
+        if code != 0 {
+            // What it kept the last time stays. The menu comes back, and the log says why.
+            brick.say("the game has a fault: $code")
+            break
+        }
+        if keeps && p.time_to_keep() {
+            Cart.keep(game, mut kept)
+            if Cart.fault() == 0 { p.keep(kept, false) }
+        }
+        st.clear()
+        Cart.look(game, order.seat, mut st)
+        // The drawing cannot change the game, so one bad picture does not end it. The log says it one time.
+        if !told && Cart.fault() != 0 {
+            told = true
+            brick.say("the game has a fault in its drawing: ${Cart.fault()}")
+        }
+        if two {
+            let mood = both.mood(now)
+            if pair.words(mood, order.seat) is .Some(words) { house.bubble_of(mut st, 300.0, words) }
+            if mood == pair.Mood.Left || mood == pair.Mood.Lost || mood == pair.Mood.Apart {
+                if gone == 0 {
+                    gone = now | 1
+                    apart = mood == pair.Mood.Apart
+                }
+                if brick.since(now | 1, gone) > pair.GONE_FOR { break }
+            }
+        }
+        p.show(mut st, art, [])
+    }
+    p.close()
+    if two {
+        both.leave()
+        for _ in 0..8 {
+            radio.send(brick.now_ms(), packet[0..both.speak(mut packet)])
+            brick.sleep_us(4000)
+        }
+        brick.say("$count pictures with the friend: went back $back times, at most $most pictures, and waited $waited${if apart { ", and the two games were not the same" } else { "" }}")
+    } else if code == 0 && keeps {
+        Cart.keep(game, mut kept)
+        if Cart.fault() == 0 { p.keep(kept, true) }
+    }
+}
+
+pub fn main() needs { std.sys.Stdio, std.sys.Env } {
+    provide { brick.Kernel, brick.Page, Cart, std.tasks.PoolTasks } {
+        let nothing = [0u32; 1]
+        put([], mut nothing)
+        none()
+        let _ = zero()
+        let kept_name = brick.Name.new()
+        if std.os.args().len() > 0 { kept_name.text(std.os.args()[0]) }
+        run(kept_name)
+    }
+}

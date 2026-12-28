@@ -1,0 +1,123 @@
+/// The table, the crate and the things that fall.
+namespace catch
+
+/// Where all of it is: this far from the eye, one long is 130 dots.
+const FAR: f32 = 7.0
+const SIZE: f32 = 130.0
+const WOOD: u32 = 16
+const PINK: u32 = 18
+
+fn make_shapes() -> Shapes {
+    let black = house.BLACK
+    Shapes {
+        ball: stage.ball(0.42, 20, house.RED),
+        ring: stage.ring(0.34, 0.17, PINK),
+        record: stage.lathe([(0.0f32, -0.03f32, black), (0.05, -0.03, house.VOLT), (0.18, -0.03, house.DARK), (0.3, -0.03, black), (0.32, -0.03, house.DARK), (0.4, -0.03, black), (0.42, -0.03, house.DARK), (0.52, -0.03, black), (0.52, 0.03, house.DARK), (0.18, 0.03, house.VOLT), (0.0, 0.03, black)], 22),
+        tape: stage.slab(1.0, 0.64, 0.16, 0.08, 0.03, house.DARK, house.DARK),
+        star: make_star(),
+        wall: stage.slab(1.5, 0.86, 0.1, 0.05, 0.02, WOOD, WOOD),
+        side: stage.box(0.1, 0.86, 1.0, WOOD),
+    }
+}
+
+/// Five points, thick in the middle.
+fn make_star() -> stage.Shape {
+    let s = stage.Shape.new()
+    let front = s.point(stage.vec(0.0, 0.0, -0.17), stage.vec(0.0, 0.0, -1.0))
+    let back = s.point(stage.vec(0.0, 0.0, 0.17), stage.vec(0.0, 0.0, 1.0))
+    for i in 0u32..10 {
+        let (sin, cos) = std.f32.sin_cos(i.to_f32() * 0.62831853 - 1.5707963)
+        let far = if i % 2 == 0 { 0.52 } else { 0.24 }
+        s.point(stage.vec(cos * far, sin * far, 0.0), stage.vec(cos, sin, 0.0))
+    }
+    for i in 0u16..10 {
+        let (a, b) = (2 + i, 2 + (i + 1) % 10)
+        s.face(front, a, b, house.VOLT)
+        s.face(back, b, a, house.VOLT)
+    }
+    s
+}
+
+@export("cart_begin") pub fn cart_begin(g: Game, mut st: stage.Stage) {
+    house.dress(mut st)
+    st.zoom = SIZE * FAR
+    st.eye = stage.Place.at(0.0, 0.0, 0.0)
+    st.color_ink(WOOD, 0xff5a9cd8)
+    st.flat_ink(WOOD + 1, house.BLACK_COLOR)
+    st.color_ink(PINK, 0xff9a86e8)
+}
+
+/// The three faces of the crate.
+@export("cart_art_size") pub fn cart_art_size() -> u32 { 3072 }
+@export("cart_art") pub fn cart_art(mut out: [u8]) {
+    house.face(mut out[0..1024], house.Mood.Glad)
+    house.face(mut out[1024..2048], house.Mood.Blinks)
+    house.face(mut out[2048..3072], house.Mood.Sad)
+}
+
+/// From dots of the screen to the world.
+fn at_dot(x: f32, y: f32) -> stage.Place { stage.Place.at((x - 512.0) / SIZE, (y - 384.0) / SIZE, FAR) }
+
+fn Game.draw_thing(g: Game, mut st: stage.Stage, kind: u32, at: stage.Place, turn: f32) {
+    match kind {
+        0 => st.shape(g.shapes.ball, at.turn(turn)),
+        1 => st.shape(g.shapes.ring, at.turn(turn * 0.8).nod(turn)),
+        2 => st.shape(g.shapes.record, at.turn(turn * 0.5).nod(1.2 + std.f32.sin(turn) * 0.7)),
+        3 => {
+            let t = at.turn(std.f32.sin(turn) * 0.9).roll(turn * 0.7)
+            st.shape(g.shapes.tape, t)
+            st.shape(stage.box(0.7, 0.3, 0.02, house.PAPER), t.part(0.0, -0.05, -0.09))
+            for side in [-0.17f32, 0.17] { st.shape(stage.box(0.13, 0.13, 0.02, house.BLACK), t.part(side, -0.05, -0.105).roll(turn * 3.0)) }
+        }
+        _ => st.shape(g.shapes.star, at.turn(turn).roll(turn * 0.4)),
+    }
+}
+
+fn Game.draw_crate(g: Game, mut st: stage.Stage) {
+    // It goes down a little under each catch, and leans into its way.
+    let push = if g.caught_at < 14 { std.f32.sin(g.caught_at.to_f32() * 0.2243995) * std.f32.exp(g.caught_at.to_f32() * -0.12) } else { 0.0 }
+    let at = at_dot(g.x, FLOOR - 30.0 + push * 22.0).nod(0.13).roll(g.speed * 0.006).size(1.0 + push * 0.1, 1.0 - push * 0.16, 1.0)
+    if g.caught_at < INTO {
+        let part = g.caught_at.to_f32() / INTO.to_f32()
+        let thing = at.part((g.caught.x - g.x) / SIZE * (1.0 - part), -0.75 + part * 0.85, 0.0)
+        g.draw_thing(mut st, g.caught.kind, thing, g.caught.turn + part)
+    }
+    st.shape(g.shapes.wall, at.part(0.0, 0.0, -0.5))
+    st.shape(g.shapes.wall, at.part(0.0, 0.0, 0.5))
+    for side in [-0.7f32, 0.7] { st.shape(g.shapes.side, at.part(side, 0.0, 0.0)) }
+    st.shape(stage.box(1.4, 0.08, 1.0, house.BLACK), at.part(0.0, 0.34, 0.0))
+    let over = g.misses >= 3 && g.over_at > WAIT
+    let face: u32 = if over && g.record { 0 } else if g.missed_at < 50 || g.misses >= 3 { 2 } else if g.picture % 190 < 7 { 1 } else { 0 }
+    st.board(at.out(stage.vec(-0.75, -0.43, -0.56)), at.out(stage.vec(0.75, -0.43, -0.56)), at.out(stage.vec(0.75, 0.43, -0.56)), at.out(stage.vec(-0.75, 0.43, -0.56)), face * 1024, 5, 5, 1.0, 1.0, WOOD - 1)
+}
+
+/// Three hearts of the house: the small suns that are left.
+fn Game.draw_chances(g: Game, mut st: stage.Stage) {
+    for i in 0u32..3 {
+        let x = 976.0 - i.to_f32() * 62.0
+        let gone = 3 - i <= g.misses
+        let jump = if gone && 4 - i > g.misses && g.missed_at < 20 { (20 - g.missed_at).to_f32() } else { 0.0 }
+        st.disc(x + 4.0, 62.0, 23.0 + jump, stage.with(house.BLACK).strong(if gone { 0.0 } else { 1.0 }))
+        st.disc(x, 58.0, 23.0 + jump, if gone { stage.with(house.BLACK).edge(4.0).strong(0.35) } else { stage.with(house.RED).lit(0.6) })
+        if !gone { st.disc(x, 58.0, 23.0, stage.with(house.BLACK).edge(4.0)) }
+    }
+}
+
+@export("cart_show") pub fn cart_show(g: Game, mut st: stage.Stage) {
+    let shake = if g.missed_at < 16 { std.f32.sin(g.missed_at.to_f32() * 2.1) * (16 - g.missed_at).to_f32() } else { 0.0 }
+    house.wall(mut st, 596.0)
+    house.sun(mut st, 512.0, 330.0 + shake, 268.0, house.ICE, house.VOLT)
+    house.table(mut st, 596.0 + shake * 0.5)
+    let playing = g.misses < 3
+    house.shadow(mut st, g.x + 6.0, FLOOR + 40.0, 300.0, 0.8)
+    // The shadow says where to stand, and gets darker on the way.
+    if playing { house.shadow(mut st, g.fall.x, FLOOR + 30.0, 90.0 + (FLOOR - g.fall.y) * 0.16, 0.15 + std.f32.max(g.fall.y, 0.0) / FLOOR * 0.6) }
+    if playing { g.draw_thing(mut st, g.fall.kind, at_dot(g.fall.x, g.fall.y), g.fall.turn) }
+    g.draw_crate(mut st)
+    g.bits.show(mut st)
+    house.score(mut st, g.score, g.pop)
+    g.draw_chances(mut st)
+    if g.row >= 8 && g.pop > 0.0 { house.title(mut st, 330.0, 110.0 + g.pop * 30.0, stage.bytes("HOT HANDS"), house.PAPER, house.RED) }
+    if playing && g.picture < 130 { house.bubble(mut st, 250.0, "Left and right") }
+    if !playing && g.over_at > WAIT { house.ending(mut st, (g.over_at - WAIT).to_f32() / 60.0, g.score, g.best, g.record) }
+}

@@ -1,0 +1,7 @@
+Package {
+    name: "deep"
+    version: "0.1.0"
+    caps: [.Stdio, .Scheduler, .Env, .Fs]
+    deps: [Dep { name: "brick", allow_ffi: true, caps: [.Stdio, .Scheduler, .Env] }, Dep { name: "chip", allow_ffi: true, caps: [.Stdio] }, Dep { name: "scene" }, Dep { name: "stage" }]
+    ffi: Ffi { symbols: ["cart_*", "brick_put"] }
+}

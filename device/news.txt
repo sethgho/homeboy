@@ -1,0 +1,11 @@
+Consoles, delete a game, save in old games, new names
+Messages can be much longer now
+The consoles run smooth now. No more lag
+Updates go in by themselves on the shelf, and say so
+Play old games for two against each other
+Side switch: sound off. SELECT: settings, in a game too
+Hold X in the letters and talk: it hears you better now
+New menu: a tab for each system. R2 finds a game by voice
+R2 finds a game in 2 seconds now, and looks in all tabs
+DELETE GAME asks twice with care, so a slip deletes nothing
+SELECT, then What is new: all that the updates brought

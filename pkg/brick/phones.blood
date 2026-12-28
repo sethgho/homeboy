@@ -1,0 +1,90 @@
+/// The way of our sound to Bluetooth headphones: a pipe that device/blue.sh makes while headphones are on, and that `aplay` of the stock system reads. `Speaker` uses it in the place of the device, so no game knows of it.
+/// The reader takes 48000 in a second, as the device does. So how much is in the pipe is our clock.
+namespace brick
+
+const PIPE_EVERY: u32 = 500
+/// Nobody read for this long: the headphones are gone, and the sound goes back to the speaker.
+const STANDS_AFTER: u32 = 400
+/// After that we do not try again at once, because a pipe that stands makes a gap each time.
+const REST_AFTER: u32 = 5000
+const QUIET_EVERY: u32 = 250
+
+@derive(Copy)
+struct Phones {
+    pipe: i32,
+    looked_at: u32,
+    /// How long to wait after `looked_at` before the next look.
+    wait: u32,
+    /// How much was in the pipe after the last writing, and when somebody read the last time.
+    left: i64,
+    moved_at: u32,
+    /// The volume from 0 to 20. The volume of the stock system is one of the speaker only, so we make the numbers smaller ourselves.
+    volume: u32,
+    /// The switch at the side has the sound off, and when we looked.
+    quiet: bool,
+    quiet_at: u32,
+}
+
+const NO_PHONES: Phones = Phones { pipe: -1, looked_at: 0, wait: 0, left: 0, moved_at: 0, volume: 6, quiet: false, quiet_at: 0 }
+
+fn Phones.on(p: Phones) -> bool { p.pipe >= 0 }
+
+/// The switch at the side cuts the loudspeaker in the driver, and that says nothing to headphones. It leaves this file, as the stock programs do, so here is the one place where the two meet. Silence goes into the pipe then, and not nothing: the pipe is our clock.
+fn Phones.look_at_switch(mut p: Phones, now: u32) needs { Kernel } {
+    if p.quiet_at != 0 && since(now, p.quiet_at) < QUIET_EVERY { return }
+    p.quiet_at = now | 1
+    p.quiet = size_of(c"/tmp/system/muted") >= 0
+}
+
+/// Call it in each picture. True while the headphones take the sound.
+fn Phones.look(mut p: Phones, now: u32) -> bool needs { Kernel } {
+    if p.on() {
+        p.look_at_switch(now)
+        return true
+    }
+    if p.looked_at != 0 && since(now, p.looked_at) < p.wait { return false }
+    p.looked_at = now | 1
+    p.wait = PIPE_EVERY
+    // This works only when somebody reads.
+    let asks = Kernel.open(c"/tmp/homeboy-blue/sound", WRITE | NO_WAIT | OWN, 0)
+    if asks < 0 { return false }
+    // Open for both ways: a write into a pipe that nobody reads any more would end our program.
+    p.pipe = Kernel.open(c"/tmp/homeboy-blue/sound", READ_WRITE | NO_WAIT | OWN, 0)
+    let _ = Kernel.close(asks)
+    p.left = 0
+    p.moved_at = now
+    p.quiet_at = 0
+    p.look_at_switch(now)
+    p.on()
+}
+
+fn Phones.close(mut p: Phones) needs { Kernel } {
+    if p.on() { let _ = Kernel.close(p.pipe) }
+    p.pipe = -1
+}
+
+/// How much is in the pipe now, or -1 when nobody reads it any more.
+fn Phones.waiting(mut p: Phones, now: u32, rested: bool) -> i64 needs { Kernel } {
+    let bytes = Count { n: 0 }
+    if Kernel.ask_count(p.pipe, 0x541b, mut bytes) != 0 || p.stands(now, bytes.n / 4, rested) {
+        p.close()
+        p.wait = REST_AFTER
+        p.looked_at = now | 1
+        return -1
+    }
+    bytes.n / 4
+}
+
+/// `has` is what is in the pipe now. True when it is as much as we left there, for too long. While our program was at rest nobody wrote, so that time does not count.
+fn Phones.stands(mut p: Phones, now: u32, has: i64, rested: bool) -> bool {
+    if rested || has == 0 || has < p.left { p.moved_at = now }
+    p.left = has
+    since(now, p.moved_at) > STANDS_AFTER
+}
+
+/// One number of the sound at this volume. The steps are small where it is quiet, because an ear hears it so.
+fn Phones.loud(p: Phones, value: i32) -> i32 {
+    if p.quiet { return 0 }
+    let v = std.num.min(p.volume, 20).to_i32()
+    value * (v * v) / 400
+}

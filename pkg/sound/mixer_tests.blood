@@ -1,0 +1,319 @@
+namespace sound
+
+/// One recording of 48000 a second, straight into a bank, with no packing.
+fn bank_of(samples: [i16], two: bool, round: bool) -> Bank {
+    let many = if two { samples.len() / 2 } else { samples.len() }
+    let all: Vec<i16> = []
+    for i in 0..samples.len() { all.push(samples[i]) }
+    Bank { clips: [Clip { from: 0, many, rate: 48000, two, round }], samples: all }
+}
+
+fn bytes_of(numbers: [u32]) -> Vec<u8> {
+    let out: Vec<u8> = []
+    for i in 0..numbers.len() { for k in 0u32..4 { out.push(((numbers[i] >> (k * 8)) & 255).to_u8()) } }
+    out
+}
+
+/// A tone at the top: up and down at each sample.
+fn highs(many: u64) -> Vec<i16> {
+    let out: Vec<i16> = []
+    for i in 0..many { out.push(if i % 2 == 0 { 10000 } else { -10000 }) }
+    out
+}
+
+fn side_of(out: [i16], side: u64) -> f32 {
+    let sum: f32 = 0.0
+    for f in 0..out.len() / 2 { sum = sum + std.f32.abs(out[f * 2 + side].to_f32()) }
+    sum
+}
+
+/// How much it goes up and down from one sample to the next.
+fn roughness(out: [i16]) -> f32 {
+    let sum: f32 = 0.0
+    for f in 1..out.len() / 2 { sum = sum + std.f32.abs(out[f * 2].to_f32() - out[f * 2 - 2].to_f32()) }
+    sum
+}
+
+fn dry() -> Hearing {
+    let h = Hearing.new()
+    h.wet = 0.0
+    h
+}
+
+test "the packed recordings come out as the packer made them" {
+    let mono = [115u8, 231, 198, 155, 59, 191, 174, 208, 220, 184, 186, 115, 231, 134, 169, 235, 65, 16, 4, 65, 48, 184, 224, 246]
+    let two = [64u8, 0, 4, 195, 80, 20, 131, 97, 136, 0, 0, 27, 150, 72, 194, 145, 216, 82, 20, 213, 166, 1, 130, 51, 0, 182, 20, 35, 40, 14, 235, 94, 183, 109, 219, 182, 237, 31, 144, 42, 255, 111, 219, 246, 255, 63, 179, 61]
+    let data: Vec<u8> = []
+    for i in 0..mono.len() { data.push(mono[i]) }
+    for i in 0..two.len() { data.push(two[i]) }
+    let table = bytes_of([0u32, 45, 24000, 1, 24, 45, 48000, 2 | 256])
+    let b = Bank.open(table, data)
+    assert b.size() == 2
+    let first = [1064i16, 5684, 4154, 12406, 15714, 9584, 10760, 9015, 245, -457, -4459, -12314, -11108, -9586, -12682, -6854, -2220, -2627, 6035, 11391, 8272, 14364, 12786, 7036, 6338, 4341, -5787, -4481, -6167, -14864, -10538, -7561, -10891, -1584, 2171, 1507, 9108, 11911, 9535, 13559, 11777, 2878, 1071, 95, -10663]
+    for i in 0..45 { assert b.samples[i] == first[i] }
+    let second = [158i16, 422, 1793, -3089, 3610, -6107, 4973, -7474, 6593, -6888, 7441, -4056, 8518, -677, 8762, 2818, 9068, 4942, 8780, 7048, 8439, 7075, 7398, 4734, 6214, 1727, 4631, -1493, 2964, -4376, 1286, -6417, -338, -7209, -2170, -5508, -3862, -2981, -5363, 807, -6810, 3928, -7817, 6272, -8573, 7008, -8952, 6078, -8974, 3906, -8610, 387, -7992, -2962, -6935, -5672, -5658, -6845, -4225, -6618, -2477, -4427, -760, -1452, 1084, 2138, 2768, 4915, 4466, 6722, 5893, 6887, 7153, 5265, 8114, 2486, 8709, -893, 9020, -4157, 8899, -6385, 8455, -7018, 7702, -5803, 6630, -3294, 5271, 60]
+    for i in 0..90 { assert b.samples[45 + i] == second[i] }
+    assert b.clips[1].two && b.clips[1].round && !b.clips[0].round && b.clips[0].rate == 24000
+}
+
+test "a recording that the file does not hold plays nothing" {
+    let b = Bank.open(bytes_of([0u32, 400, 48000, 1]), [0u8; 16])
+    assert b.size() == 1 && b.clips[0].many == 0
+    let m = Mixer.new(b)
+    let h = dry()
+    h.play(1, 1.0, 1.0)
+    m.hear(h)
+    let out = [0i16; 1600]
+    m.fill(mut out)
+    assert m.playing() == 0 && side_of(out, 0) == 0.0
+}
+
+test "a sound on the left is louder on the left" {
+    let m = Mixer.new(bank_of([5000i16; 4000], false, false))
+    let h = dry()
+    h.play_at(1, -3.0, 0.0, 1.0, 1.0, 1.0, 0.0)
+    m.hear(h)
+    let out = [0i16; 1600]
+    m.fill(mut out)
+    assert side_of(out, 0) > side_of(out, 1) * 3.0
+    let n = Mixer.new(bank_of([5000i16; 4000], false, false))
+    h.clear()
+    h.play_at(1, 3.0, 0.0, 1.0, 1.0, 1.0, 0.0)
+    n.hear(h)
+    let other = [0i16; 1600]
+    n.fill(mut other)
+    assert side_of(other, 1) > side_of(other, 0) * 3.0
+}
+
+test "a sound far away is quieter" {
+    let near = Mixer.new(bank_of([5000i16; 4000], false, false))
+    let far = Mixer.new(bank_of([5000i16; 4000], false, false))
+    let h = dry()
+    h.play_at(1, 0.0, 0.0, 1.0, 1.0, 1.0, 0.0)
+    near.hear(h)
+    h.clear()
+    h.play_at(1, 0.0, 0.0, 13.0, 1.0, 1.0, 0.0)
+    far.hear(h)
+    let (a, b) = ([0i16; 1600], [0i16; 1600])
+    near.fill(mut a)
+    far.fill(mut b)
+    assert side_of(b, 0) < side_of(a, 0) * 0.3
+}
+
+test "a wall takes the highs away" {
+    let open = Mixer.new(bank_of(highs(4000), false, false))
+    let behind = Mixer.new(bank_of(highs(4000), false, false))
+    let h = dry()
+    h.play_at(1, 0.0, 0.0, 2.0, 1.0, 1.0, 0.0)
+    open.hear(h)
+    h.clear()
+    h.play_at(1, 0.0, 0.0, 2.0, 1.0, 1.0, 1.0)
+    behind.hear(h)
+    let (a, b) = ([0i16; 1600], [0i16; 1600])
+    open.fill(mut a)
+    behind.fill(mut b)
+    assert roughness(b) < roughness(a) * 0.05
+}
+
+test "a sound that goes round comes in softly, goes on, and fades when the game stops naming it" {
+    let m = Mixer.new(bank_of([4000i16; 500], false, true))
+    let h = dry()
+    let out = [0i16; 1600]
+    let first: i16 = 0
+    for k in 0..40 {
+        h.clear()
+        h.keep(5, 1, 1.0, 1.0)
+        m.hear(h)
+        out = [0i16; 1600]
+        m.fill(mut out)
+        if k == 0 { first = out[1598] }
+    }
+    assert first < 1100 && out[0] >= 3995 && out[1599] >= 3995 && m.playing() == 1
+    h.clear()
+    m.hear(h)
+    out = [0i16; 1600]
+    m.fill(mut out)
+    assert out[0] >= 3995 && out[1598] > 3000 && out[1598] < 3300
+    let fills: u32 = 1
+    while m.playing() > 0 && fills < 100 {
+        h.clear()
+        m.hear(h)
+        out = [0i16; 1600]
+        m.fill(mut out)
+        fills = fills + 1
+    }
+    assert fills > 20 && fills < 50 && side_of(out, 0) < 1600.0 * 4.0
+}
+
+test "a kept sound goes round, also when its recording does not" {
+    let m = Mixer.new(bank_of([4000i16; 500], false, false))
+    let h = dry()
+    let out = [0i16; 1600]
+    for _ in 0..40 {
+        h.clear()
+        h.keep(5, 1, 1.0, 1.0)
+        m.hear(h)
+        out = [0i16; 1600]
+        m.fill(mut out)
+    }
+    assert out[0] >= 3995 && out[1599] >= 3995 && m.playing() == 1
+}
+
+test "a round shorter than one step does not read past its end" {
+    let b = bank_of([1000i16, 2000, 3000], false, true)
+    b.clips[0] = Clip { rate: 192000, ..b.clips[0] }
+    let m = Mixer.new(b)
+    let h = dry()
+    h.keep(1, 1, 1.0, 4.0)
+    m.hear(h)
+    let out = [0i16; 1600]
+    m.fill(mut out)
+    assert m.playing() == 1
+}
+
+test "a table that lies about its recordings gives nothing" {
+    let b = Bank.open(bytes_of([0u32, 4000000000, 48000, 1, 0, 20, 48000, 255, 0, 20, 0, 1]), [0u8; 64])
+    assert b.size() == 3 && b.clips[0].many == 0 && b.clips[1].many == 0 && b.clips[2].many == 0
+}
+
+test "a recording plays one time, at its own rate" {
+    let b = bank_of([3000i16; 400], false, false)
+    b.clips[0] = Clip { rate: 24000, ..b.clips[0] }
+    let m = Mixer.new(b)
+    let h = dry()
+    h.play(1, 1.0, 1.0)
+    m.hear(h)
+    let out = [0i16; 2000]
+    m.fill(mut out)
+    // 400 samples at 24000 are 800 at 48000.
+    assert out[2 * 790] == 3000 && out[2 * 810] == 0 && m.playing() == 0
+}
+
+test "many loud sounds bend and do not turn over" {
+    let m = Mixer.new(bank_of([32767i16; 4000], false, false))
+    let h = Hearing.new()
+    for _ in 0..16 { h.play(1, 1.0, 1.0) }
+    for i in 0..16 { h.keep(i.to_u32() + 1, 1, 1.0, 1.0) }
+    m.hear(h)
+    let out = [0i16; 1600]
+    m.fill(mut out)
+    for i in 0..1600 { assert out[i] >= 0 }
+    // It is down after a millisecond, also at the loud start of the filling.
+    for i in 100..1600 { assert out[i] <= 26000 }
+    // The limiter takes it down to the knee, and the next filling stays there.
+    assert out[1598] > 20000 && out[1598] <= 26000
+    h.clear()
+    for i in 0..16 { h.keep(i.to_u32() + 1, 1, 1.0, 1.0) }
+    m.hear(h)
+    out = [0i16; 1600]
+    m.fill(mut out)
+    for i in 0..1600 { assert out[i] >= 20000 && out[i] <= 26000 }
+}
+
+test "the limiter lets a quiet sound come back after a loud one" {
+    let m = Mixer.new(bank_of([32767i16; 800], false, false))
+    let h = dry()
+    for _ in 0..8 { h.play(1, 1.0, 1.0) }
+    m.hear(h)
+    let out = [0i16; 1600]
+    m.fill(mut out)
+    assert m.gain < 0.2
+    // The loud ones end, and in about half a second all is let through again.
+    for _ in 0..40 {
+        h.clear()
+        m.hear(h)
+        out = [0i16; 1600]
+        m.fill(mut out)
+    }
+    assert m.gain > 0.95
+}
+
+test "a sound that began stays where it began when the ear turns" {
+    let m = Mixer.new(bank_of([5000i16; 48000], false, false))
+    let h = dry()
+    h.play_at(1, -3.0, 0.0, 0.0, 1.0, 1.0, 0.0)
+    m.hear(h)
+    let out = [0i16; 1600]
+    m.fill(mut out)
+    assert side_of(out, 0) > side_of(out, 1) * 3.0
+    // The ear turns half round: right is where left was.
+    h.ear = Ear { right_x: -1.0, away_z: -1.0, ..STRAIGHT }
+    for _ in 0..20 {
+        h.clear()
+        m.hear(h)
+        out = [0i16; 1600]
+        m.fill(mut out)
+    }
+    assert side_of(out, 1) > side_of(out, 0) * 3.0
+}
+
+test "a sound that the game moves goes with it" {
+    let m = Mixer.new(bank_of([5000i16; 48000], false, false))
+    let h = dry()
+    h.play_at_key(7, 1, -3.0, 0.0, 0.0, 1.0, 1.0, 0.0)
+    m.hear(h)
+    let out = [0i16; 1600]
+    for _ in 0..20 {
+        h.clear()
+        h.move_to(7, 3.0, 0.0, 0.0, 0.0)
+        m.hear(h)
+        out = [0i16; 1600]
+        m.fill(mut out)
+    }
+    assert side_of(out, 1) > side_of(out, 0) * 3.0
+}
+
+test "one place that is not a number is left out, and the sound goes on" {
+    let m = Mixer.new(bank_of([5000i16; 40000], false, false))
+    let h = dry()
+    h.wet = 0.5
+    h.play(1, 1.0, 1.0)
+    m.hear(h)
+    let out = [0i16; 1600]
+    m.fill(mut out)
+    let before = side_of(out, 0)
+    let zero: f32 = 0.0
+    h.clear()
+    h.play_at(1, zero / zero, 0.0, 1.0, 1.0, 1.0, 0.0)
+    h.keep_at(3, 1, 0.0, zero / zero, 1.0, 1.0, 1.0, 0.0)
+    h.room = zero / zero
+    m.hear(h)
+    out = [0i16; 1600]
+    m.fill(mut out)
+    assert side_of(out, 0) > before * 0.5 && m.playing() == 1
+}
+
+test "a pause fades out, and the sound comes back softly" {
+    let m = Mixer.new(bank_of([8000i16; 96000], false, false))
+    let h = dry()
+    h.play(1, 1.0, 1.0)
+    m.hear(h)
+    let out = [0i16; 1600]
+    m.fill(mut out)
+    m.hush()
+    out = [0i16; 1600]
+    m.fill(mut out)
+    assert out[0] > 7000 && std.f32.abs(out[1598].to_f32()) < 50.0
+    m.wake()
+    h.clear()
+    m.hear(h)
+    out = [0i16; 1600]
+    m.fill(mut out)
+    assert std.f32.abs(out[0].to_f32()) < 50.0 && out[1598] > 7000
+}
+
+test "the room echoes after the sound is over" {
+    let m = Mixer.new(bank_of([8000i16; 200], false, false))
+    let h = Hearing.new()
+    h.room = 0.8
+    h.wet = 1.0
+    h.play(1, 1.0, 1.0)
+    m.hear(h)
+    let out = [0i16; 1600]
+    m.fill(mut out)
+    out = [0i16; 1600]
+    h.clear()
+    m.hear(h)
+    m.fill(mut out)
+    assert side_of(out, 0) > 1000.0 && side_of(out, 1) > 1000.0
+}

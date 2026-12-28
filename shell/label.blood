@@ -1,0 +1,99 @@
+namespace shell
+
+/// The end of a cart file: title, picture, colors, version, what is new, and a name. bin/label makes it.
+const LABEL: u64 = 664
+const LABEL_NAME: [u8; 8] = [72, 66, 67, 65, 82, 84, 48, 51]
+
+/// The small picture of a cart, 32 by 32 with 4 bits for each dot. Color 0 is see-through.
+@repr(C) @derive(Copy)
+pub struct Icon { dots: [u8; 512], colors: [u32; 16] }
+
+const NO_ICON: Icon = Icon { dots: [0u8; 512], colors: [0u32; 16] }
+
+/// False when there is no label.
+fn Slot.look(mut slot: Slot, cart: [u8]) -> bool {
+    if cart.len() < LABEL { return false }
+    let start = cart.len() - LABEL
+    for i in 0..8 { if cart[cart.len() - 8 + i] != LABEL_NAME[i] { return false } }
+    for i in 0..16 { slot.title[i] = cart[start + i] }
+    slot.shown = if has_mark(cart, "HBNAMED1") { copy_16(cart, start - 24) } else { slot.title }
+    for i in 0..512 { slot.icon.dots[i] = cart[start + 16 + i] }
+    for i in 0..16 {
+        let at = start + 528 + i * 4
+        slot.icon.colors[i] = cart[at].to_u32() | (cart[at + 1].to_u32() << 8) | (cart[at + 2].to_u32() << 16) | (cart[at + 3].to_u32() << 24)
+    }
+    slot.version = cart[start + 592].to_u32() | (cart[start + 593].to_u32() << 8)
+    slot.people = std.num.clamp(cart[start + 594].to_u32(), 1, 2)
+    for i in 0..60 { slot.news[i] = cart[start + 596 + i] }
+    slot.stand = stand_of(cart)
+    true
+}
+
+/// In front of the label can be 24 bytes more, and the last 8 of them say what they are: the sort of an old game, or a new name for a game of ours.
+fn has_mark(cart: [u8], mark: str) -> bool {
+    if cart.len() < LABEL + 24 { return false }
+    for i in 0..8 { if cart[cart.len() - LABEL - 8 + i] != mark.byte(i) { return false } }
+    true
+}
+
+fn copy_16(cart: [u8], at: u64) -> [u8; 16] {
+    let out = [0u8; 16]
+    for i in 0..16 { out[i] = cart[at + i] }
+    out
+}
+
+/// Before the label of an old game is what sort it is: bin/retro. Each sort has its tab.
+const SORTS: [(str, u32); 10] = [("sfc", 1), ("smc", 1), ("md", 2), ("gen", 2), ("nes", 3), ("sms", 4), ("gg", 5), ("gb", 6), ("gbc", 6), ("gba", 7)]
+fn stand_of(cart: [u8]) -> u32 {
+    if !has_mark(cart, "HBRETRO1") { return OURS }
+    let at = cart.len() - LABEL - 24
+    for (sort, stand) in SORTS {
+        let same = cart[at + sort.len()] == 0
+        for i in 0..sort.len() { if cart[at + i] != sort.byte(i) { same = false } }
+        if same { return stand }
+    }
+    OURS
+}
+
+/// These use SELECT and were built before the label said so. An older version of them can still be on a card.
+const WITH_SELECT: [str; 3] = ["LAMPBLACK", "STICKFIGHT", "CHESSFIGHT"]
+
+/// The game has a use for SELECT itself, so SELECT does not open the settings over it: each old game, and each game of ours whose label says so. `cart` is the end of the file.
+pub fn keeps_select(cart: [u8]) -> bool {
+    let slot = plain_slot([0; 16], 0, 0)
+    if !slot.look(cart) { return true }
+    if has_mark(cart, "HBRETRO1") || cart[cart.len() - LABEL + 595] & 1 != 0 { return true }
+    for name in WITH_SELECT { if same_title(slot.title, title_of(name)) { return true } }
+    false
+}
+fn title_of(name: str) -> [u8; 16] {
+    let out = [0u8; 16]
+    for i in 0..name.len() { out[i] = name.byte(i) }
+    out
+}
+
+/// The version of a cart, or 0 when it has no label.
+pub fn version_of(cart: [u8]) -> u32 {
+    let slot = plain_slot([0; 16], 0, 0)
+    if slot.look(cart) { slot.version } else { 0 }
+}
+
+/// What is new in a cart, or zeros.
+pub fn news_of(cart: [u8]) -> [u8; 60] {
+    let slot = plain_slot([0; 16], 0, 0)
+    let _ = slot.look(cart)
+    slot.news
+}
+
+/// Unpacks the picture into art for the stage, and gives its colors to the inks from `ink` on. Byte 0 stays a hole.
+fn Icon.unpack(icon: Icon, mut art: [u8], mut st: stage.Stage, ink: u32) {
+    for i in 0..1024 {
+        let pair = icon.dots[i / 2]
+        art[i] = if i % 2 == 0 { pair & 15 } else { pair >> 4 }
+    }
+    // The colors as they were drawn, in the light too.
+    for i in 1u32..16 {
+        let color = icon.colors[i.to_u64()]
+        st.ink(ink + i, stage.mix(color, 0xff181410, 5, 8), color, color)
+    }
+}

@@ -1,0 +1,22 @@
+#!/bin/sh
+# The old way to the handhelds, for when the home Wi-Fi is not enough: the cable, in the bottom port, to a computer that is a machine of bb and has adb in ~/homeboy-adb. HOMEBOY_MAC says which one.
+# `bin/cable push`: our programs, also on a card that has nothing from us yet. `bin/cable pair`: the key of the crib. `bin/cable wifi`: the home Wi-Fi. `bin/cable fresh`, and `bin/cable press` with steps.
+# This runs device/on-mac.sh there. Keys go with a ticket that works one time, so they are on no screen and in no log.
+set -eu
+cd "$(dirname "$0")/.."
+case "${1:-}" in
+  push)
+    pages="$HOME/artifacts/homeboy-build"
+    mkdir -p build "$pages"
+    bin/device > build/log-device 2>&1 || { cat build/log-device; exit 1; }
+    cp build/handheld.tgz "$pages/"
+    # Else the crib would bring the version before this one back at the next visit.
+    bin/crib deploy programs > /dev/null; bin/crib refresh ;;
+  pair|wifi) set -- "$1" "$(bin/crib ticket)" ;;
+  press|fresh) ;;
+  *) echo "bin/cable push, pair, wifi, fresh or press"; exit 2 ;;
+esac
+for word in "$@" "${HANDHELD:-}"; do case "$word" in *[!A-Za-z0-9:+_-]*) echo "not a step: $word" >&2; exit 2 ;; esac; done
+bb terminal run --machine "${HOMEBOY_MAC:-$(bin/home mac)}" --timeout 90s --max-output-bytes 4000000 --title "handheld: $1" -- \
+  /bin/sh -c "HANDHELD='${HANDHELD:-}'; web='$(bin/home web)'; crib='$(bin/home cribs | cut -d' ' -f1)'; set -- $*
+$(cat device/on-mac.sh)" | grep -v '^Terminal term_\|^\[exited\|^\r*$'

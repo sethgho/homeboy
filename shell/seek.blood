@@ -1,0 +1,275 @@
+/// He says the name of a game, and the tab shows it. R2 opens the microphone: hold it and talk, or press it one time and talk. The ears are those of the letters, and they often write a name in another way, so the games are found by how close they sound.
+namespace shell
+
+/// A press shorter than this keeps the microphone open until he says nothing more.
+const TAP: u32 = 350
+/// So long a silence ends his words. A voice is so loud, and it is at least this part of the loudest that he said: with a fan or a game in the room it is never silent.
+const QUIET_ENDS: u32 = 700
+const VOICE: f32 = 0.10
+const VOICE_PART: f32 = 0.35
+const SEEK_AT_MOST: u32 = 7000
+const MOST_SOUGHT: u64 = 40
+/// So much better, in percent of its letters, must a game of another tab fit than one of the tab that is open.
+const OTHER_TAB: u32 = 15
+
+@repr(C) @derive(Copy)
+struct Seek {
+    ear: Ear,
+    from: u32,
+    /// The microphone stays open with R2 up.
+    stays: bool,
+    /// When his voice was there last, or 0.
+    voice_at: u32,
+    loudest: f32,
+    bars: [f32; 40],
+    /// The words that he said, and which games they fit. With no words all games are there.
+    words: [u8; 40],
+    count: u32,
+    found: [bool; 60],
+    /// Nothing was heard, or nothing fits, since when.
+    deaf_at: u32,
+    no_such: bool,
+}
+
+fn new_seek() -> Seek { Seek { ear: Ear.Rests, from: 0, stays: false, voice_at: 0, loudest: 0.0, bars: [0.0; 40], words: [0; 40], count: 0, found: [false; 60], deaf_at: 0, no_such: false } }
+
+fn Shell.seeks(s: Shell) -> bool { s.board.seek.ear != Ear.Rests }
+
+/// Another page comes, so nobody listens any more. What he found stays.
+fn Shell.stop_seek(mut s: Shell) { if s.seeks() { s.board.seek = new_seek() } }
+
+/// True while the microphone or the ears work for the shelf: then the other buttons rest.
+fn Shell.step_seek(mut s: Shell, now: u32, pad: u32, press: u32) -> bool {
+    let long = since(now, s.board.seek.from)
+    match s.board.seek.ear {
+        Ear.Rests => {
+            if !pixels.down(press, pixels.R2) { return false }
+            if !s.desk.facts.ears {
+                s.board.seek.deaf_at = now | 1
+                return false
+            }
+            s.board.seek = Seek { ear: Ear.Hears, from: now, ..new_seek() }
+            s.sound.note(0, sound.Shape.Triangle, 72, 50, 35)
+        }
+        Ear.Hears => {
+            if pixels.down(press, pixels.B) {
+                s.board.seek = new_seek()
+                return true
+            }
+            let held = pad & pixels.R2 != 0
+            if !held && long < TAP { s.board.seek.stays = true }
+            let silent = s.board.seek.voice_at != 0 && ago(now, s.board.seek.voice_at) >= QUIET_ENDS
+            let ends = if s.board.seek.stays { silent || pixels.down(press, pixels.R2 | pixels.A) } else { !held }
+            if ends || long >= SEEK_AT_MOST {
+                s.board.seek.ear = Ear.Reads
+                s.board.seek.from = now
+                s.sound.note(0, sound.Shape.Triangle, 76, 50, 35)
+            }
+        }
+        Ear.Reads => {
+            if pixels.down(press, pixels.B) { s.board.seek = new_seek() } else if long > READ_AT_MOST { s.sought(now, []) }
+        }
+    }
+    true
+}
+
+/// The host says how loud the last picture was.
+fn Shell.seek_loud(mut s: Shell, level: f32) {
+    for i in 1..BARS.to_u64() { s.board.seek.bars[i - 1] = s.board.seek.bars[i] }
+    s.board.seek.bars[BARS.to_u64() - 1] = level
+    s.board.seek.loudest = std.f32.max(s.board.seek.loudest, level)
+    if level >= std.f32.max(VOICE, s.board.seek.loudest * VOICE_PART) { s.board.seek.voice_at = s.now | 1 }
+}
+
+/// The ears are done. A game of this tab comes first, but not when another tab has one that fits clearly better: STREET FIGHTER is no CHESSFIGHT.
+fn Shell.sought(mut s: Shell, now: u32, words: [u8]) {
+    s.board.seek = new_seek()
+    let text = asked_for(words)
+    if text[0] == 0 {
+        s.board.seek.deaf_at = now | 1
+        s.sound.slide(0, sound.Shape.Triangle, 60, 52, 160, 45)
+        return
+    }
+    let best: u32 = NOBODY
+    let least: u32 = NOBODY
+    let tab = s.board.tab
+    let far = [NOBODY; 60]
+    for i in 0..s.count {
+        far[i.to_u64()] = how_far(text, s.shelf[i.to_u64()])
+        let all = if far[i.to_u64()] == NOBODY { NOBODY } else { far[i.to_u64()] + (if s.system_of(i) == tab { 0 } else { OTHER_TAB }) }
+        if all < least { least = all; best = i }
+    }
+    if best == NOBODY {
+        s.board.seek.deaf_at = now | 1
+        s.board.seek.no_such = true
+        s.board.seek.words = text
+        s.sound.slide(0, sound.Shape.Triangle, 60, 52, 160, 45)
+        return
+    }
+    let to = s.system_of(best)
+    s.board.only_stars = false
+    if to != tab { s.turn_tab(to, if to > tab { 1.0 } else { -1.0 }) }
+    for i in 0..s.count {
+        // Only what fits nearly as well as the best one.
+        let k = i.to_u64()
+        s.board.seek.found[k] = far[k] != NOBODY && far[k] <= far[best.to_u64()] + 12
+    }
+    s.board.seek.words = text
+    s.board.seek.count = 1
+    s.pick = best
+    s.board.picks[to.to_u64()] = best
+    s.scroll_to_pick()
+    s.board.touched_at = now | 1
+    s.sound.note(0, sound.Shape.Triangle, 76, 60, 40)
+    s.sound.note(1, sound.Shape.Triangle, 83, 110, 40)
+}
+
+/// How a wish begins. That is no part of a name.
+const BEGINS: [str; 16] = ["CAN YOU ", "PLEASE ", "I WANT TO ", "I WANNA ", "LET US ", "LETS ", "LET S ", "SEARCH FOR ", "SEARCH ", "LOOK FOR ", "FIND ", "SHOW ME ", "SHOW ", "OPEN ", "START ", "PLAY "]
+
+/// The words that count, as capitals and digits with one space between them.
+fn asked_for(words: [u8]) -> [u8; 40] {
+    let all = [0u8; 40]
+    let size: u64 = 0
+    for c in words {
+        let up = if c >= 97 && c <= 122 { c - 32 } else { c }
+        let plain = (up >= 65 && up <= 90) || (up >= 48 && up <= 57)
+        if size >= MOST_SOUGHT - 1 || (!plain && (size == 0 || all[size - 1] == 32)) { continue }
+        // The mark in `let's` is no space.
+        if up == 39 { continue }
+        all[size] = if plain { up } else { 32 }
+        size += 1
+    }
+    while size > 0 && all[size - 1] == 32 { size -= 1; all[size] = 0 }
+    let from: u64 = 0
+    for _ in 0..3 { for begin in BEGINS {
+        if from + begin.len() >= size { continue }
+        let same = true
+        for i in 0..begin.len() { if all[from + i] != begin.byte(i) { same = false } }
+        if same { from += begin.len() }
+    } }
+    let out = [0u8; 40]
+    for i in from..size { out[i - from] = all[i] }
+    out
+}
+
+/// What else one calls a game. The titles have short forms that nobody says.
+const OTHER_NAMES: [(str, str); 22] = [
+    ("DKCOUNTRY", "DONKEY KONG COUNTRY"), ("DKCOUNTRY2", "DONKEY KONG COUNTRY 2 DIDDY"), ("LINKTOTHEPAST", "ZELDA A LINK TO THE PAST"), ("MARIOWORLD", "SUPER MARIO WORLD"), ("MARIOKART", "SUPER MARIO KART"),
+    ("SUPERMETROID", "SUPER METROID SAMUS"), ("MEGAMANX", "MEGA MAN X"), ("NBAJAM", "N B A JAM BASKETBALL"), ("FINALFANTASY3", "FINAL FANTASY 3 6"), ("CASTLEVANIA4", "SUPER CASTLEVANIA 4"),
+    ("CONTRA3", "CONTRA 3 ALIEN WARS"), ("F-ZERO", "F ZERO EF ZERO RACING"), ("STREETSOFRAGE2", "STREETS OF RAGE 2"), ("ROADRASH2", "ROAD RASH 2 MOTORCYCLE"), ("SHINOBI3", "SHINOBI 3 NINJA"),
+    ("GUNSTARHEROES", "GUNSTAR HEROES"), ("TOEJAMANDEARL", "TOE JAM AND EARL"), ("KIRBYSUPERSTAR", "KIRBY SUPER STAR"), ("CHESSFIGHT", "CHESS FIGHT"), ("STICKFIGHT", "STICK FIGHTING"),
+    ("BABIESVDOGS", "BABIES VERSUS DOGS"), ("LAMPBLACK", "LAMP BLACK"),
+]
+
+/// A name as it sounds: with no spaces, one letter for the ones that sound the same, and digits for numbers. Returns how long it is.
+fn sound_of(text: [u8], mut out: [u8]) -> u64 {
+    let size: u64 = 0
+    let at: u64 = 0
+    while at < text.len() && text[at] != 0 {
+        let end = at
+        while end < text.len() && text[end] != 0 && text[end] != 32 && text[end] != 45 { end += 1 }
+        let digit: u8 = 0
+        for (word, number) in [("ONE", 49u8), ("TWO", 50), ("THREE", 51), ("FOUR", 52), ("FIVE", 53), ("SIX", 54), ("TOO", 50), ("II", 50), ("III", 51), ("IV", 52)] {
+            if word.len() != end - at { continue }
+            let same = true
+            for i in 0..word.len() { if text[at + i] != word.byte(i) { same = false } }
+            if same { digit = number }
+        }
+        if digit != 0 {
+            if size < out.len() { out[size] = digit; size += 1 }
+            at = end + 1
+            continue
+        }
+        for i in at..end {
+            let c = if text[i] >= 97 && text[i] <= 122 { text[i] - 32 } else { text[i] }
+            let next: u8 = if i + 1 < end { text[i + 1] & 0xdf } else { 0 }
+            let same = match c {
+                67 => if next == 72 { 67u8 } else { 75 },
+                81 => 75,
+                90 => 83,
+                80 => if next == 72 { 70 } else { 80 },
+                89 => 73,
+                // Mostly nobody hears an H.
+                72 => 0,
+                _ => c,
+            }
+            if same == 0 || (size > 0 && out[size - 1] == same) || size >= out.len() { continue }
+            out[size] = same
+            size += 1
+        }
+        at = end + 1
+    }
+    size
+}
+
+/// How far what he asked for is from a game, in percent of its letters, or `NOBODY` when it is another game.
+fn how_far(asked: [u8], slot: Slot) -> u32 {
+    let want = [0u8; 40]
+    let size = sound_of(asked, mut want)
+    if size == 0 { return NOBODY }
+    let best = far_from(want[0..size], slot.shown)
+    best = std.num.min(best, far_from(want[0..size], slot.title))
+    for (title, names) in OTHER_NAMES { if same_title(slot.title, title_of(title)) { best = std.num.min(best, far_from(want[0..size], stage.bytes(names))) } }
+    best
+}
+
+fn far_from(want: [u8], name: [u8]) -> u32 {
+    let has = [0u8; 64]
+    let size = sound_of(name, mut has)
+    if size == 0 { return NOBODY }
+    // What he said is a part of the name, or the name is a part of what he said.
+    let a = least_changes(want, has[0..size]) * 100 / want.len().to_u32()
+    let b = if size < 3 { NOBODY } else { least_changes(has[0..size], want) * 100 / size.to_u32() + 5 }
+    let far = std.num.min(a, b)
+    // One or two letters fit everywhere.
+    if far > 34 || (want.len() < 3 && far > 0) { NOBODY } else { far }
+}
+
+/// How many letters one must change, add or take away to find `part` somewhere in `all`.
+fn least_changes(part: [u8], all: [u8]) -> u32 {
+    let row = [0u32; 65]
+    for i in 0..part.len() {
+        let before = row[0]
+        row[0] = i.to_u32() + 1
+        for k in 0..all.len() {
+            let here = row[k + 1]
+            let change = before + (if part[i] == all[k] { 0 } else { 1 })
+            row[k + 1] = std.num.min(change, std.num.min(here, row[k]) + 1)
+            before = here
+        }
+    }
+    let least = row[0]
+    for k in 0..all.len() { least = std.num.min(least, row[k + 1]) }
+    least
+}
+
+const SEEK_HIGH: f32 = 96.0
+
+/// The loud bar over the keys: he can talk now, the ears work, or nothing was found.
+fn Shell.draw_seek(s: Shell, now: u32, t: f32, mut st: stage.Stage) {
+    let k = s.board.seek
+    let deaf = k.ear == Ear.Rests
+    if deaf && (k.deaf_at == 0 || ago(now, k.deaf_at) >= SAY_DEAF) { return }
+    let y = BAR - SEEK_HIGH - 18.0
+    st.block(28.0, y, 968.0, SEEK_HIGH, stage.with(if deaf { PINK } else { YELLOW }))
+    let ink = stage.with(BLACK)
+    if deaf {
+        let words = if !s.desk.facts.ears { "THIS HANDHELD HAS NO EARS YET" } else if k.no_such { "NO GAME CALLED" } else { "I HEARD NOTHING. PRESS R2 AND SAY A NAME" }
+        say(mut st, face.HEAD, 52.0, y + 63.0, 40.0, words, ink)
+        if k.no_such {
+            let x = 66.0 + face.HEAD.wide(stage.bytes(words), 40.0)
+            let _ = words_in(mut st, face.HEAD, x, y + 63.0, 40.0, 972.0 - x, k.words, ink)
+        }
+        return
+    }
+    let hears = k.ear == Ear.Hears
+    let words = if hears { "SAY A GAME" } else { "LOOKING" }
+    say(mut st, face.HEAD, 52.0, y + 65.0, 48.0, words, ink)
+    let from: f32 = 320.0
+    for i in 0u32..BARS {
+        let wave = if hears { k.bars[i.to_u64()] } else { 0.14 + 0.12 * std.f32.sin(t * 9.0 - i.to_f32() * 0.45) }
+        let high = 6.0 + std.f32.min(wave, 1.0) * 66.0
+        st.block(from + i.to_f32() * 16.4, y + SEEK_HIGH * 0.5 - high * 0.5, 9.0, high, ink)
+    }
+}

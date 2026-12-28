@@ -1,0 +1,362 @@
+/// The menu of a handheld: the shelf of carts, and the screens to give one and to take one.
+/// The host around it owns the screen, the radio and the stored carts. It calls in here and does what comes back.
+namespace shell
+
+pub const SLOTS: u64 = 60
+
+/// `stand` is the system of the game: its place in `TAB_NAMES`.
+@repr(C) @derive(Copy)
+pub struct Slot { pub title: [u8; 16], shown: [u8; 16], pub size: u32, pub sum: u32, pub version: u32, people: u32, news: [u8; 60], icon: Icon, stand: u32 }
+
+fn plain_slot(title: [u8; 16], size: u32, sum: u32) -> Slot { Slot { title, shown: title, size, sum, version: 1, people: 1, news: [0; 60], icon: NO_ICON, stand: OURS } }
+
+@repr(C) @derive(Copy)
+struct Row { shelf: [Slot; 60], count: u32, pick: u32 }
+
+@repr(C) @derive(Copy)
+pub struct Shell {
+    pub link: link.Link,
+    shelf: [Slot; 60],
+    count: u32,
+    pick: u32,
+    /// The slot that this handheld gives.
+    pub gives: u32,
+    was: u32,
+    /// The phase of the link that the screen shows, and since when.
+    seen: link.Phase,
+    seen_at: u32,
+    /// The battery in percent, or `NO_BATTERY` when the host has none.
+    battery: u32,
+    charges: bool,
+    /// When the menu began, for what moves.
+    born: u32,
+    /// From 0 for the shelf to 1 for a give, and where the game is between the two players.
+    away: f32,
+    flown_now: f32,
+    /// A picked game drops into the handheld first, and then it starts. 0 when nothing drops.
+    drops: u32,
+    /// The game went out in the last picture: `drops` is over with the next one.
+    gone: bool,
+    /// One byte for each dot, for the stage: the letters of pkg/face, and then the small pictures of eleven games.
+    pub art: [u8; 482456],
+    /// The host draws the cartridges.
+    solid: bool,
+    board: Board,
+    pub sound: sound.Sound,
+    /// The tune that plays, and since when.
+    tune: Tune,
+    tune_at: u32,
+    tune_next: u32,
+    /// When the next step comes while UP or DOWN stays down.
+    moved_at: u32,
+    again_after: u32,
+    desk: Desk,
+    /// While the versions of one game are in the row, the games wait here.
+    aside: Row,
+    talk: Talk,
+    side: Side,
+    wifi: Wifi,
+    blue: Blue,
+    news: News,
+    /// The time of this picture.
+    now: u32,
+}
+
+const FIRST_AGAIN: u32 = 320
+const NEXT_AGAIN: u32 = 110
+/// How long a cartridge drops and the screen gets dark, in milliseconds.
+const DROP: u32 = 380
+
+const NO_BATTERY: u32 = 255
+
+/// A question that just came does not hear the buttons for this long. Else a player in a game says yes before the question is read.
+const READ_FIRST: u32 = 600
+
+/// What the host must do: the low byte says what, and the next byte says which slot.
+pub const REST: u32 = 0
+pub const PLAY: u32 = 1
+pub const KEEP: u32 = 2
+/// The cart in the inbox is an older version of the game in the slot.
+pub const KEEP_OLD: u32 = 7
+/// The host must look for the versions of the game in the slot.
+pub const VERSIONS: u32 = 8
+/// Both said yes: the game in the slot begins on both handhelds. `link.session()` is the number that both have.
+pub const PLAY_TOGETHER: u32 = 13
+/// The slot is one of the versions.
+pub const PLAY_VERSION: u32 = 9
+
+fn Shell.add(mut s: Shell, slot: Slot) -> bool {
+    if s.count.to_u64() >= SLOTS { return false }
+    for i in 0..s.count.to_u64() { if s.shelf[i].sum == slot.sum && s.shelf[i].size == slot.size { return false } }
+    s.shelf[s.count.to_u64()] = slot
+    s.count = s.count + 1
+    true
+}
+
+/// Where a game with this title is, or 99.
+fn Shell.find(s: Shell, title: [u8; 16]) -> u32 {
+    // The spaces do not count: a title loses them when the game gets a new name.
+    let name = with_no_spaces(title)
+    for i in 0..s.count { if same_title(with_no_spaces(s.shelf[i.to_u64()].title), name) { return i } }
+    99
+}
+
+/// The host says which game is picked at the start.
+pub fn Shell.pick_at(mut s: Shell, slot: u32) {
+    if slot >= s.count { return }
+    s.go_to_game(slot)
+    s.be_there()
+}
+
+/// Which game is picked.
+pub fn Shell.picked(s: Shell) -> u32 { if s.desk.room == Room.Versions { s.aside.pick } else { s.pick } }
+
+/// Puts a cart that a friend gave on the shelf, and picks it. A newer version of a game that is there takes its place, and the host keeps the old one. Returns what the host must do.
+fn Shell.take(mut s: Shell, slot: Slot) -> u32 {
+    let i = s.find(slot.title)
+    if i != 99 {
+        s.go_to_game(i)
+        // An older one goes beside the others of its game, and the shelf keeps the newest.
+        if slot.version < s.shelf[i.to_u64()].version { return KEEP_OLD | (i << 8) }
+        s.shelf[i.to_u64()] = slot
+        return KEEP | (i << 8)
+    }
+    if !s.add(slot) { return REST }
+    s.go_to_game(s.count - 1)
+    KEEP | (s.pick << 8)
+}
+
+/// The version that the other one gives, against the one here: 0 for a new game, 1 for a newer one, 2 for an older one, and 3 for the same.
+fn Shell.compares(s: Shell) -> u32 {
+    let i = s.find(s.link.title)
+    if i == 99 { return 0 }
+    let mine = s.shelf[i.to_u64()].version
+    if s.link.version > mine { 1 } else if s.link.version < mine { 2 } else { 3 }
+}
+
+/// The very same game is here, so both can play it.
+fn Shell.has_same(s: Shell) -> bool {
+    let i = s.find(s.link.title)
+    i != 99 && s.shelf[i.to_u64()].sum == s.link.sum && s.shelf[i.to_u64()].size == s.link.size
+}
+
+/// How long both see that the game begins.
+const SHOW_READY: u32 = 900
+
+/// Puts the games in the place of the versions, or the versions in the place of the games.
+fn Shell.swap_rows(mut s: Shell) {
+    let games = Row { shelf: s.shelf, count: s.count, pick: s.pick }
+    s.shelf = s.aside.shelf
+    s.count = s.aside.count
+    s.pick = s.aside.pick
+    s.aside = games
+}
+
+/// The host has the files of the picked game: call this, then `put_version` for each one from the old to the new, and then `open_versions`.
+pub fn Shell.find_versions(mut s: Shell) { s.aside.count = 0 }
+pub fn Shell.put_version(mut s: Shell, cart: [u8]) {
+    if s.aside.count.to_u64() >= SLOTS { return }
+    let slot = plain_slot([0; 16], cart.len().to_u32(), s.aside.count)
+    if !slot.look(cart) { return }
+    s.aside.shelf[s.aside.count.to_u64()] = slot
+    s.aside.count = s.aside.count + 1
+}
+pub fn Shell.open_versions(mut s: Shell, now: u32) {
+    if s.aside.count == 0 { return }
+    s.aside.pick = s.aside.count - 1
+    s.swap_rows()
+    s.go_to(now, Room.Versions)
+}
+/// The games are in the row again, and one is on the page of the game.
+fn Shell.leave_versions(mut s: Shell, now: u32) {
+    if s.desk.room != Room.Versions { return }
+    s.swap_rows()
+    s.go_to(now, Room.Page)
+}
+
+/// Down goes to an older one, because the newest is at the top.
+fn Shell.step_versions(mut s: Shell, now: u32, pad: u32, press: u32) -> u32 {
+    if pixels.down(press, pixels.B) {
+        s.leave_versions(now)
+        return REST
+    }
+    let way = s.again(now, pad, press, pixels.DOWN, pixels.UP)
+    if way != 0 {
+        s.pick = if way > 0 { if s.pick > 0 { s.pick - 1 } else { 0 } } else { std.num.min(s.pick + 1, s.count - 1) }
+        s.sound.note(0, sound.Shape.Triangle, if way > 0 { 76 } else { 79 }, 45, 35)
+    }
+    if pixels.down(press, pixels.A) { s.play_picked(now) }
+    REST
+}
+
+/// True when the game that a friend gives has no place here.
+fn Shell.full(s: Shell) -> bool {
+    if s.count.to_u64() < SLOTS { return false }
+    s.find(s.link.title) == 99
+}
+
+fn with_no_spaces(title: [u8; 16]) -> [u8; 16] {
+    let out = [0u8; 16]
+    let at: u64 = 0
+    for c in title { if c != 32 {
+        out[at] = c
+        at = at + 1
+    } }
+    out
+}
+
+/// What a player reads for a game: its title, or the new name that he gave it.
+fn Shell.shown(s: Shell, title: [u8; 16]) -> [u8; 16] {
+    let i = s.find(title)
+    if i == 99 { title } else { s.shelf[i.to_u64()].shown }
+}
+
+fn same_title(a: [u8; 16], b: [u8; 16]) -> bool {
+    for i in 0..16 { if a[i] != b[i] { return false } }
+    true
+}
+
+@overflow(wrap) fn since(now: u32, then: u32) -> u32 { now - then }
+
+/// Call this each frame, also when a game has the screen. True when the menu must have the screen: there is something to answer.
+pub fn Shell.calls(mut s: Shell, now: u32) -> bool {
+    // The question is about the games, so they must be in the row.
+    if s.link.phase != link.Phase.Idle {
+        s.leave_versions(now)
+        s.stop_seek()
+    }
+    if s.link.phase == link.Phase.Asked {
+        let how = s.compares()
+        // With an invitation a newer game here is no game for both.
+        if s.link.play { if how == 2 { s.link.has_newer() } } else if how == 3 { s.link.has_it() }
+    }
+    if s.link.phase != s.seen {
+        s.seen = s.link.phase
+        s.seen_at = now
+        // A friend asks something: the game that was about to start does not start after it, because the pick can be another one then.
+        s.drops = 0
+        match s.seen {
+            link.Phase.Asked => s.play(Tune.Asks, now),
+            link.Phase.Given | link.Phase.Taken | link.Phase.Ready => s.play(Tune.Wins, now),
+            link.Phase.Broken | link.Phase.Lost | link.Phase.Refused | link.Phase.Has | link.Phase.Newer => s.play(Tune.Fails, now),
+            _ => {}
+        }
+    }
+    match s.link.phase {
+        link.Phase.Asked | link.Phase.Taken | link.Phase.Broken | link.Phase.Lost | link.Phase.Ready => true,
+        link.Phase.Idle | link.Phase.Offering | link.Phase.Giving | link.Phase.Given | link.Phase.Refused | link.Phase.Has | link.Phase.Newer | link.Phase.Taking => false,
+    }
+}
+
+/// Goes a part of the way with each picture, and the last bit at once.
+fn follow(at: f32, to: f32, part: f32) -> f32 { if std.f32.abs(to - at) < 0.002 { to } else { at + (to - at) * part } }
+
+/// One picture of all that moves.
+fn Shell.glide(mut s: Shell, now: u32) {
+    s.now = now
+    s.sing(now)
+    s.glide_board()
+    // A new give begins where its game is.
+    s.flown_now = if s.away == 0.0 { s.flown() } else { follow(s.flown_now, s.flown(), 0.14) }
+    s.away = follow(s.away, if s.link.busy() { 1.0 } else { 0.0 }, 0.18)
+    s.glide_side(now)
+}
+
+/// A side of the cross goes on while it stays down: 1 for `next` and -1 for `before`, each time that a step comes, and 0 between them.
+fn Shell.again(mut s: Shell, now: u32, pad: u32, press: u32, next: u32, before: u32) -> i32 {
+    let held = pad & (next | before)
+    if held == 0 || (held & next != 0 && held & before != 0) { return 0 }
+    let fresh = press & held != 0
+    if !fresh && since(now, s.moved_at) < s.again_after { return 0 }
+    s.moved_at = now
+    s.again_after = if fresh { FIRST_AGAIN } else { NEXT_AGAIN }
+    if held & next != 0 { 1 } else { -1 }
+}
+
+fn Shell.step(mut s: Shell, now: u32, pad: u32) -> u32 {
+    if s.gone {
+        s.gone = false
+        s.drops = 0
+    }
+    let deaf = s.calls(now) && since(now, s.seen_at) < READ_FIRST
+    let press = if deaf { 0 } else { pad & (pad ^ s.was) }
+    s.was = pad
+    s.desk.over = s.desk.over && s.desk.room != Room.Shelf
+    let start = s.starts(!deaf)
+    // START is as A wherever A goes on.
+    if start && s.start_is_a() { press = press | pixels.A }
+    if press != 0 { s.board.touched_at = now | 1 }
+    let yes = pixels.down(press, pixels.A)
+    let no = pixels.down(press, pixels.B)
+    match s.link.phase {
+        link.Phase.Idle => {
+            if s.desk.room == Room.Side { return s.step_side(now, pad, press, start) }
+            if s.desk.room == Room.Settings { return s.step_settings(now, pad, press) }
+            if s.desk.room == Room.Wifi {
+                s.step_wifi(now, pad, press)
+                return REST
+            }
+            if s.desk.room == Room.Blue {
+                s.step_blue(now, pad, press)
+                return REST
+            }
+            if s.desk.room == Room.News {
+                s.step_news(now, press)
+                return REST
+            }
+            if s.desk.room == Room.Buttons {
+                s.step_buttons(now, press)
+                return REST
+            }
+            let fresh = s.desk.raw & ~s.desk.raw_was
+            s.desk.raw_was = s.desk.raw
+            // The panel is on its way out.
+            if s.side.slid > 0.0 { return REST }
+            if s.drops == 0 && fresh & (pixels.MENU | pixels.HOME) != 0 {
+                s.leave_versions(now)
+                s.stop_seek()
+                s.open_over_shelf(now, fresh & pixels.HOME != 0)
+                return REST
+            }
+            if pixels.down(press, pixels.SELECT) && s.drops == 0 {
+                s.leave_versions(now)
+                s.stop_seek()
+                s.go_to(now, Room.Settings)
+                return REST
+            }
+            if s.drops != 0 {
+                if ago(now, s.drops) < DROP { return REST }
+                // The picture stays dark until the game shows its first one.
+                s.gone = true
+                s.desk.start_was = true
+                let todo = (if s.in_versions() { PLAY_VERSION } else { PLAY }) | (s.pick << 8)
+                // No page is open behind a game, and after it one is on the shelf.
+                s.leave_versions(now)
+                s.go_to(now, Room.Shelf)
+                s.show_pick()
+                return todo
+            }
+            if s.in_versions() { return s.step_versions(now, pad, press) }
+            if s.count == 0 { return REST }
+            return if s.desk.room == Room.Page { s.step_page(now, pad, press, start) } else { s.step_shelf(now, pad, press, start) }
+        }
+        link.Phase.Asked => {
+            if yes && !s.full() { if s.link.play && s.has_same() { s.link.agree() } else { s.link.accept(now) } }
+            if no { s.link.refuse() }
+        }
+        link.Phase.Taken => if yes || s.link.play {
+            let slot = plain_slot(s.link.title, s.link.size, s.link.sum)
+            slot.version = s.link.version
+            if s.link.play { s.link.agree() } else { s.link.leave() }
+            return s.take(slot)
+        },
+        link.Phase.Offering | link.Phase.Giving | link.Phase.Taking => if no { s.link.leave() },
+        link.Phase.Ready => if since(now, s.seen_at) >= SHOW_READY {
+            let i = s.find(s.link.title)
+            s.link.leave()
+            if i != 99 { return PLAY_TOGETHER | (i << 8) }
+        },
+        link.Phase.Given | link.Phase.Refused | link.Phase.Has | link.Phase.Newer | link.Phase.Broken | link.Phase.Lost => if yes || no { s.link.leave() },
+    }
+    REST
+}

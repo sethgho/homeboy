@@ -1,0 +1,119 @@
+/// The triangles of a place, and the tree that finds the one that a ray meets first.
+namespace bake
+
+fn v(x: f32, y: f32, z: f32) -> stage.Vec3 { stage.vec(x, y, z) }
+fn mul(a: stage.Vec3, b: stage.Vec3) -> stage.Vec3 { v(a.x * b.x, a.y * b.y, a.z * b.z) }
+fn low(a: f32, b: f32) -> f32 { if a < b { a } else { b } }
+fn high(a: f32, b: f32) -> f32 { if a > b { a } else { b } }
+fn along(p: stage.Vec3, axis: u32) -> f32 { if axis == 0 { p.x } else if axis == 1 { p.y } else { p.z } }
+
+const FAR: f32 = 1000000.0
+const NONE: u32 = 0xffffffff
+
+@derive(Copy) struct Face { a: stage.Vec3, ab: stage.Vec3, ac: stage.Vec3, n: stage.Vec3, color: stage.Vec3, light: stage.Vec3 }
+/// A box of the tree. With `many` 0 it has two boxes in it, from number `first` on.
+@derive(Copy) struct Box { least: stage.Vec3, most: stage.Vec3, first: u32, many: u32 }
+@derive(Copy) struct Hit { far: f32, face: u32 }
+
+fn middle(f: Face) -> stage.Vec3 { f.a.plus(f.ab.plus(f.ac).times(0.3333333)) }
+
+fn round(faces: [Face]) -> (stage.Vec3, stage.Vec3) {
+    let least = v(FAR, FAR, FAR)
+    let most = v(-FAR, -FAR, -FAR)
+    for f in faces {
+        for p in [f.a, f.a.plus(f.ab), f.a.plus(f.ac)] {
+            least = v(low(least.x, p.x), low(least.y, p.y), low(least.z, p.z))
+            most = v(high(most.x, p.x), high(most.y, p.y), high(most.z, p.z))
+        }
+    }
+    (least, most)
+}
+
+/// Halves the faces along the longest side until few are left in a box.
+fn grow(mut faces: Vec<Face>) -> Vec<Box> {
+    let boxes: Vec<Box> = []
+    let (least, most) = round(faces.view_of())
+    boxes.push(Box { least, most, first: 0, many: faces.len().to_u32() })
+    let next: u64 = 0
+    while next < boxes.len() {
+        let b = boxes[next]
+        let at = next
+        next += 1
+        if b.many <= 4 { continue }
+        let size = b.most.minus(b.least)
+        let axis: u32 = if size.x > size.y && size.x > size.z { 0 } else if size.y > size.z { 1 } else { 2 }
+        let first = b.first.to_u64()
+        let end = first + b.many.to_u64()
+        // The middle of the box, and when all faces are on one side of it, half of them.
+        let cut = along(b.least, axis) + along(size, axis) * 0.5
+        let edge = first
+        for i in first..end {
+            if along(middle(faces[i]), axis) < cut {
+                let one = faces[i]
+                faces[i] = faces[edge]
+                faces[edge] = one
+                edge += 1
+            }
+        }
+        if edge == first || edge == end { edge = first + (end - first) / 2 }
+        boxes[at].first = boxes.len().to_u32()
+        boxes[at].many = 0
+        for (from, to) in [(first, edge), (edge, end)] {
+            let (least, most) = round(faces.view_of()[from..to])
+            boxes.push(Box { least, most, first: from.to_u32(), many: (to - from).to_u32() })
+        }
+    }
+    boxes
+}
+
+@inline fn into(b: Box, from: stage.Vec3, over: stage.Vec3, end: f32) -> f32 {
+    let (ax, bx) = ((b.least.x - from.x) * over.x, (b.most.x - from.x) * over.x)
+    let (ay, by) = ((b.least.y - from.y) * over.y, (b.most.y - from.y) * over.y)
+    let (az, bz) = ((b.least.z - from.z) * over.z, (b.most.z - from.z) * over.z)
+    let near = high(high(low(ax, bx), low(ay, by)), high(low(az, bz), 0.0))
+    let past = low(low(high(ax, bx), high(ay, by)), low(high(az, bz), end))
+    if near <= past { near } else { FAR }
+}
+fn over_one(x: f32) -> f32 { if x > -0.0000001 && x < 0.0000001 { 10000000.0 } else { 1.0 / x } }
+
+/// The nearest face before `end`. With `any` the first one that is found is enough.
+fn hit(faces: [Face], boxes: [Box], from: stage.Vec3, to: stage.Vec3, end: f32, any: bool) -> Hit {
+    let best = Hit { far: end, face: NONE }
+    let over = v(over_one(to.x), over_one(to.y), over_one(to.z))
+    let wait = [0u32; 64]
+    let many: u64 = 1
+    while many > 0 {
+        many -= 1
+        let b = boxes[wait[many].to_u64()]
+        if into(b, from, over, best.far) >= FAR { continue }
+        if b.many == 0 {
+            let one = into(boxes[b.first.to_u64()], from, over, best.far)
+            let two = into(boxes[b.first.to_u64() + 1], from, over, best.far)
+            let near = if one <= two { b.first } else { b.first + 1 }
+            if many < 62 {
+                if high(one, two) < FAR { wait[many] = b.first * 2 + 1 - near; many += 1 }
+                if low(one, two) < FAR { wait[many] = near; many += 1 }
+            }
+            continue
+        }
+        for i in b.first..b.first + b.many {
+            let f = faces[i.to_u64()]
+            let p = to.cross(f.ac)
+            let det = f.ab.dot(p)
+            if det > -0.000000001 && det < 0.000000001 { continue }
+            let k = 1.0 / det
+            let t = from.minus(f.a)
+            let u = t.dot(p) * k
+            if u < 0.0 || u > 1.0 { continue }
+            let q = t.cross(f.ab)
+            let s = to.dot(q) * k
+            if s < 0.0 || u + s > 1.0 { continue }
+            let far = f.ac.dot(q) * k
+            if far > 0.0005 && far < best.far {
+                best = Hit { far, face: i }
+                if any { return best }
+            }
+        }
+    }
+    best
+}

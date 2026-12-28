@@ -1,0 +1,62 @@
+/// The new menu on the chip: the flat marks of its stage, and its cartridges where the stage has its split. host/deepmenu shows it on the handheld, and lab/rackshot takes the same picture on this computer.
+namespace chip
+
+pub struct Shelf { flat: Flat, racks: Racks, art_size: u64, sum: u64, pub works: bool }
+
+/// `own` and `looks` are as for `open_flat`.
+pub fn open_shelf(own: bool, looks: i32) -> Shelf needs { Gl, Memory, std.sys.Stdio } {
+    let flat = open_flat(own, looks)
+    let racks = open_racks()
+    Shelf { flat, racks, art_size: 0, sum: 0, works: flat.works && racks.works }
+}
+
+/// A label that came whole: its numbers as bin/labels makes them, for the cartridges of `slot`. The next picture is drawn new.
+pub fn Shelf.take_label(mut s: Shelf, slot: u32, words: [u32]) -> bool needs { Gl } {
+    s.sum = 0
+    s.racks.take_label(slot, words)
+}
+
+/// For measures: 1 leaves out the marks under the cartridges, 2 those over them, and the rest is as for `Racks.leave`.
+pub fn Shelf.leave_out(mut s: Shelf, parts: u32) { s.racks.leave = parts }
+
+/// Draws one picture of the menu, but does not show it. Returns false when it is the same as the last one: then it draws nothing.
+/// The art of the shell does not change after its start, so it goes to the chip one time, and again only when its size changes.
+pub fn Shelf.paint(mut s: Shelf, k: rack.Rack, st: stage.Stage, art: [u8]) -> bool needs { Gl } {
+    if art.len() != s.art_size {
+        s.flat.use_art(art)
+        s.art_size = art.len()
+        s.sum = 0
+    }
+    let sum = fold(s.flat.prepare(st), rack_sum(k))
+    if sum == s.sum { return false }
+    s.sum = sum
+    s.flat.begin(st)
+    if (s.racks.leave & 3) != 3 { s.flat.draw_inside(st) }
+    s.racks.draw_bodies(k)
+    if (s.racks.leave & 1) == 0 { s.flat.draw(st, 0, st.split_at.to_u64()) }
+    s.racks.draw_over(k)
+    if (s.racks.leave & 2) == 0 { s.flat.draw(st, st.split_at.to_u64(), s.flat.marks()) }
+    s.flat.end()
+    true
+}
+
+/// The next picture is drawn, also when nothing changed: after the screen lost it.
+pub fn Shelf.forget(mut s: Shelf) { s.sum = 0 }
+
+pub fn Shelf.marks(s: Shelf) -> u64 { s.flat.marks() }
+
+/// The picture as `Flat.take` gives it.
+pub fn Shelf.take(s: Shelf) -> Vec<u32> needs { Gl } { s.flat.take() }
+
+fn rack_sum(k: rack.Rack) -> u64 {
+    let sum = fold(fold(k.many, std.f32.to_bits(k.top).to_u64()), std.f32.to_bits(k.bottom).to_u64())
+    for i in 0..k.many {
+        let c = k.carts[i]
+        sum = fold(sum, c.slot.to_u64() | (c.form.to_u64() << 32))
+        sum = fold(sum, c.color.to_u64() | (c.number.to_u64() << 32))
+        for f in [c.x, c.y, c.wide, c.lift, c.turn, c.nod, c.roll, c.light] { sum = fold(sum, std.f32.to_bits(f).to_u64()) }
+        for b in c.name { sum = fold(sum, b.to_u64()) }
+        sum = fold(sum, if c.bare { 1 } else { 0 })
+    }
+    sum
+}

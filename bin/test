@@ -1,0 +1,26 @@
+#!/bin/sh
+# Every check there is. The build comes first. Then the Blood tests, the types and each browser test run beside each other.
+set -eu
+cd "$(dirname "$0")/.."
+export PATH="$HOME/.blood/bin:$PATH"
+mkdir -p build/log
+# The tests make folders with a shell and false handhelds in them. All of them go at the end. The name is short, because a socket in it can have 107 letters at most.
+TMPDIR=$(mktemp -d /tmp/ht-XXXXXX); export TMPDIR
+# In a worktree what the compiler kept goes too: bin/tidy.
+ends() { code=$?; rm -rf "$TMPDIR"; [ ! -f .git ] || bin/tidy now; exit $code; }
+trap ends EXIT; trap 'exit 1' INT TERM
+bin/build > build/log/build 2>&1 || { cat build/log/build; exit 1; }
+# At most so many at a time: with more of them each one is so slow that good tests run out of time. A test takes a line out of the pipe, and puts it back.
+mkfifo "$TMPDIR/places"; exec 7<> "$TMPDIR/places"
+i=0; while [ $i -lt $(($(nproc) * 3 / 4)) ]; do echo >&7; i=$((i + 1)); done
+start() { name=$1; shift; { read -r _ <&7; if "$@" 7>&- > "build/log/$name" 2>&1; then echo "ok   $name"; else echo "FAIL $name"; cat "build/log/$name"; touch build/log/failed; fi; echo >&7; } & }
+rm -f build/log/failed
+# A game that plays whole nights against itself takes 20 seconds when the machine has much to do.
+start blood blood test --timeout=90
+start types bun x tsc --noEmit
+start films bin/film-check
+# A game for two takes up to a minute, so each one is a test of its own.
+for cart in $(grep -l '"cart_pair"' samples/*/*.blood carts/*/*.blood 2> /dev/null | cut -d/ -f2 | sort -u); do start "pair-$cart" env CART="$cart" bun test --timeout 30000 sim/test/pair.test.ts; start "twice-$cart" bin/twice "$cart"; done
+for file in $(ls sim/test/*.test.ts crib/test/*.test.ts | grep -v sim/test/pair.test.ts); do start "$(echo "${file%.test.ts}" | sed 's|/test/|-|')" bun test --timeout 30000 "$file"; done
+wait
+[ ! -e build/log/failed ]

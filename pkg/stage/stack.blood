@@ -1,0 +1,89 @@
+/// Sprite stacking: a thing out of flat drawings that lie on each other, as floors of a house. Turn all of them by one angle and it looks solid, and each dot of it stays a dot that somebody drew.
+namespace stage
+
+const STACK: u32 = 4
+
+/// A drawing whose frames are layers, the lowest first. Its middle on the ground is at `x` and `y`. One of its dots is `size` dots of the screen.
+/// `turn` turns it on the ground. `flat` is how flat the ground lies: 1 is seen from straight above, and 0.6 from the side. `rise` is how many dots of the screen a layer is above the one below it.
+/// The look gives the ink that is added and the light. The lower layers are darker.
+pub fn Stage.stack(mut s: Stage, d: Drawing, x: f32, y: f32, size: f32, turn: f32, flat: f32, rise: f32, look: Look) {
+    if size < 0.5 || d.frames == 0 || flat < 0.05 { return }
+    let (sin, cos) = std.f32.sin_cos(turn)
+    let (half_wide, half_high) = (d.wide.to_f32() * 0.5, d.high.to_f32() * 0.5)
+    let reach_x = (std.f32.abs(cos) * half_wide + std.f32.abs(sin) * half_high) * size + 2.0
+    let reach_y = (std.f32.abs(sin) * half_wide + std.f32.abs(cos) * half_high) * size * flat + 2.0
+    let up = rise * (d.frames - 1).to_f32()
+    let (a, b) = (1.0 / size, 1.0 / (size * flat))
+    s.put(Mark {
+        kind: STACK,
+        top: std.f32.clamp(y - reach_y - up, 0.0, 768.0).to_i32(), bottom: std.f32.clamp(y + reach_y, 0.0, 768.0).to_i32(),
+        left: std.f32.clamp(x - reach_x, 0.0, 1024.0).to_i32(), right: std.f32.clamp(x + reach_x, 0.0, 1024.0).to_i32(),
+        u: Plane { base: half_wide - x * cos * a - y * sin * b, across: cos * a, down: sin * b },
+        v: Plane { base: half_high + x * sin * a - y * cos * b, across: -sin * a, down: cos * b },
+        light: Plane { base: look.top_light * 15.0, across: look.bottom_light * 15.0, down: 0.0 },
+        half_wide, half_high, round: rise, edge: d.frames.to_f32(),
+        ink: look.ink, strength: 256, art: d.from, wide: d.wide, high: d.high, ..NO_MARK
+    })
+}
+
+/// Two lines and two dots of the screen get the same dot of the thing. That is a quarter of the work, and it looks as drawn by hand.
+@overflow(wrap) fn Stage.draw_stack(s: Stage, m: Mark, top: i32, art: [u8], mut px: [u32]) {
+    let layer = m.wide.to_u64() * m.high.to_u64()
+    let layers = m.edge.to_u64()
+    let from = m.art.to_u64()
+    if from + layer * layers > art.len() { return }
+    let sheet = art[from..from + layer * layers]
+    let wide = std.simd.i32x8.splat(m.wide.to_i32())
+    let (u_most, v_most) = (std.simd.f32x8.splat(m.wide.to_f32()), std.simd.f32x8.splat(m.high.to_f32()))
+    let zero = std.simd.f32x8.splat(0.0)
+    let steps = std.simd.i32x8.to_f32(std.simd.i32x8.from_array(LANES_I) << 1)
+    // A dot that is on the ground is also this far down in a higher layer.
+    let (u_up, v_up) = (std.simd.f32x8.splat(m.u.down * m.round), std.simd.f32x8.splat(m.v.down * m.round))
+    let light = [0i32; 64]
+    for k in 0..std.num.min(layers, 64) { light[k] = std.f32.clamp(m.light.across + (m.light.base - m.light.across) * k.to_f32() / std.num.max(layers - 1, 1).to_f32() + 0.5, 0.0, 15.0).to_i32() }
+    let first = (m.left / 16).to_u64()
+    let last = ((m.right + 15) / 16).to_u64()
+    for pair in 0u64..4 {
+        let y = top + (pair * 2).to_i32()
+        if y + 1 < m.top || y >= m.bottom { continue }
+        let line = y.to_f32() + 1.0
+        // The highest layer that this line can touch, and the lowest one.
+        for group in first..last {
+            let x = std.simd.f32x8.splat((group * 16 + 1).to_f32()) + steps
+            let up = (layers - 1).to_f32()
+            let u = std.simd.f32x8.splat(m.u.base + m.u.down * line) + x * std.simd.f32x8.splat(m.u.across) + u_up * std.simd.f32x8.splat(up)
+            let v = std.simd.f32x8.splat(m.v.base + m.v.down * line) + x * std.simd.f32x8.splat(m.v.across) + v_up * std.simd.f32x8.splat(up)
+            let open: u32 = 255
+            let found = [0u32; 8]
+            let k = layers
+            while k > 0 && open != 0 {
+                k = k - 1
+                let inside = (u >= zero) & (v >= zero) & (u < u_most) & (v < v_most)
+                let mask = std.simd.boolx8.bitmask(inside) & open
+                if mask != 0 {
+                    let at = std.simd.i32x8.to_array(std.simd.f32x8.to_i32(v) * wide + std.simd.f32x8.to_i32(u))
+                    let floor = sheet[k * layer..(k + 1) * layer]
+                    for i in 0u64..8 {
+                        if (mask >> i.to_u32()) & 1 == 0 { continue }
+                        let byte = floor[at[i].to_u64()].to_u32()
+                        if byte == 0 { continue }
+                        open = open & ~(1u32 << i.to_u32())
+                        let tone = std.num.max(light[k & 63] - ((byte >> 6) * 4).to_i32(), 0).to_u32()
+                        found[i] = s.inks[((((byte & 63) + m.ink) * 16 + tone) & 4095).to_u64()]
+                    }
+                }
+                u = u - u_up
+                v = v - v_up
+            }
+            if open == 255 { continue }
+            for i in 0u64..8 {
+                if found[i] == 0 { continue }
+                let at = pair * 2 * WIDE + group * 16 + i * 2
+                px[at] = found[i]
+                px[at + 1] = found[i]
+                px[at + WIDE] = found[i]
+                px[at + WIDE + 1] = found[i]
+            }
+        }
+    }
+}

@@ -1,0 +1,22 @@
+#!/bin/sh
+# lab/two/run here|handheld: builds lab/two as build/two-here or build/two-handheld. The driver of the handheld needs the GNU C library, as for bin/deep: SYS is a folder with it and the driver (pkg/chip/NOTES.md).
+set -eu
+cd "$(dirname "$0")/../.."
+root=$PWD
+export PATH="$HOME/.blood/bin:$PATH"
+CHIP=${CHIP:-$HOME/.local/state/homeboy-chip} SYS=${SYS:-$CHIP/sys}
+cc=$root/build/two-cc-$1
+if [ "$1" = here ]; then
+  target=x86_64-unknown-linux-gnu there=/usr/lib/x86_64-linux-gnu
+  say='exec clang-19 "$@"' with="$there/libEGL.so.1 $there/libGLESv2.so.2"
+else
+  tool=$root/.toolchain
+  target=aarch64-unknown-linux-gnu there=$SYS/lib/aarch64-linux-gnu
+  export BLOOD_CPU=generic BLOOD_LLVM_BIN="$tool/usr/lib/llvm-19/bin"
+  say="exec clang-19 --sysroot=$SYS --ld-path=/usr/bin/ld.lld-19 --gcc-install-dir=$tool/usr/lib/gcc/aarch64-linux-gnu/12 -B$SYS/usr/lib/aarch64-linux-gnu -L$SYS/usr/lib/aarch64-linux-gnu -L$there -Wno-unused-command-line-argument \"\$@\" -Wl,--allow-shlib-undefined -Wl,--no-as-needed"
+  with="$SYS/driver/libEGL.so $SYS/driver/libGLESv2.so $there/libpthread.so.0 $there/libdl.so.2 $there/libm.so.6"
+fi
+{ echo "#!/bin/sh"; echo "case \" \$* \" in *\" -c \"*) exec clang-19 \"\$@\" ;; esac"; echo "$say $with"; } > "$cc"
+chmod +x "$cc"
+BLOOD_CC=$cc blood build two.main --release --target $target -o "$root/build/two-$1"
+echo "$root/build/two-$1"

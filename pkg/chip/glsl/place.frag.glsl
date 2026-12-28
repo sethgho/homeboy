@@ -1,0 +1,109 @@
+// The light in a house that the game made. The map from above says how much light comes to a place, from which side and from how high, so that a candle lies on the relief of the wall behind it.
+// SHINE has the glint of that light: floors, things and bodies. COVER is a stain that lies on something. SHOWS shines by itself.
+precision mediump float;
+precision mediump sampler2DShadow;
+in highp vec2 picture;
+in highp vec2 plan;
+in vec4 look;
+in vec4 small;
+in vec3 toward;
+#ifdef WALL
+flat in vec3 along;
+flat in vec3 across;
+flat in vec3 up;
+#else
+in vec3 along;
+in vec3 across;
+in vec3 up;
+#endif
+uniform sampler2D color;
+uniform sampler2D relief;
+uniform sampler2D light9;
+uniform vec4 sight;
+uniform float glow;
+uniform float stays;
+uniform vec3 lampcolor;
+uniform vec2 cone;
+uniform vec3 lampto;
+#ifdef LAMP
+in vec3 to;
+in highp vec4 shaded;
+uniform sampler2DShadow dark;
+#endif
+layout(location = 0) out vec4 dot_;
+
+// From light to the numbers of the screen, with the bend of the panel in it.
+vec3 film(vec3 x) {
+  x = min(x, 25.0);
+  return (x * (4.4 * x + 0.36)) / (x * (4.4 * x + 1.45) + 0.07);
+}
+
+#if defined(SHINE) || defined(LAMP)
+float glint(vec3 n, vec3 h, float rough) {
+  vec3 off = cross(n, h);
+  float al = rough * rough + 0.015, nh = dot(n, h) * al, d = al / (dot(off, off) + nh * nh);
+  return min(d * d * (rough * 0.08 + 0.08), 24.0);
+}
+#endif
+
+void main() {
+  vec4 a = texture(color, picture);
+  float long2 = dot(look.xyz, look.xyz), near = inversesqrt(long2), far = long2 * near;
+#ifdef SHOWS
+  dot_ = vec4(film(a.rgb * (glow * small.w * (1.0 - far * 0.02))) * stays, 1.0);
+#else
+  vec4 b = texture(relief, picture);
+  vec2 r = b.xy * 2.0 - 1.0;
+  vec3 n = along * r.x + across * r.y + up * (1.0 - 0.5 * dot(r, r));
+#ifndef WALL
+  n = normalize(n);
+#endif
+  vec3 l = look.xyz * near;
+#ifdef COVER
+  float metal = 0.0;
+#else
+  float metal = a.a;
+#endif
+  // Metal shows what is round it. There is no picture of that here, so some of the light stays on it.
+  vec3 base = a.rgb * ((1.0 - 0.6 * metal) * small.w);
+  vec4 w = texture(light9, plan);
+  // The map has the light at the height of the flame. Higher or lower it is farther away.
+  float flat_ = dot(toward.xz, toward.xz), e2 = flat_ + toward.y * toward.y + 0.12;
+  vec3 t = toward * inversesqrt(e2), c = w.rgb * ((flat_ + 0.5) / (e2 + 0.4));
+  float k = max(dot(n, t), 0.0);
+  // What lies low is in the shadow of what stands there.
+  float open = b.w * mix(w.a, 1.0, clamp(look.w * 1.6 - 0.3, 0.0, 1.0)) * (1.0 - 0.4 * clamp(look.w * 2.0 - 5.6, 0.0, 0.8));
+  float own = max(1.0 - far * sight.w, 0.0);
+  own = own * own * (0.3 + 0.7 * max(dot(n, l), 0.0)) + 0.055 + glow;
+  vec3 sum = base * (c * (k + 0.22) + sight.rgb * own + small.rgb) * open;
+#ifdef SHINE
+  vec3 mirror = mix(vec3(0.04), a.rgb, metal);
+#ifdef LAMP
+  // In the light of the lamp nobody sees the glint of one's own eyes.
+  sum += c * mirror * (k * glint(n, normalize(t + l), b.z) * open);
+#else
+  sum += (c * (k * glint(n, normalize(t + l), b.z)) + sight.rgb * (own * 0.12 * glint(n, l, b.z))) * mirror * open;
+#endif
+#endif
+#ifdef LAMP
+  // `cone` is where it is out, and 1 over how wide its edge is.
+  float to2 = dot(to, to), nearless = inversesqrt(to2);
+  vec3 q = to * nearless;
+  float s = clamp((dot(-q, lampto) - cone.x) * cone.y, 0.0, 1.0);
+  s *= s * textureProjLod(dark, shaded, 0.0) * max(dot(n, q), 0.0) * nearless * nearless * max(1.0 - 0.1 * to2 * nearless, 0.0);
+#ifdef SHINE
+  sum += lampcolor * (s * (base + mirror * glint(n, normalize(q + l), b.z)));
+#else
+  sum += lampcolor * (s * base);
+#endif
+#endif
+  sum = sum * (1.0 - min(far * 0.03, 0.9));
+  highp float grain = fract(dot(gl_FragCoord.xy, vec2(0.75487766, 0.56984029)));
+  vec3 seen = film(sum) * stays + (grain - 0.5) * 0.008;
+#ifdef COVER
+  dot_ = vec4(seen * a.a, a.a);
+#else
+  dot_ = vec4(seen, 1.0);
+#endif
+#endif
+}

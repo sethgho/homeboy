@@ -1,0 +1,9 @@
+/// For pictures of a give: a friend is near, and `percent` of the cart is over.
+namespace link
+
+pub fn Link.pose(mut l: Link, now: u32, percent: u32) {
+    l.peer = 3 - l.me
+    l.heard = now
+    l.size = 100 * PIECE.to_u32()
+    l.piece = percent
+}

@@ -1,0 +1,21 @@
+/// The menu that draws all itself: host/menu as a program. It is the file `shell` on the handheld. Its own package, because Blood takes no `main` from a package that others use, and host/deepmenu uses host/menu.
+/// `shell <number of this handheld> <folder for what the games keep> <folder of the shelf> <cart>...`
+namespace painted
+
+/// The other end of `brick.Page`.
+@export("brick_put") pub fn put(px: [u32], mut page: [u32]) { brick.put(px, mut page) }
+
+pub fn main() needs { std.sys.Stdio, std.sys.Env } {
+    let args = std.os.args()
+    provide { brick.Kernel, brick.Page, std.tasks.PoolTasks } {
+        // A signal before the menu hears them must wait, and not end the program.
+        brick.hold_calls()
+        let nothing = [0u32; 1]
+        put([], mut nothing)
+        let code: i32 = 1
+        if args.len() < 3 || args[0].len() == 0 { brick.say("usage: menu <number> <kept> <shelf> <cart>...") } else {
+            code = menu.run((args[0].byte(0) - 48).to_u32(), args[1], args[2], false, menu.no_chip)
+        }
+        brick.leave(code)
+    }
+}

@@ -1,0 +1,23 @@
+#!/bin/sh
+# bin/own CART [main]: makes build/own/CART, a folder with this one cart and all that it needs, and says where it is. The raw art stays out, because no build reads it. Call it under the lock of the cart, as bin/build does. With `main` the cart is the one in git, and else the one that bin/where finds.
+# `bin/own menu` is the same for our own programs, with no cart in it.
+# Blood reads every package of a workspace. So in a shared one a half-done file of another builder would stop this game too.
+set -eu
+cd "$(dirname "$0")/.."
+name=$1 to=$PWD/build/own/$1
+mkdir -p "$to/carts" "$to/lab"
+bin/tidy > /dev/null 2>&1 || true
+# The compiler never throws away what it kept for old builds: ASHLANE had 610 MB after two days, and 180 MB when fresh. A fresh one costs some seconds, one time.
+[ ! -d "$to/.blood" ] || [ "$(du -sm "$to/.blood" | cut -f1)" -le 250 ] || rm -rf "$to/.blood"
+bin/home
+rsync -a --delete --exclude .blood pkg shell host workspace.blood "$to/"
+# The menu and the other programs need no cart, so no cart can stop them.
+if [ "$name" = menu ]; then echo 'Workspace { members: ["pkg/*", "shell", "host/*"] }' > "$to/workspace.blood"; echo "$to"; exit; fi
+from=$(bin/where "$name")
+if [ "${2:-}" = main ]; then
+  rm -rf "$to/git"; mkdir "$to/git"
+  git -C "${from%/*}" archive main "$name" | tar -x -C "$to/git"
+  rsync -rc --delete --delete-excluded --exclude art/raw "$to/git/$name" "$to/carts/"
+  rm -r "$to/git"
+else rsync -rc --delete --delete-excluded --exclude art/raw "$from" "$to/carts/"; fi
+echo "$to"

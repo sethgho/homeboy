@@ -1,0 +1,883 @@
+/// Runs the menu on the handheld: the shelf is a folder of carts, the radio is the network of the two handhelds, and a cart is a program of its own.
+/// `menu <number of this handheld> <folder for what the games keep> <folder of the shelf> <cart>...`
+/// It ends with 0 when the player held MENU, with 3 when something stopped it, with 4 when the shelf is not the same any more, and with 1 when it cannot run.
+namespace menu
+
+const LEAVE_AFTER: u32 = 6000
+/// The largest cart. A game of a Game Boy Advance has 32 MB, and a game for the chip has 48 with its pack. The crib has the same number: crib/src/store.ts.
+const INBOX: u64 = 0x3100000
+const AT_ONCE: u32 = 64
+const HANGS_AFTER: u32 = 5000
+
+/// Only the end of a cart stays in memory: what `brick.sort_of` reads, and the label.
+const END: u64 = 688
+struct Cart { file: brick.Name, end: [u8; 688] }
+
+struct Menu {
+    shell: shell.Shell,
+    player: brick.Player,
+    ear: brick.Ear,
+    radio: brick.Radio,
+    shelf: Vec<Cart>,
+    shelf_folder: str,
+    /// The files of the versions that the row shows.
+    versions: Vec<brick.Name>,
+    kept_folder: str,
+    /// Where a cart comes in.
+    inbox: Vec<u8>,
+    /// The cart that this handheld gives now, and which offer it is for.
+    giving: Vec<u8>,
+    giving_for: u32,
+    writer: brick.Writer,
+    /// The slot of the game that both play next, plus 1, or 0.
+    together: u64,
+    battery_at: u32,
+    /// Presses the volume and the brightness for the settings.
+    hand: brick.Hand,
+    facts: shell.Facts,
+    /// What was on the screen when the panel came.
+    behind: Vec<u32>,
+    /// The colored lights are set again after a sleep and after a game, because the stock key program has a use for them too.
+    lamps_at: u32,
+    /// Since when the switch at the side stands where it stands, and when we looked.
+    switched: i32, switched_at: u32, switch_seen: u32, kept_quiet_at: u32,
+    mic: brick.Mic,
+    air: Air,
+    blue: Air,
+    read_at: u32,
+    /// Since when he is where he can search by voice, or 0, and when the ears began to get ready.
+    seeks_from: u32, ears_from: u32,
+    /// When the buttons were read for the picture that comes now.
+    pad_at: i64,
+    /// The graphics chip draws the cartridges. False from the first time on that it cannot.
+    solid: bool,
+    listened_at: u32,
+    /// The talk that the shell has, and how long it was.
+    heard: [u8; 16],
+    heard_size: i64,
+    /// Which talk is the next one to look for news.
+    news_next: u64,
+    /// The version of the game that runs, and since when we know the one on the shelf.
+    runs: u32,
+    newer_at: u32,
+    /// The player wants the version of the shelf in the place of the one that runs.
+    wants_newer: bool,
+    /// What a waiting version of the system has that is new, and what the game that runs has said of all that.
+    update: [u8; 60], update_at: u32, said_update: [u8; 60], said_version: u32, said_at: u32,
+    labels: Labels,
+    phase: u32,
+    phase_at: u32,
+}
+
+const PHASES: [str; 13] = ["idle", "offering", "giving", "given", "refused", "asked", "taking", "taken", "broken", "lost", "has", "ready", "newer"]
+
+/// The log has each step of a give, with its time.
+fn Menu.note_phase(mut m: Menu, now: u32) needs { std.sys.Stdio } {
+    let phase = m.shell.phase()
+    if phase == m.phase { return }
+    brick.say("${PHASES[phase.to_u64()]}, after ${brick.since(now, m.phase_at)} ms")
+    m.phase = phase
+    m.phase_at = now
+}
+
+fn Menu.talk(mut m: Menu) needs { brick.Kernel, std.sys.Stdio } {
+    let packet = [0u8; 1024]
+    let now = brick.now_ms()
+    m.note_phase(now)
+    loop {
+        let size = m.radio.hear(now, mut packet)
+        if size == 0 { break }
+        m.shell.link.receive(now, packet[0..size], mut m.inbox)
+    }
+    m.fetch_cart()
+    for _ in 0..AT_ONCE {
+        let size = m.shell.link.speak(now, m.giving, mut packet)
+        if size == 0 { break }
+        m.radio.send(now, packet[0..size])
+    }
+}
+
+/// Reads the cart from the card when a give begins. The screen shows the question to the friend then, so a moment does not matter.
+fn Menu.fetch_cart(mut m: Menu) needs { brick.Kernel } {
+    let slot = m.shell.gives.to_u64()
+    if !m.shell.link.gives() {
+        if m.giving.len() > 0 { m.giving = [] }
+        m.giving_for = 0
+        return
+    }
+    if m.giving_for == m.shell.link.session() || slot >= m.shelf.len() { return }
+    m.giving_for = m.shell.link.session()
+    m.giving = std.Vec.filled<u8>(m.shell.slot_size(slot.to_u32()).to_u64(), 0)
+    let _ = m.writer.ready(true)
+    // A give of a file that is not as it was finds a wrong sum at the other end.
+    let _ = brick.read_file(m.shelf[slot].file, mut m.giving)
+}
+
+/// Looks one time in two seconds.
+fn Menu.look_at_battery(mut m: Menu, now: u32) needs { brick.Kernel } {
+    if m.battery_at != 0 && brick.since(now, m.battery_at) < 2000 { return }
+    m.battery_at = now | 1
+    if brick.Battery.read() is .Some(b) { m.shell.show_battery(b.percent, b.charges) }
+}
+
+const LAMPS_AGAIN: u32 = 30000
+
+const SWITCH_EVERY: u32 = 100
+/// The switch must stand still for this long. Right after a start the input program of the maker can still say nothing of it.
+const SWITCH_RESTS: u32 = 300
+const QUIET_AGAIN: u32 = 1000
+
+/// The switch at the side, in the menu and over each game. What it does is `shell.wants_quiet`.
+fn Menu.heed_switch(mut m: Menu, now: u32) needs { brick.Kernel, std.sys.Stdio } {
+    if m.switch_seen != 0 && brick.since(now, m.switch_seen) < SWITCH_EVERY { return }
+    m.switch_seen = now | 1
+    let end = m.ear.switch()
+    if end != m.switched || m.switched_at == 0 {
+        m.switched = end
+        m.switched_at = now | 1
+    }
+    if brick.since(now | 1, m.switched_at) >= SWITCH_RESTS && shell.wants_quiet(end) != m.facts.quiet {
+        m.facts.quiet = !m.facts.quiet
+        brick.set_quiet(m.facts.quiet, m.player.volume())
+        m.kept_quiet_at = now
+        brick.say("the switch: ${if m.facts.quiet { "sound off" } else { "sound on" }}")
+        brick.tell_plain(if m.facts.quiet { "Sound off" } else { "Sound on" }, "The switch on the right side")
+    }
+    // A stock program can turn the loudspeaker on or off, after a sleep for example.
+    if brick.since(now, m.kept_quiet_at) >= QUIET_AGAIN {
+        m.kept_quiet_at = now
+        brick.keep_quiet(m.facts.quiet, m.player.volume())
+    }
+}
+
+fn Menu.own_file(m: Menu, name: str) -> brick.Name {
+    let file = brick.Name.new()
+    file.text(m.kept_folder)
+    file.text(name)
+    file
+}
+
+/// What the settings show.
+fn Menu.learn(mut m: Menu, now: u32) needs { brick.Kernel } {
+    let (volume, light) = m.player.levels()
+    m.facts.volume = volume
+    m.facts.light = light
+    if m.lamps_at == 0 || brick.since(now, m.lamps_at) >= LAMPS_AGAIN {
+        m.lamps_at = now | 1
+        let way = [0u8; 16]
+        let file = brick.Name.new()
+        file.text("/tmp/homeboy-way")
+        let size = brick.read_file(file, mut way)
+        m.facts.home = if size >= 4 && way[0] == 104 { 1 } else { 0 }
+        m.set_lamps()
+        let one = [0u8; 1]
+        m.facts.ears = brick.read_tail(m.own_file("/../ears/tokens.txt"), mut one) == 1
+    }
+    m.shell.tell(m.facts)
+}
+
+fn Menu.set_lamps(m: Menu) needs { brick.Kernel } { brick.light_lamps(m.facts.color, m.facts.lights) }
+
+const LISTEN_EVERY: u32 = 250
+/// In milliseconds: when the shelf is quiet after he came there, and how long the ears need to get ready.
+const SETTLED: u32 = 1500
+const EARS_READY: u32 = 7000
+
+/// `/tmp/homeboy-talk/<folder>/<talk>`: docs/game-threads.md.
+fn talk_file(folder: str, talk: [u8]) -> brick.Name {
+    let name = brick.Name.new()
+    name.text("/tmp/homeboy-talk/")
+    name.text(folder)
+    name.text("/")
+    name.add(talk)
+    name
+}
+
+/// What was said, from the files of device/talk.sh. After `turn`, so that another talk is on the paper in the same picture.
+fn Menu.listen(mut m: Menu, now: u32) needs { brick.Kernel } {
+    m.look_for_news(now)
+    let talk = m.shell.talk_name()
+    let other = talk != m.heard
+    if !other && m.listened_at != 0 && brick.since(now, m.listened_at) < LISTEN_EVERY { return }
+    m.listened_at = now | 1
+    let up = brick.size_of(c"/tmp/homeboy-talk/up") >= 0
+    let busy = brick.size_at(talk_file("busy", talk)) >= 0
+    let news = talk_file("news", talk)
+    if m.shell.reads() && brick.size_at(news) >= 0 { brick.remove(news) }
+    let said = talk_file("said", talk)
+    let size = std.num.max(brick.size_at(said), 0)
+    if !other && size == m.heard_size { return m.shell.hear(now, up, busy, size.to_u32(), []) }
+    let tail = [0u8; 4096]
+    let got = brick.read_tail(said, mut tail)
+    // It went away at this moment.
+    if got == 0 { size = 0 }
+    m.heard = talk
+    m.heard_size = size
+    m.shell.hear(now, up, busy, size.to_u32(), tail[0..got])
+}
+
+/// One file in each picture, so that no picture is late.
+fn Menu.look_for_news(mut m: Menu, now: u32) needs { brick.Kernel } {
+    m.news_next = (m.news_next + 1) % (m.shelf.len() + 1)
+    if m.news_next == m.shelf.len() { return m.shell.news(now, shell.HOMEBOY_NEWS, brick.size_of(c"/tmp/homeboy-talk/news/HOMEBOY") >= 0) }
+    m.shell.news(now, m.news_next.to_u32(), brick.size_at(talk_file("news", m.shelf[m.news_next].file.stem())) >= 0)
+}
+
+/// While a game stands still a new version can come on the shelf.
+fn Menu.look_for_newer(mut m: Menu, now: u32, title: [u8; 16]) needs { brick.Kernel } {
+    if m.newer_at != 0 && brick.since(now, m.newer_at) < 1000 { return }
+    m.newer_at = now | 1
+    let label = [0u8; 664]
+    if brick.read_tail(m.shelf_file(title), mut label) == 664 && shell.version_of(label) > m.runs { m.shell.tell_newer(label) }
+}
+
+/// A version of our programs waits in `new` until nobody plays. When its file `news` has more lines than the one of the version that runs, the last line is something that a player must know. A repair has no line, and it goes in without a word.
+fn Menu.look_for_update(mut m: Menu, now: u32) needs { brick.Kernel } {
+    if m.update_at != 0 && brick.since(now, m.update_at) < 2000 { return }
+    m.update_at = now | 1
+    let (_, had) = m.news_of("/../programs/news")
+    let waits = brick.size_at(m.own_file("/../new/version")) > 0
+    let (words, has) = if waits { m.news_of("/../new/news") } else { ([0u8; 60], 0u32) }
+    m.update = if has > had { words } else { [0; 60] }
+    m.shell.tell_update(waits, m.update)
+}
+
+/// The last line of such a file, and how many lines it has.
+fn Menu.news_of(m: Menu, name: str) -> ([u8; 60], u32) needs { brick.Kernel } {
+    let text = [0u8; 4096]
+    let size = brick.read_file(m.own_file(name), mut text)
+    let lines: u32 = 0
+    let last = [0u8; 60]
+    let from: u64 = 0
+    for i in 0..size { if text[i] == 10 {
+        last = [0; 60]
+        for k in 0..std.num.min(i - from, 59) { last[k] = text[from + k] }
+        lines = lines + 1
+        from = i + 1
+    } }
+    (last, lines)
+}
+
+/// While a game runs, the game itself shows for some seconds that something new is here: pkg/brick/signs.blood. One time for each thing.
+fn Menu.say_what_is_new(mut m: Menu, now: u32, title: [u8; 16]) needs { brick.Kernel } {
+    if brick.since(now, m.said_at) < 2000 { return }
+    m.said_at = now
+    let label = [0u8; 664]
+    if brick.read_tail(m.shelf_file(title), mut label) == 664 && shell.version_of(label) > std.num.max(m.runs, m.said_version) {
+        m.said_version = shell.version_of(label)
+        return brick.tell_game("Version ${m.said_version} is here", shell.news_of(label))
+    }
+    m.look_for_update(now)
+    if m.update[0] != 0 && m.update != m.said_update {
+        m.said_update = m.update
+        brick.tell_game("Update ready", m.update)
+    }
+}
+
+fn version_in(file: brick.Name) -> u32 needs { brick.Kernel } {
+    let label = [0u8; 664]
+    if brick.read_tail(file, mut label) == 664 { shell.version_of(label) } else { 0 }
+}
+
+/// The microphone is open only while the player holds X in the letters or says the name of a game, and the lights are red then. The ears need some seconds to get ready, so they start before: when the letters open, and when the shelf is quiet.
+fn Menu.use_ears(mut m: Menu, now: u32, alone: bool) needs { brick.Kernel, std.sys.Stdio } {
+    let ear = m.shell.ear()
+    // They get ready on the shelf too, a moment after he comes there, because the first pictures and the labels need the card. With a game behind the menu only the letters have them.
+    let seeks = alone && m.shell.may_seek()
+    if !seeks { m.seeks_from = 0 } else if m.seeks_from == 0 { m.seeks_from = now | 1 }
+    m.player.screen.hurry(m.mic.is_used() || (m.mic.works() && brick.since(now, m.ears_from) < EARS_READY))
+    if ear == 0 {
+        let stays = m.shell.may_talk() || (alone && !m.shell.starts_or_answers())
+        if m.mic.is_used() || (m.mic.works() && !stays) {
+            if m.mic.hears() { m.set_lamps() }
+            m.mic.stop()
+        }
+        if !m.mic.works() && (m.shell.may_talk() || (seeks && brick.since(now, m.seeks_from) >= SETTLED)) {
+            m.ears_from = now
+            let _ = m.mic.ready(m.own_file("/../programs/hear.sh"), m.own_file("/../ears"))
+        }
+        return
+    }
+    if ear == 1 {
+        if !m.mic.hears() {
+            if !m.mic.start(m.own_file("/../programs/hear.sh"), m.own_file("/../ears")) {
+                brick.say("the ears do not work")
+                return m.shell.wrote(now, [])
+            }
+            brick.light_lamps(4, 3)
+        }
+        return m.shell.loud(m.mic.hear())
+    }
+    if m.mic.hears() {
+        m.mic.finish()
+        m.set_lamps()
+        m.read_at = now
+    }
+    let words = [0u8; 600]
+    let size: u64 = 0
+    if m.mic.over(mut words, mut size) {
+        brick.say("the ears took ${brick.since(now, m.read_at)} ms for $size letters")
+        m.shell.wrote(now, words[0..size])
+    }
+}
+
+/// What the settings want done. `more` is 1 for more and 0 for less, or the new number.
+fn Menu.change(mut m: Menu, what: u32, more: u32) needs { brick.Kernel } {
+    if what == shell.VOLUME { m.hand.tap(if more == 1 { "VOLUP" } else { "VOLDOWN" }, false) }
+    if what == shell.LIGHT { m.hand.tap(if more == 1 { "R1" } else { "L1" }, true) }
+    if what == shell.SAY {
+        let line = [0u8; 1100]
+        let size = m.shell.line(mut line)
+        if brick.write_line(c"/tmp/homeboy-talk/say", line[0..size]) { m.shell.sent(brick.now_ms()) }
+    }
+    if what == shell.NOTE {
+        let text = [0u8; 1024]
+        let size = m.shell.shelf_note(mut text)
+        m.writer.write(m.own_file("/.menu"), text[0..size], 0o644)
+    }
+    if what == shell.LIGHTS || what == shell.COLOR {
+        if what == shell.LIGHTS { m.facts.lights = more } else { m.facts.color = more }
+        m.set_lamps()
+        m.writer.write(m.own_file("/.lights"), [48 + m.facts.lights.to_u8(), 48 + m.facts.color.to_u8()], 0o644)
+    }
+}
+
+/// Keeps the picture that is on the panel now, for behind the side panel.
+fn Menu.fetch(mut m: Menu) needs { brick.Kernel } {
+    m.player.screen.take(mut m.behind)
+    m.player.screen.forget()
+    m.shell.has_picture()
+}
+
+/// What a program with the graphics chip needs for a picture: host/deepmenu. The stage has all flat marks, and `rack` the cartridges, which come where the stage has its split.
+/// `label` is the slot of the label that came in this beat, or `rack.NOBODY`; the numbers of its file are the second thing that the chip gets.
+/// `pad_at` is when the menu read the buttons for this picture, in `brick.now_us`, and `parts` is what the menu took before it, in microseconds: the shell and its drawing, the labels from the card, and the signs.
+@derive(Copy)
+pub struct Seen { pub rack: rack.Rack, pub label: u32, pub pad_at: i64, pub parts: [i64; 3] }
+
+/// What a chip says after a picture. PAINTED: it drew nothing, and the menu paints the page. WENT_OUT: its picture went out, or its time went to work for later pictures. KEPT: the panel keeps the picture that it has, so the menu waits for the next beat.
+pub const PAINTED: u32 = 0
+pub const WENT_OUT: u32 = 1
+pub const KEPT: u32 = 2
+
+/// The answer of a chip: what it did, and when it had all of the picture. What comes after that is the wait for the panel, and no work.
+@derive(Copy)
+pub struct Went { pub did: u32, pub told_at: i64 }
+
+/// For the menu that draws all itself.
+pub fn no_chip(seen: Seen, label: [u32], st: stage.Stage, art: [u8]) -> Went { Went { did: PAINTED, told_at: 0 } }
+
+/// One picture of the menu. With no `alone` a game stands still behind it, and its picture is not one of the chip. Returns what the shell wants done.
+fn Menu.picture(mut m: Menu, pad: u32, mut st: stage.Stage, alone: bool, chip: (Seen, [u32], stage.Stage, [u8]) -> Went) -> u32 needs { brick.Kernel, brick.Page, std.tasks.Tasks, std.sys.Stdio } {
+    m.talk()
+    let now = brick.now_ms()
+    m.look_at_battery(now)
+    m.heed_switch(now)
+    m.learn(now)
+    m.look_for_update(now)
+    m.shell.feel(m.player.pad.all(), m.player.pad.leans())
+    let todo = m.shell.turn(now, pad)
+    m.listen(now)
+    m.use_ears(now, alone)
+    m.air.carry(now, mut m.shell)
+    m.blue.carry_blue(now, mut m.shell)
+    m.change(todo & 255, (todo >> 8) & 255)
+    let made = [0i16; 1024]
+    let count = m.player.speaker.wants(m.player.calls.rested)
+    if count > 0 {
+        m.shell.sound.fill(mut made[0..count])
+        m.player.speaker.play(made[0..count])
+    }
+    m.shell.use_solid(alone && m.solid)
+    m.shell.draw(now, mut st)
+    let drawn = brick.now_us()
+    // Only the chip draws labels, and one that is whole must go to it at once.
+    let label = if alone && m.solid { m.load_label() } else { rack.NOBODY }
+    let loaded = brick.now_us()
+    if !alone || !m.solid {
+        if m.shell.shows_side() && !alone { m.player.show(mut st, m.shell.art, m.behind) } else { m.player.show(mut st, m.shell.art, []) }
+        return todo
+    }
+    let seen = Seen { rack: m.shell.rack(), label, pad_at: m.pad_at, parts: [drawn - m.pad_at, loaded - drawn, 0] }
+    m.player.add_signs(mut st)
+    let ready = brick.now_us()
+    seen.parts[2] = ready - loaded
+    let went = if label == rack.NOBODY { chip(seen, [], st, m.shell.art) } else { chip(seen, m.labels.pieces.whole, st, m.shell.art) }
+    if went.did == PAINTED {
+        // Without the chip the cartridges are flat ones, from now on.
+        if seen.rack.many > 0 {
+            m.solid = false
+            m.shell.use_solid(false)
+            m.shell.draw(now, mut st)
+        }
+        m.player.show(mut st, m.shell.art, [])
+        return todo
+    }
+    if went.did == KEPT { m.player.kept(mut st, went.told_at) } else { m.player.went_out(mut st, went.told_at, brick.now_us(), 1) }
+    todo
+}
+
+/// The file of a game on the shelf, as bin/label and device/shelve.sh name it.
+fn Menu.shelf_file(m: Menu, title: [u8; 16]) -> brick.Name {
+    let name = brick.Name.new()
+    name.text(m.shelf_folder)
+    name.text("/")
+    name.add(shell.talk_of(title))
+    name.text(".run")
+    name
+}
+
+fn Menu.has_file(m: Menu, name: brick.Name) -> bool {
+    for cart in m.shelf { if cart.file.same(name) { return true } }
+    false
+}
+
+/// Where a version of a game is that is not on the shelf: `older/DODGE-2.run`. device/shelve.sh uses the same name.
+fn Menu.older_name(m: Menu, slot: u64, version: u32) -> brick.Name {
+    let name = brick.Name.new()
+    name.text(m.shelf_folder)
+    name.text("/../older/")
+    name.add(m.shelf[slot].file.stem())
+    name.text("-$version.run")
+    name
+}
+
+/// Looks for every version of a game that is on the card, and shows them.
+fn Menu.find_versions(mut m: Menu, slot: u64) needs { brick.Kernel } {
+    if slot >= m.shelf.len() { return }
+    let _ = m.writer.ready(true)
+    m.shell.find_versions()
+    m.versions = []
+    let newest = shell.version_of(m.shelf[slot].end)
+    let label = [0u8; 688]
+    // The row has 60 places, so the last ones count.
+    let count: u32 = 0
+    let from = newest
+    while from > 1 && count < 59 {
+        from = from - 1
+        if brick.read_tail(m.older_name(slot, from), mut label) == END { count = count + 1 }
+    }
+    for version in from..newest {
+        let name = m.older_name(slot, version)
+        if version > 0 && brick.read_tail(name, mut label) == END && shell.version_of(label) == version {
+            m.shell.put_version(label)
+            m.versions.push(name)
+        }
+    }
+    m.shell.put_version(m.shelf[slot].end)
+    m.versions.push(m.shelf[slot].file)
+    m.shell.open_versions(brick.now_ms())
+}
+
+/// Puts the cart from the radio beside the newer one of its game.
+fn Menu.keep_old(mut m: Menu, slot: u64) needs { brick.Kernel } {
+    let size = m.shell.link.size.to_u64()
+    if slot >= m.shelf.len() || size == 0 || size > INBOX { return }
+    m.writer.write(m.older_name(slot, m.shell.link.version), m.inbox[0..size], 0o755)
+}
+
+/// Puts the cart from the radio into its slot and on the card.
+fn Menu.keep(mut m: Menu, slot: u32) needs { brick.Kernel, std.sys.Stdio } {
+    let size = m.shell.slot_size(slot).to_u64()
+    if slot.to_u64() > m.shelf.len() || size == 0 || size > INBOX { return }
+    let _ = m.shell.look(slot, m.inbox[0..size])
+    let file = brick.Name.new()
+    // The version that was here goes aside, and the new one takes its file.
+    let aside = brick.Name.new()
+    if slot.to_u64() < m.shelf.len() {
+        file = m.shelf[slot.to_u64()].file
+        let old = shell.version_of(m.shelf[slot.to_u64()].end)
+        if old > 0 && old != shell.version_of(m.inbox[0..size]) { aside = m.older_name(slot.to_u64(), old) }
+    } else {
+        file = m.shelf_file(m.shell.slot_title(slot))
+        if m.has_file(file) {
+            file = brick.Name.new()
+            file.text(m.shelf_folder)
+            file.text("/")
+            file.add(shell.talk_of(m.shell.slot_title(slot)))
+            file.text("-$slot.run")
+        }
+    }
+    // A card can take longer than a picture lasts, so a process of its own writes. It has the inbox as it is now.
+    m.writer.write_over(file, m.inbox[0..size], 0o755, aside)
+    brick.say("slot $slot goes on the card, $size bytes")
+    m.forget_label(slot.to_u64())
+    let cart = Cart { file, end: end_of(m.inbox[0..size]) }
+    if slot.to_u64() < m.shelf.len() { m.shelf[slot.to_u64()] = cart } else { m.shelf.push(cart) }
+    // The painter has only the color, and the slot was new to it a moment ago.
+    if slot.to_u64() < SECOND { m.learn_color(slot.to_u64()) }
+}
+
+fn end_of(cart: [u8]) -> [u8; 688] {
+    let out = [0u8; 688]
+    if cart.len() >= END { for i in 0..END { out[i] = cart[cart.len() - END + i] } }
+    out
+}
+
+/// device/network.sh puts it in some seconds later, and starts us again.
+fn Menu.ask_for_update(m: Menu) needs { brick.Kernel } {
+    let sign = brick.Name.new()
+    sign.text("/tmp/homeboy-update")
+    let _ = brick.write_file(sign, [49], 0o600)
+}
+
+/// Takes a game off the shelf. Its file goes to `away`, and device/visit.sh tells the crib with the sign `<GAME>.gone`, so that the game does not come back by itself. The best scores and the older versions stay where they are.
+fn Menu.delete(mut m: Menu, slot: u64) needs { brick.Kernel, std.sys.Stdio } {
+    if slot >= m.shelf.len() { return }
+    let _ = m.writer.ready(true)
+    let file = m.shelf[slot].file
+    let to = brick.Name.new()
+    to.text(m.shelf_folder)
+    to.text("/../away/")
+    to.add(file.stem())
+    let sign = to
+    to.text(".run")
+    sign.text(".gone")
+    // The sign goes first: with no sign the crib would send the game again.
+    if !brick.write_file(sign, [49], 0o644) || !brick.move_file(file, to) {
+        brick.remove(sign)
+        return brick.say("the game does not go away")
+    }
+    brick.say("he deleted the game in place $slot")
+    // The neighbour is picked when the menu has read the shelf again.
+    if m.shelf.len() > 1 { m.shell.pick_at(if slot + 1 < m.shelf.len() { slot + 1 } else { slot - 1 }.to_u32()) }
+    m.player.calls.changed = true
+}
+
+/// Where a game keeps something: under its name, without the ending. So an old version has its own best score.
+fn Menu.kept_name(m: Menu, file: brick.Name) -> brick.Name {
+    let name = brick.Name.new()
+    name.text(m.kept_folder)
+    name.text("/")
+    name.add(file.stem())
+    name
+}
+
+/// Plays a game, and then the version of the shelf when the player took that in the panel. The friend does not have that one, so it begins alone.
+fn Menu.play(mut m: Menu, file: brick.Name, title: [u8; 16], order: brick.PairOrder, mut st: stage.Stage) needs { brick.Kernel, brick.Page, std.tasks.Tasks, std.sys.Stdio } {
+    m.play_one(file, title, order, mut st)
+    while m.wants_newer {
+        m.wants_newer = false
+        m.play_one(m.shelf_file(title), title, brick.ALONE, mut st)
+    }
+}
+
+/// The cart has the screen and the buttons. When a friend asks something the cart rests, the menu has the screen until the question is over, and the cart goes on.
+fn Menu.play_one(mut m: Menu, file: brick.Name, title: [u8; 16], order: brick.PairOrder, mut st: stage.Stage) needs { brick.Kernel, brick.Page, std.tasks.Tasks, std.sys.Stdio } {
+    let _ = m.writer.ready(true)
+    let kept = m.kept_name(file)
+    m.runs = version_in(file)
+    let old = brick.is_old(file)
+    let end = [0u8; 688]
+    let own_select = brick.read_tail(file, mut end) != END || shell.keeps_select(end)
+    m.said_version = 0
+    brick.forget_sign()
+    // Only one program can have the sound.
+    m.player.speaker.close()
+    let child = brick.start(file, kept, order, m.player.pad)
+    if child < 0 {
+        m.player.speaker = brick.Speaker.open()
+        return
+    }
+    brick.go_behind()
+    let watch = brick.Watch.new()
+    let was: u32 = 0xffffffff
+    loop {
+        let state = brick.over(child)
+        if state == 1 { break }
+        m.player.calls.look()
+        if m.player.calls.stopped { brick.stop(child); break }
+        if watch.quiet_for(brick.now_ms()) > HANGS_AFTER {
+            brick.say("a game hangs")
+            brick.stop(child)
+            break
+        }
+        m.talk()
+        m.heed_switch(brick.now_ms())
+        m.say_what_is_new(brick.now_ms(), title)
+        if m.shell.calls(brick.now_ms()) {
+            if m.answer(child, title, order, mut st) {
+                brick.stop(child)
+                break
+            }
+            watch = brick.Watch.new()
+            was = m.ear.calls()
+        }
+        // MENU opens the panel over the game, HOME opens it with the letters, and SELECT opens the settings. The game stands still until the player comes back.
+        let down = m.ear.calls()
+        let fresh = down & ~was & ~(if own_select { brick.SELECT } else { 0u32 })
+        if fresh != 0 {
+            if fresh == brick.SELECT { m.shell.open_settings(brick.now_ms()) } else { m.shell.open_side(brick.now_ms(), title, fresh & brick.HOME != 0) }
+            if old { m.shell.tell_saves(if brick.size_at(brick.own_save(kept)) > 0 { shell.Saves.Has } else { shell.Saves.Can }) }
+            if m.answer(child, title, order, mut st) {
+                brick.stop(child)
+                break
+            }
+            watch = brick.Watch.new()
+            // The press that closed the panel can still be down, and it must not open it again.
+            down = m.ear.calls()
+        }
+        was = down
+        brick.sleep_us(8000)
+    }
+    brick.go_first()
+    m.player.pad.forget()
+    m.player.screen.forget()
+    m.player.speaker = brick.Speaker.open()
+    m.lamps_at = 0
+}
+
+/// The menu has the screen while the game stands still. True when the game must end.
+fn Menu.answer(mut m: Menu, child: i32, title: [u8; 16], order: brick.PairOrder, mut st: stage.Stage) -> bool needs { brick.Kernel, brick.Page, std.tasks.Tasks, std.sys.Stdio } {
+    brick.rest(child)
+    // The panel says it too.
+    brick.forget_sign()
+    for _ in 0..50 {
+        if brick.over(child) != 0 { break }
+        brick.sleep_us(1000)
+    }
+    brick.go_first()
+    m.player.pad.forget()
+    m.player.screen.forget()
+    // Our panel or our settings, and not a question of a friend.
+    let ours = !m.shell.at_rest()
+    let panel = m.shell.shows_side()
+    if panel { m.fetch() }
+    m.newer_at = 0
+    let ends = false
+    let friend = brick.Radio.for_game(order.seat + 1, 2 - order.seat)
+    let said: u32 = 0
+    while (m.shell.calls(brick.now_ms()) || !m.shell.at_rest()) && !m.player.calls.stopped {
+        if panel { m.look_for_newer(brick.now_ms(), title) }
+        let todo = m.picture(m.player.buttons(), mut st, false, no_chip)
+        if todo & 255 == shell.KEEP { m.keep((todo >> 8) & 255) }
+        if todo & 255 == shell.LEAVE { ends = true }
+        if todo & 255 == shell.UPDATE {
+            m.ask_for_update()
+            ends = true
+        }
+        if todo & 255 == shell.SAVE_NOW { brick.wish(brick.Wish.Save) }
+        if todo & 255 == shell.LOAD_SAVE { brick.wish(brick.Wish.Load) }
+        if todo & 255 == shell.START_OVER { brick.wish(brick.Wish.Again) }
+        if todo & 255 == shell.PLAY_NEWER {
+            m.wants_newer = true
+            ends = true
+        }
+        if todo & 255 == shell.PLAY_TOGETHER {
+            m.together = ((todo >> 8) & 255).to_u64() + 1
+            ends = true
+        }
+        // The game of the friend must know that this one only rests.
+        let now = brick.now_ms()
+        if order.session != 0 && brick.since(now, said) > 100 {
+            said = now
+            let packet = [0u8; 256]
+            friend.send(now, packet[0..pair.rest(order.seat, order.session, mut packet)])
+        }
+    }
+    friend.close()
+    brick.go_behind()
+    if ends { return true }
+    // After the panel a moment is enough. After a question of a friend the player says when.
+    if ours { brick.go_on_soon(child) } else { brick.go_on(child) }
+    false
+}
+
+const SHELF_WAS: str = "/tmp/homeboy-shelf"
+
+/// Before the menu starts again: the picked game, and then every game that it knew, one line each.
+fn Menu.note_shelf(m: Menu) needs { brick.Kernel } {
+    let names: std.Vec<u8> = []
+    let picked = m.shell.picked().to_u64()
+    if picked < m.shelf.len() { for c in m.shelf[picked].file.stem() { names.push(c) } }
+    names.push(10)
+    for cart in m.shelf {
+        for c in cart.file.stem() { names.push(c) }
+        names.push(10)
+    }
+    let file = brick.Name.new()
+    file.text(SHELF_WAS)
+    let _ = brick.write_file(file, names, 0o600)
+}
+
+/// A game that is new on the shelf is picked, or else the one that was there before. False at the first start.
+fn Menu.find_place(mut m: Menu) -> bool needs { brick.Kernel } {
+    let file = brick.Name.new()
+    file.text(SHELF_WAS)
+    let names = [0u8; 4096]
+    let size = brick.read_file(file, mut names)
+    if size == 0 { return false }
+    brick.remove(file)
+    let place: u64 = 0
+    for i in 0..m.shelf.len() {
+        let line = line_of(names[0..size], m.shelf[i].file.stem())
+        if line == NO_LINE {
+            m.shell.pick_at(i.to_u32())
+            return true
+        }
+        if line == 0 { place = i }
+    }
+    m.shell.pick_at(place.to_u32())
+    true
+}
+
+const NO_LINE: u32 = 0xffffffff
+
+/// The number of the first line that says this.
+fn line_of(text: [u8], word: [u8]) -> u32 {
+    let line: u32 = 0
+    let from: u64 = 0
+    for i in 0..text.len() {
+        if text[i] != 10 { continue }
+        if i - from == word.len() {
+            let same = true
+            for k in 0..word.len() { if text[from + k] != word[k] { same = false } }
+            if same { return line }
+        }
+        from = i + 1
+        line = line + 1
+    }
+    NO_LINE
+}
+
+/// Puts a cart of the card on the shelf. Its sum needs all of it, and a shelf of old games has some hundred MB. So the sums are in a file: for each cart its name, its size, its time and its sum, as four numbers. `next` is that file for the next start.
+fn Menu.stock(mut m: Menu, file: brick.Name, sums: [u32], mut next: Vec<u32>) needs { brick.Kernel } {
+    let (size, time) = brick.size_and_time(file)
+    if size <= 0 || size > INBOX.to_i64() { return }
+    let name = link.sum(file.view_of())
+    let known = [name, size.to_u32(), time, 0]
+    let found = false
+    for i in 0..sums.len() / 4 { if sums[i * 4] == name && sums[i * 4 + 1] == known[1] && sums[i * 4 + 2] == time {
+        known[3] = sums[i * 4 + 3]
+        found = true
+    } }
+    let end = [0u8; 688]
+    if found && brick.read_tail(file, mut end) != END { found = false }
+    if !found {
+        if brick.read_file(file, mut m.inbox) != size.to_u64() { return }
+        end = end_of(m.inbox[0..size.to_u64()])
+        known[3] = link.sum(m.inbox[0..size.to_u64()])
+    }
+    let title = [0u8; 16]
+    let stem = file.stem()
+    for i in 0..std.num.min(stem.len(), 16) { title[i] = stem[i] }
+    if !m.shell.put_end(title, end, known[1], known[3]) { return }
+    m.shelf.push(Cart { file, end })
+    for number in known { next.push(number) }
+}
+
+fn bytes_of(numbers: [u32]) -> Vec<u8> {
+    let out: Vec<u8> = []
+    for n in numbers { for k in 0u32..4 { out.push(((n >> (k * 8)) & 255).to_u8()) } }
+    out
+}
+
+/// The menu from its start to its end. With `by_chip` the function `chip` draws the pages on the graphics chip, or says no.
+pub fn run(number: u32, kept_folder: str, shelf_folder: str, by_chip: bool, chip: (Seen, [u32], stage.Stage, [u8]) -> Went) -> i32 needs { brick.Kernel, brick.Page, std.sys.Env, std.sys.Stdio, std.tasks.Tasks } {
+    let args = std.os.args()
+    let m = Menu {
+        shell: shell.blank(number), player: brick.Player.open(brick.Name.new()), ear: brick.Ear.open(), radio: brick.Radio.open(number), shelf: [], versions: [],
+        shelf_folder: shelf_folder.clone(), kept_folder: kept_folder.clone(), inbox: std.Vec.filled<u8>(INBOX, 0), giving: [], giving_for: 0, writer: brick.Writer.new(), together: 0, battery_at: 0,
+        hand: brick.Hand.open(), facts: shell.Facts { volume: 0, light: 0, lights: 2, color: shell.first_color(number), home: 0, version: [0; 8], ears: false, quiet: brick.is_quiet() }, behind: std.Vec.filled<u32>(786432, 0), lamps_at: 0, switched: -1, switched_at: 0, switch_seen: 0, kept_quiet_at: 0, mic: brick.Mic.new(), air: new_air(), blue: new_air(), read_at: 0, seeks_from: 0, ears_from: 0, pad_at: 0, solid: by_chip, listened_at: 0, heard: [0; 16], heard_size: 0, news_next: 0, runs: 0, newer_at: 0, wants_newer: false, update: [0; 60], update_at: 0, said_update: [0; 60], said_version: 0, said_at: 0, labels: no_labels(), phase: 0, phase_at: brick.now_ms(),
+    }
+    if !m.player.works() {
+        brick.say("no screen or no buttons")
+        return 1
+    }
+    m.player.screen.for_menu()
+    let sums = [0u32; 256]
+    let had = brick.read_file(m.own_file("/.sums"), mut m.inbox)
+    had = if had <= 1024 { had } else { 0 }
+    for i in 0..had / 4 { sums[i] = m.inbox[i * 4].to_u32() | (m.inbox[i * 4 + 1].to_u32() << 8) | (m.inbox[i * 4 + 2].to_u32() << 16) | (m.inbox[i * 4 + 3].to_u32() << 24) }
+    let next: Vec<u32> = []
+    for i in 3..args.len() {
+        let file = brick.Name.new()
+        file.text(args[i])
+        m.stock(file, sums[0..had / 4], mut next)
+    }
+    if next.len() > 0 { let _ = brick.write_file(m.own_file("/.sums"), bytes_of(next), 0o644) }
+    let kept_shelf = [0u8; 1024]
+    m.shell.tell_shelf_note(kept_shelf[0..brick.read_file(m.own_file("/.menu"), mut kept_shelf)])
+    let _ = m.find_place()
+    m.learn_colors()
+    let kept = [0u8; 2]
+    if brick.read_file(m.own_file("/.lights"), mut kept) == 2 {
+        m.facts.lights = std.num.clamp(kept[0], 48, 51).to_u32() - 48
+        m.facts.color = std.num.clamp(kept[1], 48, 55).to_u32() - 48
+    }
+    let version = [0u8; 256]
+    if brick.read_file(m.own_file("/../programs/version"), mut version) >= 8 { for i in 0..8 { m.facts.version[i] = version[i] } }
+    let news = [0u8; 4096]
+    let size = brick.read_file(m.own_file("/../programs/news"), mut news)
+    let (_, had) = m.news_of("/../previous/news")
+    m.shell.tell_news(news[0..size], had)
+    let st = stage.empty()
+    st.begin()
+    m.shell.begin(brick.now_ms(), mut st)
+    // On its trial a version runs for the first time: device/guard.sh.
+    if brick.size_at(m.own_file("/../trial")) >= 0 {
+        let (_, had) = m.news_of("/../previous/news")
+        let (words, has) = m.news_of("/../programs/news")
+        m.shell.was_updated(brick.now_ms(), if has > had { words } else { [0u8; 60] })
+    }
+    m.player.begin()
+    // Since when MENU is down. A MENU that ended a cart must go up before it counts here.
+    let menu_from: u32 = 0
+    let armed = false
+    let code: i32 = 0
+    loop {
+        let pad = m.player.buttons()
+        m.pad_at = brick.now_us()
+        if m.player.calls.stopped {
+            // For a new version: the same game is picked then.
+            m.note_shelf()
+            code = 3
+            break
+        }
+        if m.writer.ready(false) && m.writer.failed {
+            m.writer.failed = false
+            brick.say("the card did not take a cart")
+        }
+        let now = brick.now_ms()
+        if pad & brick.MENU == 0 {
+            armed = true
+            menu_from = now
+        }
+        if armed && brick.since(now, menu_from) >= LEAVE_AFTER { break }
+        // The simple way to read the shelf again: start again. Only when no give is on the screen, and nobody reads or writes in the panel.
+        if m.player.calls.changed && m.shell.phase() == 0 && m.shell.at_rest() {
+            m.note_shelf()
+            m.player.screen.stay()
+            code = 4
+            break
+        }
+        let todo = m.picture(pad, mut st, true, chip)
+        if todo & 255 == shell.KEEP { m.keep((todo >> 8) & 255) }
+        let slot = ((todo >> 8) & 255).to_u64()
+        if todo & 255 == shell.KEEP_OLD { m.keep_old(slot) }
+        if todo & 255 == shell.UPDATE { m.ask_for_update() }
+        if todo & 255 == shell.DELETE { m.delete(slot) }
+        if todo & 255 == shell.VERSIONS { m.find_versions(slot) }
+        if todo & 255 == shell.PLAY && slot < m.shelf.len() {
+            m.play(m.shelf[slot].file, m.shell.slot_title(slot.to_u32()), brick.ALONE, mut st)
+            armed = false
+        }
+        if todo & 255 == shell.PLAY_TOGETHER { m.together = slot + 1 }
+        if todo & 255 == shell.PLAY_VERSION && slot < m.versions.len() {
+            m.play(m.versions[slot], m.shell.slot_title(m.shell.picked()), brick.ALONE, mut st)
+            armed = false
+        }
+        // The first handheld has the first seat. In a game the friend can ask for another one.
+        while m.together > 0 && !m.player.calls.stopped {
+            let next = m.together - 1
+            m.together = 0
+            armed = false
+            if next < m.shelf.len() { m.play(m.shelf[next].file, m.shell.slot_title(next.to_u32()), brick.PairOrder { seat: (number + 1) % 2, session: m.shell.link.session() }, mut st) }
+        }
+    }
+    let _ = m.writer.ready(true)
+    // The stock menu comes next, and it does not know the switch.
+    if code == 0 && m.facts.quiet { brick.set_quiet(false, m.player.volume()) }
+    m.player.close()
+    code
+}

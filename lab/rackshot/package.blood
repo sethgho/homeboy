@@ -1,0 +1,7 @@
+Package {
+    name: "rackshot"
+    version: "0.1.0"
+    caps: [.Stdio, .Scheduler, .Env]
+    deps: [Dep { name: "brick", allow_ffi: true, caps: [.Stdio, .Scheduler, .Env] }, Dep { name: "chip", allow_ffi: true, caps: [.Stdio] }, Dep { name: "stage" }, Dep { name: "shell" }, Dep { name: "rack" }, Dep { name: "face" }]
+    ffi: Ffi { symbols: ["brick_put"] }
+}

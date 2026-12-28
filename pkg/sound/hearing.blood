@@ -1,0 +1,108 @@
+/// What a game of the graphics chip wants to hear in one picture: the sounds that begin now, the sounds that go round, where the ear is, and how the room sounds.
+/// It is plain, as a scene is. The game fills it, and the host gives it to the `Mixer`. Places are those of a scene: x right, y down, z away, in metres.
+namespace sound
+
+pub const CUES: u64 = 16
+pub const LOOPS: u64 = 16
+pub const MOVES: u64 = 8
+
+/// One sound. `which` is the number of the recording in the pack, from 1 on. `loud` is 1 for as loud as the recording is, `pitch` 1 for its own speed.
+/// `muffle` is 0 when nothing is between it and the ear, and 1 behind thick walls. A `flat` sound has no place: it is in one's head, as music and one's own breath.
+/// `key` is for a sound that goes round: the game's own number for it, the same in each picture, so that it goes on where it was.
+@repr(C) @derive(Copy) pub struct Cue { pub which: u32, pub key: u32, pub x: f32, pub y: f32, pub z: f32, pub loud: f32, pub pitch: f32, pub muffle: f32, pub flat: bool }
+
+const NO_CUE: Cue = Cue { which: 0, key: 0, x: 0.0, y: 0.0, z: 0.0, loud: 0.0, pitch: 1.0, muffle: 0.0, flat: true }
+
+/// Where the ear is, and which way is right and which is away.
+@repr(C) @derive(Copy) pub struct Ear { pub x: f32, pub y: f32, pub z: f32, pub right_x: f32, pub right_y: f32, pub right_z: f32, pub away_x: f32, pub away_y: f32, pub away_z: f32 }
+
+pub const STRAIGHT: Ear = Ear { x: 0.0, y: 0.0, z: 0.0, right_x: 1.0, right_y: 0.0, right_z: 0.0, away_x: 0.0, away_y: 0.0, away_z: 1.0 }
+
+/// `room` is the size of the echo, from 0 (a cupboard) to 1 (a church). `wet` is how much of it one hears, from 0 to 1. `volume` is over all.
+@repr(C)
+pub struct Hearing {
+    pub ear: Ear,
+    pub room: f32,
+    pub wet: f32,
+    pub volume: f32,
+    cues: [Cue; 16],
+    pub many_cues: u32,
+    loops: [Cue; 16],
+    pub many_loops: u32,
+    moves: [Cue; 8],
+    pub many_moves: u32,
+    /// What did not fit.
+    pub lost: u32,
+    /// The game's own memory for its sound, from one picture to the next: who took a step, who hid. It is not in the state of the game, so a game for two that goes back does not take it back.
+    pub kept: [u32; 16],
+}
+
+pub fn Hearing.new() -> Hearing {
+    Hearing { ear: STRAIGHT, room: 0.4, wet: 0.3, volume: 1.0, cues: [NO_CUE; 16], many_cues: 0, loops: [NO_CUE; 16], many_loops: 0, moves: [NO_CUE; 8], many_moves: 0, lost: 0, kept: [0; 16] }
+}
+
+/// The host calls this before the game: no sound begins, and none goes round. The ear, the room and the volume stay.
+pub fn Hearing.clear(mut h: Hearing) {
+    h.many_cues = 0
+    h.many_loops = 0
+    h.many_moves = 0
+}
+
+fn Hearing.add_cue(mut h: Hearing, c: Cue) {
+    if c.which == 0 || c.loud <= 0.0 { return }
+    if h.many_cues.to_u64() >= CUES {
+        h.lost = h.lost + 1
+        return
+    }
+    h.cues[h.many_cues.to_u64()] = c
+    h.many_cues = h.many_cues + 1
+}
+
+fn Hearing.add_loop(mut h: Hearing, c: Cue) {
+    if c.which == 0 || c.key == 0 { return }
+    if h.many_loops.to_u64() >= LOOPS {
+        h.lost = h.lost + 1
+        return
+    }
+    h.loops[h.many_loops.to_u64()] = c
+    h.many_loops = h.many_loops + 1
+}
+
+/// A sound that begins now, at a place.
+pub fn Hearing.play_at(mut h: Hearing, which: u32, x: f32, y: f32, z: f32, loud: f32, pitch: f32, muffle: f32) {
+    h.add_cue(Cue { which, key: 0, x, y, z, loud, pitch, muffle, flat: false })
+}
+
+/// A sound that begins now at a place, and that the game moves with `move_to(key, ...)` for as long as it plays: a line that he speaks while he walks.
+pub fn Hearing.play_at_key(mut h: Hearing, key: u32, which: u32, x: f32, y: f32, z: f32, loud: f32, pitch: f32, muffle: f32) {
+    h.add_cue(Cue { which, key, x, y, z, loud, pitch, muffle, flat: false })
+}
+
+/// Where the sounds that began with `key` are now. A sound that began stays where it began unless the game moves it.
+pub fn Hearing.move_to(mut h: Hearing, key: u32, x: f32, y: f32, z: f32, muffle: f32) {
+    if key == 0 { return }
+    if h.many_moves.to_u64() >= MOVES {
+        h.lost = h.lost + 1
+        return
+    }
+    h.moves[h.many_moves.to_u64()] = Cue { which: 0, key, x, y, z, loud: 1.0, pitch: 1.0, muffle, flat: false }
+    h.many_moves = h.many_moves + 1
+}
+
+/// A sound that begins now, in one's head.
+pub fn Hearing.play(mut h: Hearing, which: u32, loud: f32, pitch: f32) {
+    h.add_cue(Cue { which, key: 0, x: 0.0, y: 0.0, z: 0.0, loud, pitch, muffle: 0.0, flat: true })
+}
+
+/// A sound that goes round at a place, for as long as the game names it in each picture. With `loud` 0 it is still there, and silent.
+pub fn Hearing.keep_at(mut h: Hearing, key: u32, which: u32, x: f32, y: f32, z: f32, loud: f32, pitch: f32, muffle: f32) {
+    h.add_loop(Cue { which, key, x, y, z, loud, pitch, muffle, flat: false })
+}
+
+/// A sound that goes round in one's head: rain all round, music.
+pub fn Hearing.keep(mut h: Hearing, key: u32, which: u32, loud: f32, pitch: f32) {
+    h.add_loop(Cue { which, key, x: 0.0, y: 0.0, z: 0.0, loud, pitch, muffle: 0.0, flat: true })
+}
+
+pub fn Hearing.cue(h: Hearing, i: u64) -> Cue { h.cues[i] }
+pub fn Hearing.round(h: Hearing, i: u64) -> Cue { h.loops[i] }

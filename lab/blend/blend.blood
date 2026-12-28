@@ -1,0 +1,54 @@
+/// How fast a processor mixes lights over the whole screen: `blend` writes the time of a picture for each way.
+namespace blend
+
+const DOTS: u64 = 786432
+const PART: u64 = 8192
+
+/// One light of 8 bits for each color, as it is.
+fn plain(from: [u32], mut to: [u32]) { for i in 0..to.len() / 8 { std.simd.u32x8.store_slice(std.simd.u32x8.load_slice(from, i * 8), mut to, i * 8) } }
+
+/// `many` lights, each with a strength of its own, and then the curve of the film by a table.
+@overflow(wrap) fn mixed(from: [u32], at: u64, many: u64, strong: [u32], mut to: [u32]) {
+    let odd = std.simd.u32x8.splat(0xff00ff)
+    let low = std.simd.u32x8.splat(0xff)
+    let top = std.simd.u32x8.splat(0x1ff01ff)
+    for i in 0..to.len() / 8 {
+        let a = std.simd.u32x8.splat(0)
+        let g = std.simd.u32x8.splat(0)
+        for k in 0..many {
+            let dots = std.simd.u32x8.load_slice(from, k * DOTS + at + i * 8)
+            let s = std.simd.u32x8.splat(strong[k])
+            a = a + (((dots & odd) * s >> 8) & odd)
+            g = g + (((dots >> 8) & low) * s >> 8)
+        }
+        let over = (a >> 8) & odd
+        a = (a | (over * low)) & odd
+        std.simd.u32x8.store_slice(a | (std.simd.u32x8.min(g, low) << 8), mut to, i * 8)
+    }
+    let _ = top
+}
+
+fn say(text: str) needs { std.sys.Stdio } { try { std.sys.Stdio.write_out("$text\n")? } catch { _ => {} } }
+
+pub fn main() needs { std.sys.Stdio } {
+    provide { std.tasks.PoolTasks } {
+        let from = std.Vec.filled<u32>(DOTS * 5, 0x00302010)
+        for i in 0..from.len() { from[i] = (i * 2654435 % 0x1000000).to_u32() }
+        let to = std.Vec.filled<u32>(DOTS, 0)
+        let strong = [200u32, 90, 60, 40, 30]
+        for many in 0u64..6 {
+            let least: u64 = 1000000000
+            let sum: u64 = 0
+            for round in 0u64..40 {
+                let a = std.perf.now_ns()
+                std.tasks.par_for_chunks_mut(mut to, PART) { number, mut part =>
+                    if many == 0 { plain(from[number * PART..(number + 1) * PART], mut part) } else { mixed(from, number * PART, many, strong, mut part) }
+                }
+                let took = std.perf.now_ns() - a
+                least = std.num.min(least, took)
+                if round >= 10 { sum += took }
+            }
+            say("$many lights: ${sum / 30000} us in the middle, ${least / 1000} us at best, dot ${to[4711]}")
+        }
+    }
+}

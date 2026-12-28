@@ -1,0 +1,90 @@
+/// Runs one cart of the first sort as a program of its own: the cart draws a small picture of 256 by 192 dots. The menu that started it ends it.
+/// The cart is a library that the linker puts beside this program. Its one argument is the file for what the cart keeps.
+namespace classic
+
+shareable extern service Cart {
+    fn size() -> u32 = "cart_size";
+    /// Not 0 when a fault of the game was caught in one of these calls. The state of the game is only half right then.
+    fn fault() -> i32 = "cart_last_trap_code";
+    fn start(@ptr mut game: [u64], dice: u32) = "cart_start";
+    fn frame(@ptr mut game: [u64], pad: u32, mut px: [u32]) = "cart_frame";
+    fn sound(@ptr mut game: [u64], mut out: [i16]) = "cart_sound";
+    fn load(@ptr mut game: [u64], kept: [u8]) = "cart_load";
+    fn keep(@ptr game: [u64], mut kept: [u8]) = "cart_keep";
+}
+
+/// bin/device gives this in the place of a function that a cart does not have.
+@export("cart_none") pub fn none() {}
+
+/// The other end of `brick.Page`.
+@export("brick_put") pub fn put(px: [u32], mut page: [u32]) { brick.put(px, mut page) }
+
+/// Keeps the first fault of the game in `code`. Each call into the cart forgets the fault of the call before it, so this comes after each call that changes the game.
+fn ask(mut code: i32) needs { Cart } { if code == 0 { code = Cart.fault() } }
+
+fn run(name: brick.Name) needs { brick.Kernel, brick.Page, Cart, std.sys.Env, std.sys.Stdio, std.tasks.Tasks } {
+    let p = brick.Player.open(name)
+    if !p.works() { return brick.say("no screen or no buttons") }
+    let game = std.Vec.filled<u64>(Cart.size().to_u64() / 8 + 1, 0)
+    let dots = std.Vec.filled<u32>(49152, 0)
+    let made = [0i16; 1024]
+    let st = stage.empty()
+    st.begin()
+    let (code, keeps) = (0i32, true)
+    Cart.start(mut game, brick.now_ms() | 1)
+    ask(mut code)
+    let kept = p.load()
+    Cart.load(mut game, kept)
+    if Cart.fault() != 0 {
+        // What the player has stays for a version that can read it. Until then each game is a new one.
+        brick.say("the game cannot read what it kept: ${Cart.fault()}")
+        keeps = false
+        for i in 0..game.len() { game[i] = 0 }
+        Cart.start(mut game, brick.now_ms() | 1)
+    }
+    p.begin()
+    loop {
+        let pad = p.buttons() & ~brick.MENU
+        if p.calls.stopped { break }
+        let still = p.stands_still()
+        if !still {
+            Cart.frame(mut game, pad, mut dots)
+            ask(mut code)
+        }
+        let count = p.speaker.wants(p.calls.rested)
+        if count > 0 {
+            if still { made = [0; 1024] } else {
+                Cart.sound(mut game, mut made[0..count])
+                ask(mut code)
+            }
+            p.speaker.play(made[0..count])
+        }
+        if code != 0 {
+            // What it kept the last time stays. The menu comes back, and the log says why.
+            brick.say("the game has a fault: $code")
+            p.close()
+            return
+        }
+        if keeps && p.time_to_keep() {
+            Cart.keep(game, mut kept)
+            if Cart.fault() == 0 { p.keep(kept, false) }
+        }
+        st.clear()
+        p.show(mut st, [], dots)
+    }
+    p.close()
+    if code != 0 || !keeps { return }
+    Cart.keep(game, mut kept)
+    if Cart.fault() == 0 { p.keep(kept, true) }
+}
+
+pub fn main() needs { std.sys.Stdio, std.sys.Env } {
+    provide { brick.Kernel, brick.Page, Cart, std.tasks.PoolTasks } {
+        let nothing = [0u32; 1]
+        put([], mut nothing)
+        none()
+        let kept_name = brick.Name.new()
+        if std.os.args().len() > 0 { kept_name.text(std.os.args()[0]) }
+        run(kept_name)
+    }
+}

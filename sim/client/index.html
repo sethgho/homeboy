@@ -1,0 +1,41 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1">
+  <title>Homeboy</title>
+  <link rel="stylesheet" href="style.css">
+</head>
+<body>
+  <pre id="build">Waiting for a build</pre>
+  <main>
+    <section class="handheld" id="handheld-1" aria-label="Handheld 1">
+      <canvas width="1024" height="768"></canvas>
+      <div class="controls">
+        <div class="cross"><button type="button" data-button="UP" aria-label="Up">▲</button><button type="button" data-button="LEFT" aria-label="Left">◀</button><button type="button" data-button="RIGHT" aria-label="Right">▶</button><button type="button" data-button="DOWN" aria-label="Down">▼</button></div>
+        <div class="middle"><span class="who">1</span><button type="button" data-button="MENU" aria-label="Menu">MENU</button><button type="button" data-button="SELECT" aria-label="Select">SELECT</button><button type="button" data-button="START" aria-label="Start">START</button><label><input type="checkbox" data-switch> SWITCH</label></div>
+        <div class="face"><button type="button" data-button="X" aria-label="X">X</button><button type="button" data-button="Y" aria-label="Y">Y</button><button type="button" data-button="A" aria-label="A">A</button><button type="button" data-button="B" aria-label="B">B</button></div>
+      </div>
+      <p class="cost"></p>
+      <p class="keys">W A S D, F is A, G is B, T is Y, Q is MENU, E is SELECT, Z is START</p>
+    </section>
+    <section class="radio" aria-label="Radio">
+      <label><input type="checkbox" id="near" checked> In range</label>
+      <label><input type="checkbox" id="sound"> Sound</label>
+      <label>Lost packets <output id="loss-is"></output><input type="range" id="loss" min="0" max="80" value="10"></label>
+      <label>Packets <output id="speed-is"></output><input type="range" id="speed" min="5" max="240" value="120"></label>
+    </section>
+    <section class="handheld" id="handheld-2" aria-label="Handheld 2">
+      <canvas width="1024" height="768"></canvas>
+      <div class="controls">
+        <div class="cross"><button type="button" data-button="UP" aria-label="Up">▲</button><button type="button" data-button="LEFT" aria-label="Left">◀</button><button type="button" data-button="RIGHT" aria-label="Right">▶</button><button type="button" data-button="DOWN" aria-label="Down">▼</button></div>
+        <div class="middle"><span class="who">2</span><button type="button" data-button="MENU" aria-label="Menu">MENU</button><button type="button" data-button="SELECT" aria-label="Select">SELECT</button><button type="button" data-button="START" aria-label="Start">START</button><label><input type="checkbox" data-switch> SWITCH</label></div>
+        <div class="face"><button type="button" data-button="X" aria-label="X">X</button><button type="button" data-button="Y" aria-label="Y">Y</button><button type="button" data-button="A" aria-label="A">A</button><button type="button" data-button="B" aria-label="B">B</button></div>
+      </div>
+      <p class="cost"></p>
+      <p class="keys">Arrows, / is A, . is B, ; is Y, Enter is MENU, \ is SELECT, ] is START</p>
+    </section>
+  </main>
+  <script type="module" src="app.js"></script>
+</body>
+</html>

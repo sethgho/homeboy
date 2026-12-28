@@ -1,0 +1,240 @@
+/// Our place between the other programs, and the programs that we start.
+namespace brick
+
+/// A picture must not wait for Wi-Fi or a script. So we go before other programs, and leave the first core to the interrupts, which all go there. We sleep in each picture, so the others get their time.
+/// Threads and children get the same place.
+pub fn go_first() needs { Kernel } {
+    let cores = [14u64]
+    let _ = Kernel.cores(0, 8, cores)
+    place(1, 10)
+}
+
+/// While a game plays, the menu looks only sometimes, and never in the way of the game.
+pub fn go_behind() needs { Kernel } { place(1, 5) }
+
+fn place(policy: i64, priority: i32) needs { Kernel } {
+    let at = [priority]
+    // musl has no sched_setscheduler of its own. This is its number for ARM64.
+    let _ = Kernel.order(119, 0, policy, at)
+}
+
+/// All of the program comes from the card now, and not in the middle of a picture.
+pub fn stay_in_memory() needs { Kernel } { let _ = Kernel.stay_in_memory(1) }
+
+/// What another program can ask us. Linux puts it in a file that we read in each picture, so nothing comes in the middle of our work.
+@derive(Copy)
+pub struct Calls { file: i32, pub stopped: bool, pub rested: bool, pub changed: bool }
+
+/// HUP, INT and TERM stop us. USR1 tells the menu that something new is on the shelf, and a game that it must go on by itself. CONT comes after a rest.
+const HEARD: u64 = 0x24203
+
+pub fn Calls.open() -> Calls needs { Kernel } {
+    hold_calls()
+    let which = [0u64; 16]
+    which[0] = HEARD
+    Calls { file: Kernel.signal_file(-1, which, NO_WAIT | OWN), stopped: false, rested: false, changed: false }
+}
+
+/// The signals that `Calls` hears wait from now on, and do not end the program. A program that has much to do before `Calls.open` calls this first.
+pub fn hold_calls() needs { Kernel } {
+    let which = [0u64; 16]
+    which[0] = HEARD
+    let _ = Kernel.hold_signals(0, which, 0)
+}
+
+/// Reads what came. `rested` is true only in the picture after the rest. The other two stay.
+pub fn Calls.look(mut c: Calls) needs { Kernel } {
+    c.rested = false
+    let news = [0u8; 128]
+    while Kernel.read(c.file, mut news) == 128 {
+        match news[0] {
+            10 => { c.changed = true }
+            18 => { c.rested = true }
+            _ => { c.stopped = true }
+        }
+    }
+}
+
+/// What the menu tells a game for two: which of the two it is, and the number that both games have. With no friend the number is 0.
+@derive(Copy) pub struct PairOrder { pub seat: u32, pub session: u32 }
+pub const ALONE: PairOrder = PairOrder { seat: 0, session: 0 }
+const WITH_FRIEND: str = "HOMEBOY_PAIR"
+
+pub fn pair_order() -> PairOrder needs { std.sys.Env } {
+    let out = ALONE
+    if std.sys.Env.var(WITH_FRIEND) is .Some(text) {
+        if text.len() < 3 || text.len() > 12 { return out }
+        out.seat = (text.byte(0) & 1).to_u32()
+        for i in 2..text.len() { out.session = (out.session * 10) + std.num.min(text.byte(i) - std.num.min(text.byte(i), 48), 9).to_u32() }
+    }
+    out
+}
+
+/// A cart with a game of an old machine is no program. Its end says which sort it is: the sort (8 bytes, as `nes`), the size of the game (8) and a mark (8), and then the label (664).
+const TAPE: str = "HOMEBOY_TAPE"
+const TAPE_MARK: [u8; 8] = [72, 66, 82, 69, 84, 82, 79, 49]
+const LABEL: u64 = 664
+/// All that comes after the game.
+pub const CART_END: u64 = 688
+
+/// The sort and the size of an old game, from the end of its cart: at least the last 688 bytes. A cart that is a program gives 0.
+pub fn sort_of(cart: [u8]) -> ([u8; 8], u64) {
+    let sort = [0u8; 8]
+    if cart.len() < LABEL + 24 { return (sort, 0) }
+    let at = cart.len() - LABEL - 24
+    for i in 0..8 { if cart[at + 16 + i] != TAPE_MARK[i] { return (sort, 0) } }
+    let size: u64 = 0
+    for i in 0u64..8 {
+        size = (size << 8) | cart[at + 15 - i].to_u64()
+        sort[i] = cart[at + i]
+    }
+    (sort, size)
+}
+
+/// Which machine plays a sort of game. bin/cores builds them.
+const MACHINES: [(str, str); 10] = [("nes", "fceumm"), ("sfc", "snes9x2005"), ("smc", "snes9x2005"), ("md", "gpgx"), ("gen", "gpgx"), ("sms", "gpgx"), ("gg", "gpgx"), ("gb", "mgba"), ("gbc", "mgba"), ("gba", "mgba")]
+
+pub fn is_sort(sort: [u8; 8], name: str) -> bool {
+    for i in 0..name.len() { if sort[i] != name.byte(i) { return false } }
+    sort[name.len()] == 0
+}
+
+/// True for a cart that a machine of the system plays.
+pub fn is_old(cart: Name) -> bool needs { Kernel } {
+    let end = [0u8; 688]
+    if read_tail(cart, mut end) != 688 { return false }
+    let (_, size) = sort_of(end)
+    size != 0
+}
+
+/// What the player wants from an old game in the panel. The menu writes it while the game stands still, and the game takes it when it goes on.
+@derive(Copy, Eq) pub enum Wish { None, Save, Load, Again }
+
+fn wish_file() -> Name {
+    let name = Name.new()
+    name.text("/tmp/homeboy-wish")
+    name
+}
+
+pub fn wish(what: Wish) needs { Kernel } { let _ = write_file(wish_file(), [match what { Wish.None => 0u8, Wish.Save => 1, Wish.Load => 2, Wish.Again => 3 }], 0o600) }
+
+pub fn take_wish() -> Wish needs { Kernel } {
+    let what = [0u8; 1]
+    if read_file(wish_file(), mut what) != 1 { return Wish.None }
+    remove(wish_file())
+    match what[0] { 1 => Wish.Save, 2 => Wish.Load, 3 => Wish.Again, _ => Wish.None }
+}
+
+/// The save that the player made himself, for a name of what a game keeps.
+pub fn own_save(kept: Name) -> Name {
+    let name = kept
+    name.text(".own")
+    name
+}
+
+/// The program that plays a cart: the cart itself, or the machine for its sort.
+fn player_of(cart: Name) -> Name needs { Kernel } {
+    let end = [0u8; 688]
+    if read_tail(cart, mut end) != 688 { return cart }
+    let (sort, size) = sort_of(end)
+    if size == 0 { return cart }
+    let machine = Name.new()
+    machine.text("/tmp/handheld/cores/")
+    for (name, core) in MACHINES { if is_sort(sort, name) { machine.text(core) } }
+    machine
+}
+
+/// The cart that a machine must play.
+pub fn tape() -> Name needs { std.sys.Env } {
+    let name = Name.new()
+    if std.sys.Env.var(TAPE) is .Some(text) { name.text(text) }
+    name
+}
+
+/// Starts a cart, which gets the buttons of this program and one argument. Returns its number, or less than 0.
+pub fn start(path: Name, first: Name, order: PairOrder, pad: Pad) -> i32 needs { Kernel } {
+    let number = Line.new()
+    number.number(pad.file.to_i64(), 1)
+    let friend = Line.new()
+    friend.number(order.seat.to_i64(), 1)
+    friend.text(" ")
+    friend.number(order.session.to_i64(), 1)
+    let machine = player_of(path)
+    let child = Kernel.fork()
+    if child != 0 { return child }
+    // The new program hears all signals again, and the open file of the buttons stays open in it.
+    let all = [0u64; 16]
+    all[0] = HEARD
+    let _ = Kernel.hold_signals(1, all, 0)
+    let _ = Kernel.tell(pad.file, 0x5450, 0)
+    // It ends when this program ends, whatever the reason is. Else two programs could draw on one screen.
+    let _ = Kernel.about_me(1, 9, 0, 0, 0)
+    provide { std.mem.Arena } {
+        try {
+            let _ = Kernel.name(c"HOMEBOY_BUTTONS", std.ffi.CStr.from_bytes(number.bytes[0..number.used])?, 1)
+            if order.session != 0 { let _ = Kernel.name(c"HOMEBOY_PAIR", std.ffi.CStr.from_bytes(friend.bytes[0..friend.used])?, 1) }
+            let _ = Kernel.name(c"HOMEBOY_TAPE", std.ffi.CStr.from_bytes(path.view_of())?, 1)
+            // It has the name of its cart, also when a machine plays it: the scripts look with `pidof` if somebody plays.
+            let program = std.ffi.CStr.from_bytes(machine.view_of())?
+            let _ = Kernel.become(program, std.ffi.CStr.from_bytes(path.view_of())?, std.ffi.CStr.from_bytes(first.view_of())?, 0)
+        } catch { _ => {} }
+    }
+    Kernel.leave(127)
+    -1
+}
+
+/// Ends this program with a number for the one that started it.
+pub fn leave(code: i32) needs { Kernel } { Kernel.leave(code) }
+
+/// Sees if a game still makes pictures: it writes its cost each second.
+@derive(Copy)
+pub struct Watch { last: [i64; 2], since: u32, looked: u32, shown: u32 }
+/// A sleep holds a game for some seconds, and never as long as this.
+const SLEEP_AT_MOST: u32 = 30000
+pub fn Watch.new() -> Watch { Watch { last: [0, 0], since: now_ms(), looked: now_ms(), shown: now_ms() } }
+
+/// For how many milliseconds nothing new came.
+pub fn Watch.quiet_for(mut w: Watch, now: u32) -> u32 needs { Kernel } {
+    if since(now, w.looked) < 500 { return 0 }
+    w.looked = now
+    // On ARM64 the time of the last change is number 11 and 12 of the record.
+    let about = [0i64; 16]
+    if Kernel.about(c"/tmp/homeboy-cost", mut about) == 0 && (about[11] != w.last[0] || about[12] != w.last[1]) {
+        w.last = [about[11], about[12]]
+        w.since = now
+        w.shown = now
+    }
+    // The stock key program has this file from before a sleep until all is awake. The screen can hold a game for seconds then.
+    if Kernel.about(c"/tmp/system_suspend", mut about) == 0 && since(now, w.shown) < SLEEP_AT_MOST { w.since = now }
+    since(now, w.since)
+}
+
+/// 0 while it runs, 1 when it is over, 2 when it stands still.
+pub fn over(child: i32) -> u32 needs { Kernel } {
+    let status = [0i32; 2]
+    // Also when it is only stopped.
+    let who = Kernel.wait(child, mut status, 1 | 2)
+    if who == 0 { 0 } else if who == child && status[0] & 255 == 127 { 2 } else { 1 }
+}
+
+pub fn rest(child: i32) needs { Kernel } { let _ = Kernel.signal(child, 19) }
+pub fn go_on(child: i32) needs { Kernel } { let _ = Kernel.signal(child, 18) }
+/// As `go_on`, and a moment later the game goes on by itself.
+pub fn go_on_soon(child: i32) needs { Kernel } {
+    let _ = Kernel.signal(child, 10)
+    go_on(child)
+}
+
+/// Asks a program to stop, and does not wait for ever.
+pub fn stop(child: i32) needs { Kernel } {
+    let _ = Kernel.signal(child, 15)
+    let _ = Kernel.signal(child, 18)
+    // The card can take seconds for what a game keeps.
+    for i in 0..600 {
+        if over(child) == 1 { return }
+        sleep_us(10000)
+    }
+    let _ = Kernel.signal(child, 9)
+    let status = [0i32; 2]
+    let _ = Kernel.wait(child, mut status, 0)
+}

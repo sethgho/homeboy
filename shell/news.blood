@@ -1,0 +1,50 @@
+/// The page "What is new" of the settings: what each update of the system brought, the newest at the top.
+namespace shell
+
+const NEWS_ROWS: u64 = 10
+const NEWS_HIGH: f32 = 59.0
+
+@repr(C) @derive(Copy)
+struct News {
+    /// The newest is the first. Zeros where there is none.
+    lines: [[u8; 60]; 10],
+    /// How many of them came with this version.
+    fresh: u32,
+}
+
+fn new_news() -> News { News { lines: [[0; 60]; 10], fresh: 0 } }
+
+/// `text` is device/news.txt: one line for each thing, the newest at the end. The version before had the first `had` of them.
+pub fn Shell.tell_news(mut s: Shell, text: [u8], had: u32) {
+    s.news = new_news()
+    let many: u32 = 0
+    let from: u64 = 0
+    for i in 0..text.len() {
+        if text[i] != 10 { continue }
+        for k in 0..NEWS_ROWS - 1 { s.news.lines[NEWS_ROWS - 1 - k] = s.news.lines[NEWS_ROWS - 2 - k] }
+        s.news.lines[0] = [0; 60]
+        for k in 0..std.num.min(i - from, 59) { s.news.lines[0][k] = text[from + k] }
+        many += 1
+        from = i + 1
+    }
+    s.news.fresh = if many > had { many - had } else { 0 }
+}
+
+fn Shell.step_news(mut s: Shell, now: u32, press: u32) {
+    if pixels.down(press, pixels.B | pixels.SELECT) { s.go_to(now, Room.Settings) }
+}
+
+fn Shell.draw_news(s: Shell, mut st: stage.Stage) {
+    s.draw_ground("WHAT IS NEW", mut st)
+    for i in 0..NEWS_ROWS {
+        if s.news.lines[i][0] == 0 { continue }
+        let y = 104.0 + i.to_f32() * NEWS_HIGH
+        let fresh = i.to_u32() < s.news.fresh
+        if fresh { st.block(28.0, y, 968.0, NEWS_HIGH - 7.0, stage.with(YELLOW)) } else { st.block(28.0, y, 968.0, NEWS_HIGH - 7.0, stage.with(DARK).lit(0.5)) }
+        let ink = stage.with(if fresh { BLACK } else { PAPER })
+        let _ = words_in(mut st, face.MONO, 48.0, y + 34.0, 25.0, if fresh { 850.0 } else { 928.0 }, s.news.lines[i], ink)
+        if fresh { words_to(mut st, face.HEAD, 980.0, y + 38.0, 32.0, stage.bytes("NEW"), ink) }
+    }
+    if s.news.lines[0][0] == 0 { draw_head(330.0, "NOTHING YET", mut st) }
+    let _ = two_keys(mut st, 28.0, KEYS_AT, "B", 15, "BACK")
+}

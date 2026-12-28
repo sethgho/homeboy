@@ -1,0 +1,3 @@
+#!/bin/sh
+# Makes a handheld as new for its player, over the home Wi-Fi: no scores of our tests. `bin/fresh` for both, or `bin/fresh 1`. The scores stay on the card in a folder of their own, and the games stay on the shelf.
+exec "$(dirname "$0")/crib" fresh "${1:-both}"

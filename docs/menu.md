@@ -1,0 +1,42 @@
+# The menu
+
+The look is that of two inks on dark paper: aubergine ground with a printed raster, mint letters, one bright color for each cartridge, and yellow for what is picked. It is the look of [Homies](https://homie.institute). The colors are in `shell/looks.blood`, and the letters are Anton, Oswald, JetBrains Mono and Barlow, from `pkg/face`.
+
+## What a player sees
+
+- **A tab for each system.** HOMEBOY has our own games. Then come the old consoles, each with its own tab, and a console with no game has none. L1 and R1 change the tab.
+- **A grid or a list.** Y changes it, and the handheld keeps it. The grid has the cartridges with their labels, and the list has the names with a small cartridge at the left.
+- **The page of a game.** A opens it: the cartridge in the hand, what is new, and the rows PLAY WITH, PLAY, GIVE IT TO, VERSIONS, FAVORITE and CHANGE THIS GAME. Only the rows that this game has now are there. L1 and R1 go to the next game.
+- **START plays at once**, on the shelf and on the page. When the friend is near and the game is for two, START on the shelf opens the page, because he must choose. After a game he is on the shelf again, with that game picked. No page stays open behind a game, because a question of the friend needs the shelf.
+- **What is new:** the last row of the settings has the ten newest lines of `device/news.txt`, the newest first, and those of this version are yellow. So each update that a player can notice needs a line there, also a repair.
+- **R2 searches by voice**, on each tab: hold it and say a name, or tap it, say it and wait. The words stay on the handheld (`docs/ears.md`). All tabs count: the open one wins unless another one has a game that fits clearly better. `shell/seek.blood` compares the sound of the words with the titles, so ASHLANE is found by "ash lane" and FINAL FANTASY III by "final fantasy three".
+- **X is the favorite**: on the shelf it shows only those, and on a page it marks the game.
+- SELECT opens the settings and MENU the panel: `docs/buttons.md` has all buttons.
+
+## How it is made
+
+| Part | Where |
+| --- | --- |
+| The rules: tabs, picks, scrolling, the way of each cartridge from place to place | `shell/board.blood`, `page.blood`, `seek.blood` |
+| The marks: letters, blocks, signs | `shell/shelf_draw.blood`, `draw.blood`, `looks.blood` |
+| The list of cartridges in one picture | `pkg/rack` |
+| Both lists drawn by the graphics chip | `pkg/chip/flat.blood`, `pkg/chip/rack.blood`, `host/deepmenu` |
+| The same painted by the processor, with flat cartridges | `pkg/stage`, `shell/flat.blood`, `host/painted` |
+
+A picture of the menu is one list of marks (`stage.Stage`) and one list of cartridges (`rack.Rack`). `Stage.split` says which marks lie under the cartridges and which ones over them. The rules do not know who draws. The meshes of the cartridges are made in code, so there is no pack.
+
+The program `room` draws with the chip. When the chip does not open, or fails three times in ten minutes, `device/run.sh` starts the painted menu, `shell`, for the rest of that version. The page of the settings with the model of the handheld and everything over a game that waits are always painted. `/tmp/homeboy-hall` says who draws: `chip`, or `painted` and why.
+
+The menu draws only when something moves. Five seconds after the last press all of it stands still.
+
+`lab/look` makes pictures with the painter, `bin/rackshot` with the chip's code on Mesa. `build/look WORD MILLISECONDS CARTS...` knows the words at the top of `shell/pose.blood`, and `film` takes a script of buttons.
+
+## The labels
+
+Each game has one drawing, 736 by 400: pen and ink with one flat ink as the ground, and a small accent of a second one. The ground is the color of the cartridge. The first 48 are from 2026-12-27.
+
+- **`bin/label-art`** draws one on the GPU machine: three takes in some seconds, with FLUX.2 klein 4B. Its press then takes each drawing apart into black, cream and the inks of the menu, and prints it again, so all of them have the same dots. The words at the top of the file say how to describe a subject.
+- **Where they are:** `carts/<name>/label.png` for our own games. `label-art/<TITLE>.png` in the crib's state (`~/.local/state/homeboy-crib`) for the old games and for the two players (`PLAYER-1`, `PLAYER-2`). Those are private, so they stay out of git.
+- **`bin/labels`** packs them for the chip (ASTC, all sizes, 170 KB for each) and gives them to the crib. A game with no drawing gets one from its icon. `bin/game new` and `bin/game deploy` do it for their game.
+- **The way to a handheld:** the crib puts the labels of his games into the answer of each visit, and `device/visit.sh` gets those that are new into `room/`. The menu starts again and reads them. `bin/crib state` says when a handheld still waits for some.
+- No trademark and no figure of an old game is on its label: a spiked iron ball before a castle, and not the hero.

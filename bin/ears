@@ -1,0 +1,78 @@
+#!/bin/sh
+# Puts the ears on a handheld, for the words that a player says to Homeboy: `bin/ears 1`, `2` or `both`. It goes over the home Wi-Fi, one time for each handheld, and a second time brings only what is missing.
+# The ears are a program (sherpa-onnx 2.0.4, Apache license) and two models of English speech: Parakeet 110M of NVIDIA (CC-BY-4.0 license), and Moonshine tiny (MIT license) for when there is not enough free memory. 208 MB together. All of it runs on the handheld, so what a player says stays there until he sends the words. docs/ears.md has the numbers.
+set -eu
+cd "$(dirname "$0")/.."
+[ "${1:-}" = both ] && set -- 1 2
+[ $# -gt 0 ] || { echo "bin/ears 1, 2 or both"; exit 1; }
+from=.toolchain/ears; pages=$HOME/artifacts/homeboy-build/ears; web=$(bin/home web); site=https://github.com/k2-fsa/sherpa-onnx/releases/download
+# parakeet/tokens.txt is the last one: device/hear.sh takes Parakeet when it is there.
+sums='9cdb0953534dbfcd700cc1a963966cc6e7ba22d22c753f9f2a409d540432fb68  hear
+cf524c4862d36e9e5ab032eddc73637efd822d70e868ac575cf1a46e1e4708a0  decoder.ort
+94e90a4654fc45cdfedb77c4c08e1739f48862998e58fada384b25118134f221  encoder.ort
+2870d843e14c1e187bf1913a521562a63b53933814bd7f2145120468f494a049  tokens.txt
+16efdc53eff40d9c998a9084558bc1134b8108cd38018bd601058290f298b452  parakeet/encoder.weights
+dcd311d502ca41e4abb1e053eac4d2365c3f20fa9fce395f0ec805798e6095ce  parakeet/encoder.onnx
+f7c331c5504c2e593c76ed22b728e3f554af6c4a383dde862e719ced08b1da19  parakeet/decoder.int8.onnx
+bf7dff69e9f2cdbe9943d70da358f38b361c115ba0105bae7e908e0d6ec782f6  parakeet/joiner.int8.onnx
+e86f35883596cce833d16472c66e568fb0734e8af0f6c396d2a75173c079c11d  parakeet/bpe.vocab
+450e56bd2f036fe5b6aa821865838cc5aa9d8b0106134ce9a9ba0664abe6cd10  parakeet/tokens.txt'
+mkdir -p "$from/parakeet" "$pages/parakeet"
+good() { (cd "$1" && echo "$sums" | sha256sum -c --quiet > /dev/null 2>&1); }
+# fetch ADDRESS NAME...: unpacks only these files, into $work with no folders. The server has no bzip2, but Python has one.
+fetch() { address=$1; shift; curl -fsSL "$site/$address" | python3 -I -c '
+import os, sys, tarfile
+to, *names = sys.argv[1:]
+with tarfile.open(fileobj=sys.stdin.buffer, mode="r|bz2") as pack:
+    for one in pack:
+        name = os.path.basename(one.name)
+        if one.isfile() and name in names:
+            with open(os.path.join(to, name), "wb") as out: out.write(pack.extractfile(one).read())' "$work" "$@"; }
+if ! good "$from"; then
+  work=$(mktemp -d); trap 'rm -rf "$work"' EXIT
+  small=sherpa-onnx-moonshine-tiny-en-quantized-2026-02-27; parakeet=sherpa-onnx-nemo-parakeet_tdt_transducer_110m-en-36000-int8; program=sherpa-onnx-v2.0.4-linux-aarch64-static
+  if ! echo "$sums" | head -4 | (cd "$from" && sha256sum -c --quiet > /dev/null 2>&1); then
+    fetch "asr-models/$small.tar.bz2" decoder_model_merged.ort encoder_model.ort tokens.txt
+    mv "$work/decoder_model_merged.ort" "$from/decoder.ort"; mv "$work/encoder_model.ort" "$from/encoder.ort"; mv "$work/tokens.txt" "$from/tokens.txt"
+    fetch "v2.0.4/$program.tar.bz2" sherpa-onnx-offline; mv "$work/sherpa-onnx-offline" "$from/hear"; chmod +x "$from/hear"
+  fi
+  fetch "asr-models/$parakeet.tar.bz2" encoder.int8.onnx decoder.int8.onnx joiner.int8.onnx tokens.txt
+  for name in decoder.int8.onnx joiner.int8.onnx tokens.txt; do mv "$work/$name" "$from/parakeet/$name"; done
+  # ONNX Runtime (MIT license) makes its improvements of the encoder here and not at each start on the handheld, and puts the weights in a file of their own, which Linux reads with no copy: 6 seconds to get ready and not 9, and 40 MB less memory.
+  curl -fsSL -o "$work/ort.whl" https://files.pythonhosted.org/packages/a3/81/55845186c20cba59f614991f4065dea148e48eeb9749893768c85ce64327/onnxruntime-1.32.0-cp312-cp312-manylinux_2_28_x86_64.whl
+  echo "99e1074c4b2197accd5073052a465361be17b89c093b8ffb6e6bd8f986c52df8  $work/ort.whl" | sha256sum -c --quiet
+  python3 -c '
+import sys, zipfile
+work, out = sys.argv[1:]
+zipfile.ZipFile(work + "/ort.whl").extractall(work + "/ort"); sys.path.insert(0, work + "/ort")
+import onnxruntime as ort
+how = ort.SessionOptions(); how.graph_optimization_level = ort.GraphOptimizationLevel.ORT_ENABLE_EXTENDED; how.optimized_model_filepath = out + "/encoder.onnx"
+how.add_session_config_entry("session.optimized_model_external_initializers_file_name", "encoder.weights")
+how.add_session_config_entry("session.optimized_model_external_initializers_min_size_in_bytes", "1024")
+ort.InferenceSession(work + "/encoder.int8.onnx", how, providers=["CPUExecutionProvider"])' "$work" "$PWD/$from/parakeet"
+  # The pieces of words with their rank. The hints need it: device/hear.sh.
+  awk 'NF == 2 && $1 != "<blk>" { printf "%s\t%d\n", $1, -$2 }' "$from/parakeet/tokens.txt" > "$from/parakeet/bpe.vocab"
+  good "$from" || { echo "these are not the files that we know"; exit 1; }
+fi
+cp -ruf "$from"/* "$pages/"
+for number in "$@"; do
+  # A job has 60 seconds, and the Wi-Fi brings about 2 MB in one. So each file is a job of its own, and the next job goes on where a large one stopped.
+  echo "$sums" | while read -r sum name; do
+    size=$(wc -c < "$from/$name"); try=0; said="$name did NOT come"
+    while [ $try -lt 8 ]; do
+      try=$((try + 1))
+      said=$(bin/crib do "$number" "to=/mnt/SDCARD/homeboy/ears; mkdir -p \$to/parakeet; cd \$to || exit 1
+        is() { [ \"\$(sha256sum \"\$1\" 2> /dev/null | cut -d' ' -f1)\" = $sum ]; }
+        is $name && { echo '$name is there'; exit; }
+        curl -sS -C - -m 45 -o $name.part $web/ears/$name 2> /dev/null
+        [ \"\$(cat $name.part 2> /dev/null | wc -c)\" -ge $size ] || { echo '$name comes'; exit; }
+        is $name.part && chmod +x $name.part && sync && mv $name.part $name && echo '$name is new' || { rm -f $name.part; echo '$name did NOT come'; }" < /dev/null) || said="$name did NOT come"
+      # When the menu restarts for a new version, the job ends with it. The next one goes on.
+      case $said in *"$name comes"* | *"NOT come"*) sleep 2 ;; *) break ;; esac
+    done
+    echo "$said"
+    # The last file says that all is there, so it must not come without the others.
+    case $said in *"$name is "*) ;; *) echo "stopped: start bin/ears $number again"; break ;; esac
+  done | sed "s/^/$number: /" &
+done
+wait

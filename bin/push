@@ -1,0 +1,11 @@
+#!/bin/sh
+# Builds for the handhelds and puts our programs in, over the home Wi-Fi: `bin/push` for both, or `bin/push 1`. It ends when each handheld runs the new version and reaches the crib with it, or says why not.
+# When somebody plays, the version waits on the card and goes in by itself. When the version does not work, the one before it comes back.
+set -eu
+cd "$(dirname "$0")/.."
+mkdir -p build
+bin/device > build/log-device 2>&1 || { cat build/log-device; exit 1; }
+who=${1:-both}
+bin/crib deploy programs "$who" > /dev/null
+bin/crib refresh
+exec bin/crib install "$who"

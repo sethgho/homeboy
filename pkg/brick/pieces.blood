@@ -1,0 +1,37 @@
+/// A large file from the card a piece at a time, so that no picture is late.
+namespace brick
+
+pub struct Pieces { file: i32, pub at: u64, pub whole: Vec<u32> }
+
+pub fn no_pieces() -> Pieces { Pieces { file: -1, at: 0, whole: [] } }
+
+/// Opens a file of numbers. False when it is not there, or when it is larger than `most` bytes.
+pub fn Pieces.open(mut p: Pieces, name: Name, most: i64) -> bool needs { Kernel } {
+    p.close()
+    let size = size_at(name)
+    if size <= 0 || size > most || size % 4 != 0 { return false }
+    provide { std.mem.Arena } { try { p.file = Kernel.open(std.ffi.CStr.from_bytes(name.view_of())?, READ | OWN, 0) } catch { _ => {} } }
+    if p.file < 0 { return false }
+    p.whole = std.Vec.filled<u32>((size / 4).to_u64(), 0)
+    true
+}
+
+pub fn Pieces.is_open(p: Pieces) -> bool { p.file >= 0 }
+
+/// Reads up to `many` numbers more. False when the card does not give them.
+pub fn Pieces.more(mut p: Pieces, many: u64) -> bool needs { Kernel } {
+    let to = std.num.min(p.at + many, p.whole.len())
+    let size = (to - p.at) * 4
+    let good = p.file >= 0 && Kernel.read_dots_at(p.file, mut p.whole[p.at..to], size, (p.at * 4).to_i64()) == size.to_i64()
+    p.at = to
+    good
+}
+
+pub fn Pieces.is_whole(p: Pieces) -> bool { p.whole.len() > 0 && p.at == p.whole.len() }
+
+pub fn Pieces.close(mut p: Pieces) needs { Kernel } {
+    if p.file >= 0 { let _ = Kernel.close(p.file) }
+    p.file = -1
+    p.at = 0
+    p.whole = []
+}

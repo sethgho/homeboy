@@ -1,0 +1,142 @@
+/// Light that is added to what is there: glows, beams and sparks. Two lights on one dot make it brighter, as real ones do.
+namespace stage
+
+const GLOW: u32 = 3
+
+/// A light with its middle at `x` and `y`. It is strongest there and ends softly at `radius`. The look gives the ink, its tone and how strong it is.
+pub fn Stage.glow(mut s: Stage, x: f32, y: f32, radius: f32, look: Look) { s.beam(x, y, x, y, radius, look) }
+
+/// A light along a line, `radius` dots to each side: a laser, a lamp of a street that a wet road mirrors, a trail.
+pub fn Stage.beam(mut s: Stage, ax: f32, ay: f32, bx: f32, by: f32, radius: f32, look: Look) {
+    if radius < 1.0 { return }
+    let (dx, dy) = (bx - ax, by - ay)
+    let half = std.f32.sqrt(dx * dx + dy * dy) * 0.5
+    let turned = if half > 0.0 { look.turned(std.f32.atan2(dy, dx)) } else { look }
+    let m = turned.mark((ax + bx) * 0.5, (ay + by) * 0.5, half + radius, radius, 1.0)
+    s.put(Mark { kind: GLOW, round: half, sharp: 1.0 / (radius * radius), ..m })
+}
+
+/// Two lines share their light: nobody can see that in a thing with no edge, and it is almost half of the work.
+@overflow(wrap) fn Stage.draw_glow(s: Stage, m: Mark, top: i32, mut px: [u32]) {
+    let tone = std.f32.clamp(m.light.base + m.light.down * (m.top + m.bottom).to_f32() * 0.5, 0.0, 15.0).to_u32()
+    let color = s.inks[((m.ink & 255) * 16 + tone).to_u64()]
+    let red_blue = std.simd.u32x8.splat(color & 0xff00ff)
+    let green = std.simd.u32x8.splat((color >> 8) & 255)
+    let two = std.simd.u32x8.splat(0xff00ff)
+    let low = std.simd.u32x8.splat(255)
+    let alpha = std.simd.u32x8.splat(0xff000000)
+    let half = std.simd.f32x8.splat(m.round)
+    let sharp = std.simd.f32x8.splat(m.sharp)
+    let (zero, one) = (std.simd.f32x8.splat(0.0), std.simd.f32x8.splat(1.0))
+    let strong = std.simd.f32x8.splat(m.strength.to_f32())
+    let straight = m.v.across == 0.0
+    for pair in 0u64..4 {
+        let y = top + (pair * 2).to_i32()
+        if y + 1 < m.top || y >= m.bottom { continue }
+        let line = y.to_f32() + 0.5
+        let (left, right) = m.span(line)
+        let v_line = m.v.base + m.v.down * line
+        let rest = 1.0 - v_line * v_line * m.sharp
+        if straight {
+            // Only the part of the line that is in the light.
+            if rest <= 0.0 { continue }
+            let reach = m.round + std.f32.sqrt(rest / m.sharp)
+            let middle = -m.u.base * m.u.across
+            left = std.f32.clamp(middle - reach, 0.0, 1024.0).to_i32()
+            right = std.f32.clamp(middle + reach + 1.0, 0.0, 1024.0).to_i32()
+        }
+        if left >= right { continue }
+        let u_base = std.simd.f32x8.splat(m.u.base + m.u.down * line)
+        for group in (left / 8).to_u64()..((right + 7) / 8).to_u64() {
+            let xf = std.simd.i32x8.to_f32(std.simd.i32x8.splat((group * 8).to_i32()) + std.simd.i32x8.from_array(LANES_I))
+            let u = std.simd.f32x8.max(std.simd.f32x8.abs(u_base + std.simd.f32x8.splat(m.u.across) * xf) - half, zero)
+            let w = if straight { std.simd.f32x8.splat(rest) - u * u * sharp } else {
+                let v = std.simd.f32x8.splat(v_line) + std.simd.f32x8.splat(m.v.across) * xf
+                one - (u * u + v * v) * sharp
+            }
+            w = std.simd.f32x8.max(w, zero)
+            let part = std.simd.f32x8.to_u32(w * w * strong)
+            let more = ((red_blue * part) >> 8) & two
+            let more_green = (green * part) >> 8
+            for at in [pair * 2 * WIDE + group * 8, (pair * 2 + 1) * WIDE + group * 8] {
+                let under = std.simd.u32x8.load_slice(px, at)
+                let a = (under & two) + more
+                let full = a & std.simd.u32x8.splat(0x1000100)
+                let b = std.simd.u32x8.min(((under >> 8) & low) + more_green, low) << 8
+                std.simd.u32x8.store_slice(((a | (full - (full >> 8))) & two) | b | alpha, mut px, at)
+            }
+        }
+    }
+}
+
+/// How many sparks can be in one picture.
+pub const SPARKS: u32 = 16384
+
+/// `at` has 12 bits for the line, 12 for the place in it and 2 for the size less 1.
+@repr(C) @derive(Copy)
+struct Spark { at: u32, color: u32 }
+
+@repr(C) @derive(Copy)
+struct Sparks { count: u32, all: [Spark; 16384], first: [u32; 97], order: [u16; 16384], sums: [u32; 97] }
+
+const NO_SPARKS: Sparks = Sparks { count: 0, all: [Spark { at: 0, color: 0 }; 16384], first: [0; 97], order: [0; 16384], sums: [0; 97] }
+
+/// One dot of light, 1 to 4 dots large. They are cheap: ten thousand in a picture are fine. They lie behind the marks in front, and before all solid things.
+/// `color` is as in `color_ink`. A dark color is a weak light.
+@inline pub fn Stage.spark(mut s: Stage, x: f32, y: f32, size: u32, color: u32) {
+    if !(x >= 0.0 && y >= 0.0 && x < 1020.0 && y < 768.0) || s.sparks.count >= SPARKS { return }
+    let part = std.num.clamp(size, 1, 4) - 1
+    s.sparks.all[s.sparks.count.to_u64()] = Spark { at: y.to_u32() | (x.to_u32() << 12) | (part << 24), color: color & 0xffffff }
+    s.sparks.count = s.sparks.count + 1
+}
+
+/// The numbers of the sparks that begin in each band. A spark can reach into the next one.
+@overflow(wrap) fn Sparks.close(mut p: Sparks) {
+    if p.count == 0 { return }
+    let next = [0u32; 98]
+    p.sums = [0; 97]
+    for i in 0..p.count.to_u64() {
+        let one = p.all[i]
+        let band = ((one.at & 4095) >> 3).to_u64()
+        next[band + 1] = next[band + 1] + 1
+        let sum = (one.at ^ (one.color * 2654435761)) * 16777619
+        p.sums[band] = p.sums[band] + (sum ^ (sum >> 15))
+    }
+    for i in 1..98 { next[i] = next[i] + next[i - 1] }
+    for i in 0..97 { p.first[i] = next[i] }
+    for i in 0..p.count.to_u64() {
+        let band = ((p.all[i].at & 4095) >> 3).to_u64()
+        p.order[next[band].to_u64()] = i.to_u16()
+        next[band] = next[band] + 1
+    }
+}
+
+/// How much light each dot of a spark gives, line by line, for the sizes 1 to 4.
+const SPARK_PARTS: [u32; 64] = [
+    256, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+    256, 256, 0, 0, 256, 256, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+    96, 256, 96, 0, 256, 256, 256, 0, 96, 256, 96, 0, 0, 0, 0, 0,
+    64, 200, 200, 64, 200, 256, 256, 200, 200, 256, 256, 200, 64, 200, 200, 64,
+]
+
+@inline(never) @overflow(wrap) fn Stage.draw_sparks(s: Stage, number: u64, top: i32, mut px: [u32]) {
+    let two = std.simd.u32x4.splat(0xff00ff)
+    let low = std.simd.u32x4.splat(255)
+    let from = s.sparks.first[number - std.num.min(number, 1)].to_u64()
+    let to = s.sparks.first[number + 1].to_u64()
+    for i in from..to {
+        let one = s.sparks.all[s.sparks.order[i].to_u64()]
+        let (y, x, size) = ((one.at & 4095).to_i32(), ((one.at >> 12) & 4095).to_u64(), ((one.at >> 24) & 3).to_i32())
+        let red_blue = std.simd.u32x4.splat(one.color) & two
+        let green = std.simd.u32x4.splat((one.color >> 8) & 255)
+        for line in std.num.max(y, top)..std.num.min(y + size + 1, top + 8) {
+            let at = (line - top).to_u64() * WIDE + x
+            let part = std.simd.u32x4.load_slice(SPARK_PARTS, (size * 16 + (line - y) * 4).to_u64())
+            let under = std.simd.u32x4.load_slice(px, at)
+            let a = (under & two) + (((red_blue * part) >> 8) & two)
+            let b = std.simd.u32x4.min(((under >> 8) & low) + ((green * part) >> 8), low)
+            let full = a & std.simd.u32x4.splat(0x1000100)
+            std.simd.u32x4.store_slice(((a | (full - (full >> 8))) & two) | (b << 8) | std.simd.u32x4.splat(0xff000000), mut px, at)
+        }
+    }
+}

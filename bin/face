@@ -1,0 +1,83 @@
+#!/usr/bin/env python3
+"""bin/face: makes pkg/face/face.blood, the letters of the menu, from the fonts in pkg/face/type. They are not in pkg/stage, so no game carries them.
+
+The dots are as those of bin/type: 128 is on the edge of a letter, more is inside. Run it only after a change of a font or of this file. The fonts have the SIL Open Font License, which is beside them."""
+from concurrent.futures import ProcessPoolExecutor
+from pathlib import Path
+import numpy as np
+from PIL import Image, ImageDraw, ImageFont
+
+HERE = Path(__file__).resolve().parent.parent / "pkg/face"
+REACH, FINE = 6, 8  # as in bin/type, and as TYPE_REACH in pkg/stage/letters.blood
+LEAN = 0.2  # how far an oblique letter leans: so many dots to the right for each dot up
+# name, file, em, weight of a variable font, oblique, what it is for
+FACES = [
+    ("MARK", "Anton-Regular.ttf", 56, None, False, "our name at the top"),
+    ("HEAD", "Oswald.ttf", 48, 700, False, "tabs, titles, rows and actions"),
+    ("NAME", "Anton-Regular.ttf", 40, None, True, "the name of a game on its cartridge"),
+    ("MONO", "JetBrainsMono.ttf", 28, 800, False, "facts, numbers and keys"),
+]
+
+
+def glyph(job):
+    file, em, weight, oblique, code = job
+    font = ImageFont.truetype(HERE / "type" / file, em * FINE)
+    if weight:
+        font.set_variation_by_axes([weight])
+    lean = LEAN if oblique else 0
+    box = font.getbbox(chr(code), anchor="ls")
+    step = font.getlength(chr(code)) / FINE
+    # Our name has capitals only.
+    if box[2] <= box[0] or box[3] <= box[1] or (em == 56 and not 65 <= code <= 90):
+        return b"", 0, 0, 0, 0, step
+    box = (box[0] - max(box[3], 0) * lean, box[1], box[2] - min(box[1], 0) * lean, box[3])
+    left, top = int(box[0] // FINE) - REACH, int(box[1] // FINE) - REACH
+    wide, high = int(-(-box[2] // FINE)) + REACH - left, int(-(-box[3] // FINE)) + REACH - top
+    assert wide <= 64, (file, chr(code), wide)  # draw_letter in pkg/stage takes no wider one
+    edge = REACH * FINE
+    big = Image.new("L", (wide * FINE + 2 * edge, high * FINE + 2 * edge))
+    ImageDraw.Draw(big).text((edge - left * FINE, edge - top * FINE), chr(code), font=font, fill=255, anchor="ls")
+    if lean:  # round the line that the letters stand on
+        base = edge - top * FINE
+        big = big.transform(big.size, Image.Transform.AFFINE, (1, lean, -lean * base, 0, 1, 0), Image.Resampling.BICUBIC)
+    full = np.asarray(big) > 127
+    y, x = np.mgrid[-edge:edge, -edge:edge] + 0.5
+    away = np.sqrt(x * x + y * y)
+    out = np.empty((high, wide), np.uint8)
+    for r in range(high):
+        for c in range(wide):
+            cy, cx = edge + r * FINE + FINE // 2, edge + c * FINE + FINE // 2
+            near = full[cy - edge:cy + edge, cx - edge:cx + edge]
+            inside, outside = np.where(near, edge, away).min(), np.where(near, away, edge).min()
+            far = (inside if full[cy, cx] else -outside) / FINE
+            out[r, c] = np.clip(round(128 + far * 127 / REACH), 0, 255)
+    return out.tobytes(), wide, high, left, top, step
+
+
+def main():
+    lines = ["/// The letters of the menu. bin/face makes this file from the fonts in type/, which are under the SIL Open Font License.", "namespace face", ""]
+    dots, tables = b"", []
+    jobs = [(file, em, weight, oblique, code) for _, file, em, weight, oblique, _ in FACES for code in range(32, 127)]
+    with ProcessPoolExecutor(4) as pool:
+        done = iter(list(pool.map(glyph, jobs, chunksize=8)))
+    for name, _, em, _, _, about in FACES:
+        rows = []
+        for _ in range(32, 127):
+            data, wide, high, left, top, step = next(done)
+            rows.append(f"    stage.Glyph {{ from: {len(dots)}, wide: {wide}, high: {high}, left: {left}.0, top: {top}.0, step: {step:.3f} }},")
+            dots += data
+        tables += [f"/// For {about}.", f"pub const {name}: stage.Font = stage.Font {{ em: {em}.0, glyphs: {name}_GLYPHS }}", f"const {name}_GLYPHS: [stage.Glyph; 95] = [", *rows, "]", ""]
+    # Blood 0.0.19 takes no table of more than 262,144 bytes, so there is more than one.
+    parts = [dots[i:i + 200000] for i in range(0, len(dots), 200000)]
+    lines += tables + ["/// How many bytes `dots` writes.", f"pub const SIZE: u64 = {len(dots)}", "",
+                       "/// The dots of all letters. The host makes them the first part of its art.", "pub fn dots(mut out: [u8]) {",
+                       *[f"    for i in 0..{len(part)} {{ out[{n * 200000} + i] = DOTS_{n}[i] }}" for n, part in enumerate(parts)], "}", ""]
+    for n, part in enumerate(parts):
+        lines += [f"const DOTS_{n}: [u8; {len(part)}] = ["]
+        lines += ["    " + ",".join(map(str, part[i:i + 40])) + "," for i in range(0, len(part), 40)] + ["]", ""]
+    (HERE / "face.blood").write_text("\n".join(lines))
+    print(len(dots), "bytes")
+
+
+if __name__ == "__main__":
+    main()

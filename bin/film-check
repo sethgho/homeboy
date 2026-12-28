@@ -1,0 +1,19 @@
+#!/bin/sh
+# A short film of each cart that the graphics chip draws, on Mesa here: the game must have no fault, the driver no error, and the pack must have all that the game names.
+# A pack lies outside of git. A cart that has no pack on this machine is left out, and the check says so.
+set -eu
+cd "$(dirname "$0")/.."
+mkdir -p build/log
+failed=0
+for cart in $(grep -l '"cart_scene"\|"cart_view"' samples/*/*.blood carts/*/*.blood 2> /dev/null | cut -d/ -f2 | sort -u); do
+  pack=$(ls -t "$HOME/.local/state/homeboy-chip/packs/$cart-"[0-9a-f]* 2> /dev/null | head -1 || true)
+  if [ -z "$pack" ] && [ -e "build/deep/$cart.pack" ]; then pack=build/deep/$cart.pack; fi
+  if [ -z "$pack" ]; then echo "$cart: no pack on this machine, left out"; continue; fi
+  log=build/log/film-$cart
+  if ! bin/deep "$cart" here > "$log" 2>&1; then echo "$cart: it does not build"; cat "$log"; failed=1; continue; fi
+  if ! EGL_PLATFORM=surfaceless "build/deep/$cart-here" "$pack" film wait:800 A:3500 listen:$log.raw UP:2000 LEFT:500 A:300 shot:$log.ppm > "$log" 2>&1; then echo "$cart: the film stopped"; cat "$log"; failed=1; continue; fi
+  if grep -q "has a fault\|driver says\|not whole\|cannot\|not a step" "$log" || ! grep -q "seconds heard" "$log"; then echo "$cart: the film is not right"; cat "$log"; failed=1; continue; fi
+  rm -f "$log.raw" "$log.ppm"
+  echo "$cart: $(grep "seconds heard" "$log")"
+done
+exit $failed

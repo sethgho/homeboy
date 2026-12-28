@@ -1,0 +1,172 @@
+namespace pair
+
+/// A game that is nothing but a number, in which every step before it counts.
+@overflow(wrap) fn step(state: u32, one: u32, two: u32) -> u32 { ((state ^ one) * 16777619 + two * 31 + 7) ^ (state >> 13) }
+
+struct Player { pair: Pair, state: u32, states: [u32; 16], back: u32, most: u32, dice: u32, pad: u32, heard: u32, breaks: u32 }
+
+fn player(seat: u32) -> Player { Player { pair: Pair.new(seat, 99, 0), state: 5, states: [0; 16], back: 0, most: 0, dice: 100 + seat, pad: 0, heard: 0, breaks: 0 } }
+
+/// One picture, as a host does it.
+fn Player.picture(mut p: Player, ms: u32, rests: bool) {
+    // A hand holds a button for some pictures.
+    if roll(mut p.dice) % 6 == 0 { p.pad = roll(mut p.dice) & 255 }
+    let was = p.pair.now
+    let (from, to) = p.pair.turn(ms, p.pad, rests)
+    if from < was {
+        p.state = p.states[(from % STATES).to_u64()]
+        p.back = p.back + 1
+        p.most = std.num.max(p.most, was - from)
+    }
+    for at in from..to {
+        p.states[(at % STATES).to_u64()] = p.state
+        let (one, two) = p.pair.pads(at)
+        p.state = step(p.state, one, two)
+        if p.breaks != 0 && at == p.breaks { p.state = 1 }
+        if p.pair.fresh(at, 1) != 0 { p.heard = p.heard + 1 }
+    }
+    if p.pair.to_prove() is .Some(at) { p.pair.proved(at, p.states[(at % STATES).to_u64()]) }
+}
+
+/// `loss` of a hundred packets do not arrive, and the others take from `least` to `most` pictures.
+fn match_of(mut a: Player, mut b: Player, pictures: u32, loss: u32, least: u32, most: u32) {
+    let to_a = air()
+    let to_b = air()
+    let dice: u32 = 7
+    for i in 0..pictures {
+        let ms = i * 1000 / 60
+        to_a.bring(mut a.pair, i, ms)
+        to_b.bring(mut b.pair, i, ms)
+        a.picture(ms, false)
+        // The second one begins later.
+        if i > 40 { b.picture(ms, false) }
+        if roll(mut dice) % 100 >= loss { to_b.carry(a.pair, i + least + roll(mut dice) % (most - least + 1)) }
+        if i > 40 && roll(mut dice) % 100 >= loss { to_a.carry(b.pair, i + least + roll(mut dice) % (most - least + 1)) }
+    }
+}
+
+/// The state that both have for sure must be the same, picture for picture.
+fn same(a: Player, b: Player) -> bool {
+    let sure = std.num.min(std.num.min(a.pair.now - 1, b.pair.now - 1), std.num.min(a.pair.theirs_to, b.pair.theirs_to))
+    // What came in after the last picture is not done yet.
+    if a.pair.wrong <= sure { sure = a.pair.wrong }
+    if b.pair.wrong <= sure { sure = b.pair.wrong }
+    if a.pair.now - sure >= STATES || b.pair.now - sure >= STATES { return false }
+    a.states[(sure % STATES).to_u64()] == b.states[(sure % STATES).to_u64()]
+}
+
+test "over a good radio both have the same game, and hardly go back" {
+    let a = player(0)
+    let b = player(1)
+    match_of(mut a, mut b, 6000, 0, 1, 1)
+    assert same(a, b)
+    assert a.pair.now > 5900 && b.pair.now > 5900
+    assert a.back + b.back < 60
+    assert a.pair.mood(100000) == Mood.Plays
+}
+
+test "over a bad radio both have the same game too, and it does not get slower" {
+    let a = player(0)
+    let b = player(1)
+    match_of(mut a, mut b, 12000, 20, 1, 5)
+    assert same(a, b)
+    assert a.pair.now > 11500 && b.pair.now > 11500
+    assert a.back > 100 && b.back > 100
+    assert a.most <= MOST_BACK && b.most <= MOST_BACK
+    // Nobody runs far before the other one.
+    assert a.pair.now < b.pair.now + 5 && b.pair.now < a.pair.now + 5
+    assert !a.pair.apart && !b.pair.apart
+    // Each picture is to hear one time.
+    assert a.heard == a.pair.now
+}
+
+test "over a very bad radio it waits, and never gets wrong" {
+    let a = player(0)
+    let b = player(1)
+    match_of(mut a, mut b, 12000, 60, 2, 12)
+    assert same(a, b)
+    assert a.pair.now > 3000
+    assert !a.pair.apart && !b.pair.apart
+}
+
+test "a game that is not the same on both is found" {
+    let a = player(0)
+    let b = player(1)
+    b.breaks = 500
+    match_of(mut a, mut b, 900, 0, 1, 2)
+    assert a.pair.mood(15000) == Mood.Apart || b.pair.mood(15000) == Mood.Apart
+}
+
+test "a pause of one is a pause of both, and then they go on" {
+    let a = player(0)
+    let b = player(1)
+    match_of(mut a, mut b, 200, 0, 1, 1)
+    let out = [0u8; 164]
+    let ms: u32 = 3400
+    // The menu speaks for the game of a.
+    for _ in 0..200 {
+        let size = rest(0, 99, mut out)
+        assert b.pair.hear(ms, out[0..size])
+        b.picture(ms, false)
+        ms = ms + 16
+    }
+    assert b.pair.mood(ms) == Mood.Rests
+    let stood = b.pair.now
+    assert stood < 215
+    for i in 0..100 {
+        let size = a.pair.speak(mut out)
+        let _ = b.pair.hear(ms, out[0..size])
+        size = b.pair.speak(mut out)
+        let _ = a.pair.hear(ms, out[0..size])
+        a.picture(ms, false)
+        b.picture(ms, false)
+        ms = ms + 16
+    }
+    assert b.pair.now > stood + 80 && a.pair.now > stood + 80
+    assert b.pair.mood(ms) == Mood.Plays
+    assert same(a, b)
+}
+
+test "who leaves is gone, and who says nothing is lost" {
+    let a = player(0)
+    let b = player(1)
+    match_of(mut a, mut b, 200, 0, 1, 1)
+    assert b.pair.mood(3400) == Mood.Plays
+    assert b.pair.mood(3340 + LOST_AFTER + 100) == Mood.Lost
+    a.pair.leave()
+    let out = [0u8; 164]
+    let size = a.pair.speak(mut out)
+    let _ = b.pair.hear(3400, out[0..size])
+    assert b.pair.mood(3400) == Mood.Left
+}
+
+test "a packet of another game, or a broken one, does nothing" {
+    let a = Pair.new(0, 1, 0)
+    let b = Pair.new(1, 2, 0)
+    let out = [0u8; 164]
+    let size = a.speak(mut out)
+    assert !b.hear(0, out[0..size])
+    let c = Pair.new(1, 1, 0)
+    assert !c.hear(0, out[0..20])
+    // A count that is not there.
+    out[32] = 200
+    assert c.hear(0, out[0..size])
+    assert c.theirs_to == DELAY
+    // Its own voice.
+    assert !a.hear(0, out[0..size])
+}
+
+test "a game that never guesses has the same steps on both, and never goes back" {
+    for (loss, least, most) in [(0u32, 1u32, 2u32), (20, 1, 5)] {
+        let a = player(0)
+        let b = player(1)
+        a.pair.never_guess(3)
+        b.pair.never_guess(3)
+        match_of(mut a, mut b, 6000, loss, least, most)
+        assert same(a, b)
+        assert a.back == 0 && b.back == 0
+        // A radio that is late makes it wait. A good one does not.
+        assert a.pair.now > (if loss == 0 { 5900 } else { 3000 })
+        assert a.pair.mood(100000) == Mood.Plays
+    }
+}

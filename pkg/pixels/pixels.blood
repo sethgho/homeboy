@@ -1,0 +1,145 @@
+/// The picture. 256 by 192 dots, each 4 by 4 on the handheld's screen of 1024 by 768. A dot is 0xAABBGGRR.
+namespace pixels
+
+pub const WIDE: u64 = 256
+pub const HIGH: u64 = 192
+
+pub const INK: u32 = 0xff202020
+pub const PAPER: u32 = 0xffd8d8d8
+pub const MID: u32 = 0xff909090
+pub const SOFT: u32 = 0xffb8b8b8
+pub const WHITE: u32 = 0xffffffff
+
+pub fn fill(mut px: [u32], color: u32) {
+    for i in 0..px.len() { px[i] = color }
+}
+
+/// What falls outside the picture is cut off.
+pub fn rect(mut px: [u32], x: i32, y: i32, w: i32, h: i32, color: u32) {
+    let left = std.num.max(x, 0)
+    let right = std.num.min(x + w, 256)
+    let top = std.num.max(y, 0)
+    let bottom = std.num.min(y + h, 192)
+    if left >= right || top >= bottom { return }
+    for row in top..bottom {
+        for col in left..right { px[(row * 256 + col).to_u64()] = color }
+    }
+}
+
+pub fn frame(mut px: [u32], x: i32, y: i32, w: i32, h: i32, color: u32) {
+    rect(mut px, x, y, w, 1, color)
+    rect(mut px, x, y + h - 1, w, 1, color)
+    rect(mut px, x, y, 1, h, color)
+    rect(mut px, x + w - 1, y, 1, h, color)
+}
+
+/// Letters of 5 by 7 dots, from the space to Z. Each byte is a column, with the top dot in the lowest bit.
+const LETTERS: [u8; 295] = [
+    0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x5f, 0x00, 0x00, 0x00, 0x07, 0x00, 0x07, 0x00, 0x14, 0x7f, 0x14, 0x7f, 0x14,
+    0x24, 0x2a, 0x7f, 0x2a, 0x12, 0x23, 0x13, 0x08, 0x64, 0x62, 0x36, 0x49, 0x56, 0x20, 0x50, 0x00, 0x08, 0x07, 0x03, 0x00,
+    0x00, 0x1c, 0x22, 0x41, 0x00, 0x00, 0x41, 0x22, 0x1c, 0x00, 0x2a, 0x1c, 0x7f, 0x1c, 0x2a, 0x08, 0x08, 0x3e, 0x08, 0x08,
+    0x00, 0x80, 0x70, 0x30, 0x00, 0x08, 0x08, 0x08, 0x08, 0x08, 0x00, 0x00, 0x60, 0x60, 0x00, 0x20, 0x10, 0x08, 0x04, 0x02,
+    0x3e, 0x51, 0x49, 0x45, 0x3e, 0x00, 0x42, 0x7f, 0x40, 0x00, 0x72, 0x49, 0x49, 0x49, 0x46, 0x21, 0x41, 0x49, 0x4d, 0x33,
+    0x18, 0x14, 0x12, 0x7f, 0x10, 0x27, 0x45, 0x45, 0x45, 0x39, 0x3c, 0x4a, 0x49, 0x49, 0x31, 0x41, 0x21, 0x11, 0x09, 0x07,
+    0x36, 0x49, 0x49, 0x49, 0x36, 0x46, 0x49, 0x49, 0x29, 0x1e, 0x00, 0x00, 0x14, 0x00, 0x00, 0x00, 0x40, 0x34, 0x00, 0x00,
+    0x00, 0x08, 0x14, 0x22, 0x41, 0x14, 0x14, 0x14, 0x14, 0x14, 0x00, 0x41, 0x22, 0x14, 0x08, 0x02, 0x01, 0x59, 0x09, 0x06,
+    0x3e, 0x41, 0x5d, 0x59, 0x4e, 0x7c, 0x12, 0x11, 0x12, 0x7c, 0x7f, 0x49, 0x49, 0x49, 0x36, 0x3e, 0x41, 0x41, 0x41, 0x22,
+    0x7f, 0x41, 0x41, 0x41, 0x3e, 0x7f, 0x49, 0x49, 0x49, 0x41, 0x7f, 0x09, 0x09, 0x09, 0x01, 0x3e, 0x41, 0x41, 0x51, 0x73,
+    0x7f, 0x08, 0x08, 0x08, 0x7f, 0x00, 0x41, 0x7f, 0x41, 0x00, 0x20, 0x40, 0x41, 0x3f, 0x01, 0x7f, 0x08, 0x14, 0x22, 0x41,
+    0x7f, 0x40, 0x40, 0x40, 0x40, 0x7f, 0x02, 0x1c, 0x02, 0x7f, 0x7f, 0x04, 0x08, 0x10, 0x7f, 0x3e, 0x41, 0x41, 0x41, 0x3e,
+    0x7f, 0x09, 0x09, 0x09, 0x06, 0x3e, 0x41, 0x51, 0x21, 0x5e, 0x7f, 0x09, 0x19, 0x29, 0x46, 0x26, 0x49, 0x49, 0x49, 0x32,
+    0x03, 0x01, 0x7f, 0x01, 0x03, 0x3f, 0x40, 0x40, 0x40, 0x3f, 0x1f, 0x20, 0x40, 0x20, 0x1f, 0x3f, 0x40, 0x38, 0x40, 0x3f,
+    0x63, 0x14, 0x08, 0x14, 0x63, 0x03, 0x04, 0x78, 0x04, 0x03, 0x61, 0x59, 0x49, 0x4d, 0x43,
+]
+
+/// Small letters become big ones. A letter that is not in the set becomes a gap.
+fn letter(mut px: [u32], x: i32, y: i32, code: u8, size: i32, color: u32) {
+    let c = if code >= 97 && code <= 122 { code - 32 } else { code }
+    if c < 32 || c > 90 { return }
+    for col in 0..5 {
+        let bits = LETTERS[(c - 32).to_u64() * 5 + col]
+        for row in 0..7 {
+            if (bits >> row.to_u8()) & 1 == 1 { rect(mut px, x + col.to_i32() * size, y + row.to_i32() * size, size, size, color) }
+        }
+    }
+}
+
+/// Stops at the end or at a zero byte.
+pub fn letters(mut px: [u32], x: i32, y: i32, text: [u8], size: i32, color: u32) {
+    let at = x
+    for i in 0..text.len() {
+        if text[i] == 0 { return }
+        letter(mut px, at, y, text[i], size, color)
+        at = at + 6 * size
+    }
+}
+
+pub fn write(mut px: [u32], x: i32, y: i32, text: str, size: i32, color: u32) {
+    let at = x
+    for i in 0..text.len() {
+        letter(mut px, at, y, text.byte(i), size, color)
+        at = at + 6 * size
+    }
+}
+
+pub fn number(mut px: [u32], x: i32, y: i32, value: u32, size: i32, color: u32) {
+    let digits = [0u8; 10]
+    let rest = value
+    let count: u64 = 0
+    loop {
+        digits[9 - count] = 48 + (rest % 10).to_u8()
+        rest = rest / 10
+        count = count + 1
+        if rest == 0 { break }
+    }
+    letters(mut px, x, y, digits[10 - count..10], size, color)
+}
+
+/// The buttons, one bit each. They are the same for the handheld's menu and for every cart. The settings of the handheld show where each one is.
+pub const UP: u32 = 1
+pub const DOWN: u32 = 2
+pub const LEFT: u32 = 4
+pub const RIGHT: u32 = 8
+pub const A: u32 = 16
+pub const B: u32 = 32
+pub const X: u32 = 64
+pub const Y: u32 = 128
+/// These two are the system's: a game never sees them. MENU opens the panel, and START is the pause.
+pub const MENU: u32 = 256
+pub const START: u32 = 512
+/// The four keys at the back.
+pub const L1: u32 = 0x400
+pub const R1: u32 = 0x800
+pub const L2: u32 = 0x1000
+pub const R2: u32 = 0x2000
+/// The left and the right stick, pressed in. Leaning the left stick is the same as the cross.
+pub const L3: u32 = 0x4000
+pub const R3: u32 = 0x8000
+pub const SELECT: u32 = 0x10000
+/// The two small bars under the screen.
+pub const F1: u32 = 0x20000
+pub const F2: u32 = 0x40000
+/// The keys at the sides. They are the system's too.
+pub const HOME: u32 = 0x80000
+pub const VOLUP: u32 = 0x100000
+pub const VOLDOWN: u32 = 0x200000
+pub const SWITCH: u32 = 0x400000
+
+pub fn down(pad: u32, button: u32) -> bool { pad & button != 0 }
+
+/// A pad has the right stick in it too when a game for two wants that: four bits for each way, from -7 to 7, and 0 is the middle.
+const AIM: u32 = 23
+fn seventh(lean: i32) -> u32 {
+    let part = ((lean + 100) * 7 + 50) / 100 - 7
+    (if part < 0 { part + 16 } else { part }).to_u32()
+}
+fn lean(bits: u32) -> i32 {
+    let part = (bits & 15).to_i32()
+    (if part > 7 { part - 16 } else { part }) * 100 / 7
+}
+pub fn with_aim(pad: u32, right: i32, below: i32) -> u32 { pad | (seventh(right) << AIM) | (seventh(below) << (AIM + 4)) }
+
+/// How far the right stick leans to the right and down, from -100 to 100, out of the pad of a player in a game for two: `cart_aims`.
+pub fn aim(pad: u32) -> (i32, i32) {
+    (lean(pad >> AIM), lean(pad >> (AIM + 4)))
+}

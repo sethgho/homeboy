@@ -1,0 +1,63 @@
+/// How fast the processor runs. A fast one eats the battery and gets warm, and a slow one makes a picture late. So each second we take the lowest speed that leaves room in each picture.
+/// The kernel can choose by itself, but it only looks at how busy a core is. We know how long a picture takes.
+namespace brick
+
+/// In kHz. Below the first one the processor wakes too late for the next picture.
+const SPEEDS: [i64; 5] = [1200000, 1416000, 1608000, 1800000, 2000000]
+/// How long a picture can take in the middle, and the longest one of a second, in millionths of a second.
+const EASY_MEAN: i64 = 8500
+const EASY_MOST: i64 = 11500
+/// So many seconds must be easy before we go down.
+const CALM: u32 = 4
+
+@derive(Copy)
+pub struct Pace { file: i32, now_file: i32, speed: i64, calm: u32, full: bool }
+
+pub fn Pace.new() -> Pace { Pace { file: -1, now_file: -1, speed: 0, calm: 0, full: false } }
+
+/// A new program begins in the middle, because nobody knows yet what it needs.
+pub fn Pace.begin(mut p: Pace) needs { Kernel } {
+    p.file = Kernel.open(c"/sys/devices/system/cpu/cpu0/cpufreq/scaling_min_freq", WRITE | OWN, 0)
+    p.now_file = Kernel.open(c"/sys/devices/system/cpu/cpu0/cpufreq/scaling_cur_freq", OWN, 0)
+    p.set(1608000)
+}
+
+/// The lowest speed at which pictures that took this long at the speed `now` have room.
+fn wanted(mean: i64, most: i64, now: i64) -> i64 {
+    let need = std.num.max(mean * now / EASY_MEAN, most * now / EASY_MOST)
+    for speed in SPEEDS { if speed >= need { return speed } }
+    SPEEDS[4]
+}
+
+/// After each second.
+fn Pace.second(mut p: Pace, mean: i64, most: i64, late: bool) needs { Kernel } {
+    if p.file < 0 { return }
+    let to = if late || p.full { SPEEDS[4] } else { wanted(mean, most, p.now()) }
+    p.calm = if to < p.speed { p.calm + 1 } else { 0 }
+    if to > p.speed || p.calm >= CALM { p.set(to) }
+}
+
+fn Pace.now(p: Pace) -> i64 needs { Kernel } {
+    let text = [0u8; 16]
+    let size = Kernel.read_at(p.now_file, mut text, 0)
+    let speed: i64 = 0
+    for i in 0u64..std.num.max(size, 0).to_u64() { if text[i] >= 48 { speed = speed * 10 + (text[i] - 48).to_i64() } }
+    if speed > 0 { speed } else { p.speed }
+}
+
+fn Pace.set(mut p: Pace, speed: i64) needs { Kernel } {
+    p.speed = speed
+    p.calm = 0
+    let line = Line.new()
+    line.number(speed, 1)
+    if p.file >= 0 { let _ = Kernel.write_at(p.file, line.bytes[0..line.used], 0) }
+}
+
+/// While another program works for us and he waits for it, as the ears, the processor runs as fast as it can.
+pub fn Pace.hurry(mut p: Pace, on: bool) needs { Kernel } {
+    if on && !p.full { p.set(SPEEDS[4]) }
+    p.full = on
+}
+
+/// For the program that comes next.
+pub fn Pace.end(mut p: Pace) needs { Kernel } { p.set(SPEEDS[0]) }

@@ -1,0 +1,6 @@
+Package {
+    name: "remote"
+    version: "0.1.0"
+    caps: [.Stdio, .Scheduler, .Env]
+    deps: [Dep { name: "brick", allow_ffi: true, caps: [.Stdio, .Scheduler, .Env] }]
+}

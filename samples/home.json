@@ -1,0 +1,11 @@
+{
+  "about": "Who plays on the two handhelds, and where things are. Copy this file to carts/home.json and change it there: bin/home reads that one first.",
+  "operator": "the operator",
+  "players": [
+    { "name": "Sam", "who": "Sam, a player and not the operator", "body": "white", "serial": "SERIAL-NUMBER-OF-THE-FIRST", "first": "CATCH", "addresses": ["192.0.2.1", "198.51.100.1"] },
+    { "name": "Alex", "who": "Alex, a player and not the operator", "body": "black", "serial": "SERIAL-NUMBER-OF-THE-SECOND", "first": "MAZE", "addresses": ["192.0.2.2", "198.51.100.2"] }
+  ],
+  "cribs": ["http://homeboy.local:8840"],
+  "web": "http://homeboy.local/homeboy-build",
+  "mac": "THE-MACHINE-WITH-THE-CABLE"
+}

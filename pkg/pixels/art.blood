@@ -1,0 +1,55 @@
+/// Drawings. A drawing is one byte for each dot, and the byte is a place in a list of colors. `bin/pack` makes both from a picture file.
+/// Where a drawing can be see-through, color 0 is.
+namespace pixels
+
+/// A wide drawing that goes round, for the sky, hills and trees. `top` is where it starts on the screen, and `scroll` is how far it moved to the left.
+pub fn scenery(mut px: [u32], sheet: [u8], colors: [u32], wide: u64, top: i32, scroll: u32, see_through: bool) {
+    let high = (sheet.len() / wide).to_i32()
+    for row in std.num.max(top, 0)..std.num.min(top + high, 192) {
+        let line = (row - top).to_u64() * wide
+        let to = row.to_u64() * 256
+        let from = scroll.to_u64() % wide
+        for col in 0..256 {
+            let dot = sheet[line + from]
+            if dot != 0 || !see_through { px[to + col] = colors[dot.to_u64()] }
+            from = from + 1
+            if from == wide { from = 0 }
+        }
+    }
+}
+
+/// One frame of a sheet. The frames are `wide` by `high` dots, one after the other. `flip` turns it to look the other way.
+/// What falls outside the picture is cut off.
+pub fn sprite(mut px: [u32], sheet: [u8], colors: [u32], wide: i32, high: i32, frame: u32, x: i32, y: i32, flip: bool) {
+    let first = frame.to_i32() * wide * high
+    for row in std.num.max(y, 0)..std.num.min(y + high, 192) {
+        for col in std.num.max(x, 0)..std.num.min(x + wide, 256) {
+            let across = if flip { x + wide - 1 - col } else { col - x }
+            let dot = sheet[(first + (row - y) * wide + across).to_u64()]
+            if dot != 0 { px[(row * 256 + col).to_u64()] = colors[dot.to_u64()] }
+        }
+    }
+}
+
+/// Adds light to one dot, for things that glow. Red, green and blue go from 0 to 255.
+pub fn light(mut px: [u32], x: i32, y: i32, red: u32, green: u32, blue: u32) {
+    if x < 0 || x >= 256 || y < 0 || y >= 192 { return }
+    let i = (y * 256 + x).to_u64()
+    let c = px[i]
+    let r = std.num.min((c & 255) + red, 255)
+    let g = std.num.min(((c >> 8) & 255) + green, 255)
+    let b = std.num.min(((c >> 16) & 255) + blue, 255)
+    px[i] = 0xff000000 | (b << 16) | (g << 8) | r
+}
+
+/// White letters with a dark edge, so that they can be read on a drawing.
+pub fn say(mut px: [u32], x: i32, y: i32, text: str, size: i32) {
+    write(mut px, x + size, y + size, text, size, INK)
+    write(mut px, x, y, text, size, WHITE)
+}
+
+/// A number, as `say` writes words.
+pub fn say_number(mut px: [u32], x: i32, y: i32, value: u32, size: i32) {
+    number(mut px, x + size, y + size, value, size, INK)
+    number(mut px, x, y, value, size, WHITE)
+}

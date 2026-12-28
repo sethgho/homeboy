@@ -1,0 +1,27 @@
+/// A bad radio, for the tests of a game for two: see samples/puck/puck_tests.blood.
+namespace pair
+
+/// The packets that are on their way to one player: each with the picture in which it comes.
+pub struct Air { packets: [[u8; 164]; 32], sizes: [u64; 32], at: [u32; 32], next: u64 }
+pub fn air() -> Air { Air { packets: [[0; 164]; 32], sizes: [0; 32], at: [0; 32], next: 0 } }
+
+/// Sends what `from` says now. It arrives in the picture `at`.
+pub fn Air.carry(mut a: Air, from: Pair, at: u32) {
+    a.sizes[a.next] = from.speak(mut a.packets[a.next])
+    a.at[a.next] = at
+    a.next = (a.next + 1) % 32
+}
+
+/// Gives `to` all that arrives until this picture.
+pub fn Air.bring(mut a: Air, mut to: Pair, picture: u32, ms: u32) {
+    for i in 0..32 { if a.sizes[i] > 0 && a.at[i] <= picture {
+        let _ = to.hear(ms, a.packets[i][0..a.sizes[i]])
+        a.sizes[i] = 0
+    } }
+}
+
+/// Chance that is the same each time.
+@overflow(wrap) pub fn roll(mut dice: u32) -> u32 {
+    dice = dice * 1664525 + 1013904223
+    dice >> 16
+}

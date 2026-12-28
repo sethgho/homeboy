@@ -1,0 +1,238 @@
+namespace link
+
+/// Two handhelds and a bad radio: it loses `loss` packets in 100 and turns one byte over in `harm` in 100.
+struct Room { a: Link, b: Link, now: u32, dice: u32, loss: u32, harm: u32, cart: Vec<u8>, inbox: Vec<u8>, sent: u32 }
+
+const EMPTY: [u8; 0] = []
+
+@overflow(wrap) fn roll(mut dice: u32) -> u32 {
+    dice = dice * 1664525 + 1013904223
+    (dice >> 16) % 100
+}
+
+fn room(seed: u64, size: u64, loss: u32, harm: u32) -> Room {
+    let cart: Vec<u8> = []
+    for i in 0..size { cart.push(((i * 7 + i / 251) % 256).to_u8()) }
+    let inbox: Vec<u8> = []
+    for _ in 0..65536 { inbox.push(0) }
+    Room { a: Link.new(11), b: Link.new(22), now: 1000, dice: (seed * 977 + 5).to_u32(), loss, harm, cart, inbox, sent: 0 }
+}
+
+fn title() -> [u8; 16] {
+    let t = [0u8; 16]
+    t[0] = 67
+    t
+}
+
+fn pass(mut r: Room, ms: u32) {
+    let packet = [0u8; 1024]
+    let nothing: Vec<u8> = []
+    let scrap: Vec<u8> = []
+    for _ in 0..ms / 16 {
+        r.now = r.now + 16
+        for _ in 0..8 {
+            let n = r.a.speak(r.now, r.cart, mut packet)
+            if n > 0 {
+                r.sent = r.sent + 1
+                if roll(mut r.dice) < r.harm { packet[20] = packet[20] ^ 1 }
+                if roll(mut r.dice) >= r.loss { r.b.receive(r.now, packet[0..n], mut r.inbox) }
+            }
+            let m = r.b.speak(r.now, nothing, mut packet)
+            if m > 0 && roll(mut r.dice) >= r.loss { r.a.receive(r.now, packet[0..m], mut scrap) }
+        }
+    }
+}
+
+fn same(r: Room) -> bool {
+    for i in 0..r.cart.len() { if r.cart[i] != r.inbox[i] { return false } }
+    true
+}
+
+fn offer(mut r: Room) {
+    let size = r.cart.len().to_u32()
+    let check = sum(r.cart)
+    r.a.give(r.now, title(), size, check, 3)
+}
+
+test "two handhelds find each other" {
+    let r = room(0, 10, 0, 0)
+    assert !r.a.near(r.now)
+    pass(mut r, 1000)
+    assert r.a.near(r.now) && r.b.near(r.now)
+    assert r.a.peer == 22 && r.b.peer == 11
+}
+
+test "nothing arrives before the other says yes" {
+    let r = room(0, 5000, 0, 0)
+    offer(mut r)
+    pass(mut r, 3000)
+    assert r.b.phase == Phase.Asked
+    assert r.a.phase == Phase.Offering
+    assert r.inbox[1] == 0
+}
+
+test "a cart arrives whole through a radio that loses a third" (seed: u64) {
+    let r = room(seed, 40000, 33, 0)
+    offer(mut r)
+    pass(mut r, 2000)
+    r.b.accept(r.now)
+    pass(mut r, 40000)
+    assert r.b.phase == Phase.Taken
+    assert r.a.phase == Phase.Given
+    assert same(r)
+}
+
+test "a bad radio costs a moment and no more" (seed: u64) {
+    let r = room(seed, 60000, 33, 0)
+    offer(mut r)
+    pass(mut r, 2000)
+    r.b.accept(r.now)
+    pass(mut r, 1600)
+    assert r.b.phase == Phase.Taken && same(r)
+}
+
+test "a damaged cart is never taken as whole" (seed: u64) {
+    let r = room(seed, 20000, 0, 40)
+    offer(mut r)
+    pass(mut r, 2000)
+    if r.b.phase == Phase.Asked {
+        r.b.accept(r.now)
+        pass(mut r, 20000)
+        assert r.b.phase != Phase.Taken || same(r)
+    }
+}
+
+test "no means no, and the same cart can be offered again" {
+    let r = room(0, 5000, 0, 0)
+    offer(mut r)
+    pass(mut r, 500)
+    r.b.refuse()
+    pass(mut r, 500)
+    assert r.a.phase == Phase.Refused
+    assert r.b.phase == Phase.Idle
+    r.a.leave()
+    offer(mut r)
+    pass(mut r, 500)
+    assert r.b.phase == Phase.Asked
+}
+
+test "an offer that is taken back leaves no question" (seed: u64) {
+    let r = room(seed, 5000, 33, 0)
+    offer(mut r)
+    pass(mut r, 3000)
+    assert r.b.phase == Phase.Asked
+    r.a.leave()
+    pass(mut r, 4000)
+    assert r.b.phase == Phase.Idle
+    offer(mut r)
+    pass(mut r, 3000)
+    assert r.b.phase == Phase.Asked
+}
+
+test "a giver that stops in the middle does not leave the taker waiting" (seed: u64) {
+    let r = room(seed, 60000, 33, 0)
+    offer(mut r)
+    pass(mut r, 3000)
+    r.b.accept(r.now)
+    pass(mut r, 160)
+    assert r.b.phase == Phase.Taking
+    r.a.leave()
+    pass(mut r, 4000)
+    assert r.b.phase == Phase.Lost
+}
+
+test "both offer at once and one goes first" {
+    let r = room(0, 5000, 0, 0)
+    offer(mut r)
+    r.b.give(r.now, title(), 5000, 1, 1)
+    pass(mut r, 1000)
+    assert r.a.phase == Phase.Offering
+    assert r.b.phase == Phase.Asked
+}
+
+test "out of range ends in lost, and both can start again" {
+    let r = room(0, 40000, 0, 0)
+    offer(mut r)
+    pass(mut r, 500)
+    r.b.accept(r.now)
+    r.loss = 100
+    pass(mut r, 8000)
+    assert r.a.phase == Phase.Lost && r.b.phase == Phase.Lost
+    r.a.leave()
+    r.b.leave()
+    r.loss = 0
+    pass(mut r, 1000)
+    offer(mut r)
+    pass(mut r, 500)
+    r.b.accept(r.now)
+    pass(mut r, 4000)
+    assert r.b.phase == Phase.Taken && same(r)
+}
+
+test "a cart that is too big is refused" {
+    let r = room(0, 70000, 0, 0)
+    offer(mut r)
+    pass(mut r, 1000)
+    assert r.a.phase == Phase.Refused
+    assert r.b.phase == Phase.Idle
+}
+
+test "noise is not a packet" {
+    let r = room(0, 10, 0, 0)
+    let noise = [255u8; 40]
+    r.b.receive(5, noise, mut r.inbox)
+    r.b.receive(5, EMPTY, mut r.inbox)
+    assert r.b.peer == 0
+}
+
+test "the sum is CRC-32, and it can be made in parts" {
+    let bytes: [u8; 9] = [49, 50, 51, 52, 53, 54, 55, 56, 57]
+    assert(sum(bytes[..]) == 0xcbf43926)
+    assert(sum_on(sum_on(0, bytes[0..4]), bytes[4..9]) == 0xcbf43926)
+}
+
+test "the taker knows the version, and one who has it says so" {
+    let r = room(0, 5000, 20, 0)
+    offer(mut r)
+    pass(mut r, 1000)
+    assert r.b.phase == Phase.Asked && r.b.version == 3
+    r.b.has_it()
+    pass(mut r, 1000)
+    assert r.a.phase == Phase.Has && r.b.phase == Phase.Idle
+}
+
+test "a yes to an invitation makes both ready with the same number, and a friend with no such game gets it first" {
+    let r = room(0, 5000, 20, 0)
+    r.a.invite(r.now, title(), 5000, sum(r.cart[0..5000]), 3)
+    pass(mut r, 1000)
+    assert r.b.phase == Phase.Asked && r.b.play
+    r.b.agree()
+    assert r.b.phase == Phase.Ready
+    r.b.leave()
+    pass(mut r, 1000)
+    assert r.a.phase == Phase.Ready && r.a.session() == r.b.session()
+    r.a.leave()
+
+    r.a.invite(r.now, title(), 5000, sum(r.cart[0..5000]), 3)
+    pass(mut r, 1000)
+    r.b.accept(r.now)
+    pass(mut r, 2000)
+    assert r.b.phase == Phase.Taken && r.a.phase == Phase.Ready
+    r.b.agree()
+    assert r.b.phase == Phase.Ready && r.a.session() == r.b.session()
+    r.a.leave()
+    r.b.leave()
+    // A plain give is no invitation.
+    r.a.give(r.now, title(), 5000, sum(r.cart[0..5000]), 3)
+    pass(mut r, 1000)
+    assert r.b.phase == Phase.Asked && !r.b.play
+}
+
+test "an invitation to an older game than the friend has says so" {
+    let r = room(0, 5000, 0, 0)
+    r.a.invite(r.now, title(), 5000, 1, 3)
+    pass(mut r, 1000)
+    r.b.has_newer()
+    pass(mut r, 1000)
+    assert r.a.phase == Phase.Newer && r.b.phase == Phase.Idle
+}

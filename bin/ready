@@ -1,0 +1,5 @@
+#!/bin/sh
+# bin/ready: the carts that may go to a handheld: those that carts/ready names, as it is in git, and the samples.
+set -eu
+cd "$(dirname "$0")/.."
+{ [ ! -d carts ] || git -C carts show main:./ready; ls -d samples/*/ | cut -d/ -f2 | grep -vx blank; } | sort -u

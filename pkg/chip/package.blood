@@ -1,0 +1,7 @@
+Package {
+    name: "chip"
+    version: "0.1.0"
+    caps: [.Stdio]
+    deps: [Dep { name: "stage" }, Dep { name: "scene" }, Dep { name: "rack" }, Dep { name: "face" }]
+    ffi: Ffi { symbols: ["egl*", "gl*", "memcpy", "strlen"] }
+}

@@ -1,0 +1,78 @@
+/// What a host in another language calls: the simulator, where the host is a web page. The host owns all memory. On the handheld the host is Blood too, and calls the functions of `Shell` itself.
+namespace shell
+
+@export("shell_size") pub fn shell_size() -> u32 { std.mem.size_of<Shell>().to_u32() }
+@export("shell_start") pub fn shell_start(mut s: Shell, me: u32) { s = blank(me) }
+
+/// Call this when the menu gets the screen for the first time: `now` is when it began.
+@export("shell_begin") pub fn shell_begin(mut s: Shell, now: u32, mut st: stage.Stage) { s.begin(now, mut st) }
+
+/// Tells the menu how full the battery is, from 0 to 100, and if it charges.
+@export("shell_battery") pub fn shell_battery(mut s: Shell, percent: u32, charges: bool) { s.show_battery(percent, charges) }
+
+/// Puts a cart on the shelf. `title` is for a cart with no label. Returns 1, or 0 when it is there already or the shelf is full.
+@export("shell_add") pub fn shell_add(mut s: Shell, title: [u8], cart: [u8]) -> u32 { if s.put(title, cart) { 1 } else { 0 } }
+
+/// Reads the label of a cart that came through the air and is in a slot now.
+@export("shell_look") pub fn shell_look(mut s: Shell, slot: u32, cart: [u8]) -> bool { s.look(slot, cart) }
+
+/// One picture of the menu. Returns what the host must do.
+@export("shell_step") pub fn shell_step(mut s: Shell, now: u32, pad: u32) -> u32 { s.turn(now, pad) }
+
+/// Every button that is down, also those of the system, before `shell_step`. Without it the menu has only what comes with the step.
+@export("shell_feel") pub fn shell_feel(mut s: Shell, raw: u32) { s.feel(raw, [0; 4]) }
+
+/// Tells the menu at which end the switch at the side stands: 1 or 0. Returns 1 when the sound must be off.
+@export("shell_switch") pub fn shell_switch(mut s: Shell, end: i32) -> u32 {
+    s.desk.facts.quiet = wants_quiet(end)
+    if s.desk.facts.quiet { 1 } else { 0 }
+}
+
+/// SELECT over a game: opens the settings and returns 1, or returns 0 when the game with this end of its file has a use for SELECT itself.
+@export("shell_settings") pub fn shell_settings(mut s: Shell, now: u32, cart: [u8]) -> u32 {
+    if keeps_select(cart) { return 0 }
+    s.open_settings(now)
+    1
+}
+
+/// Puts the menu on the stage. The art that it needs is `shell_art`.
+@export("shell_show") pub fn shell_show(mut s: Shell, now: u32, mut st: stage.Stage) { s.draw(now, mut st) }
+@export("shell_art") pub fn shell_art(s: Shell, mut out: [u8]) { for i in 0..std.num.min(out.len(), 482456) { out[i] = s.art[i] } }
+@export("shell_sound") pub fn shell_sound(mut s: Shell, mut out: [i16]) { s.sound.fill(mut out) }
+
+/// The page "Bluetooth" and its radio, as host/menu/blue.blood carries it on the handheld: what the page wants, its question, and what the radio says. `kind` is 0 for what has the sound, 1 for what is near, and 2 for an answer.
+@export("shell_blue_wants") pub fn shell_blue_wants(s: Shell) -> u32 { s.blue_wants() }
+@export("shell_blue_question") pub fn shell_blue_question(mut s: Shell, mut out: [u8]) -> u32 {
+    let size = s.blue_question(mut out)
+    if size > 0 { s.blue_carried() }
+    size.to_u32()
+}
+@export("shell_blue_tell") pub fn shell_blue_tell(mut s: Shell, kind: u32, text: [u8]) { if kind == 0 { s.tell_blue_on(text) } else if kind == 1 { s.tell_phones(text) } else { s.tell_blue(text) } }
+
+/// The slot of the cart that `shell_speak` needs.
+@export("shell_gives") pub fn shell_gives(s: Shell) -> u32 { s.gives }
+
+/// How many bytes the cart in a slot has, or 0 when the slot is empty.
+@export("shell_slot_size") pub fn shell_slot_size(s: Shell, slot: u32) -> u32 { s.slot_size(slot) }
+
+/// Call this each frame while a game has the screen. 1 when the menu needs the screen, so that the game must wait.
+@export("shell_calls") pub fn shell_calls(mut s: Shell, now: u32) -> u32 { if s.calls(now) { 1 } else { 0 } }
+
+/// Opens the panel over a game that has this title. Then the menu has the screen until `shell_rests`.
+@export("shell_open") pub fn shell_open(mut s: Shell, now: u32, title: [u8]) {
+    let name = [0u8; 16]
+    for i in 0..std.num.min(title.len(), 16) { name[i] = title[i] }
+    s.open_side(now, name, false)
+    s.has_picture()
+}
+@export("shell_rests") pub fn shell_rests(s: Shell) -> u32 { if s.at_rest() { 1 } else { 0 } }
+/// 1 while the picture of the game must be behind the menu.
+@export("shell_over") pub fn shell_over(s: Shell) -> u32 { if s.shows_side() && s.side.picture { 1 } else { 0 } }
+
+/// What the link does now, for the host's log. The numbers are in the order of `link.Phase`.
+@export("shell_phase") pub fn shell_phase(s: Shell) -> u32 { s.phase() }
+
+@export("shell_hear") pub fn shell_hear(mut s: Shell, now: u32, packet: [u8], mut inbox: [u8]) { s.link.receive(now, packet, mut inbox) }
+
+/// Writes the next packet. Call it again until it returns 0.
+@export("shell_speak") pub fn shell_speak(mut s: Shell, now: u32, cart: [u8], mut out: [u8]) -> u32 { s.link.speak(now, cart, mut out).to_u32() }

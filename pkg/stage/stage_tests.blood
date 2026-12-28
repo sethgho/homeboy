@@ -1,0 +1,326 @@
+namespace stage
+
+/// Draws all bands into one picture.
+fn drawn(s: Stage, art: [u8]) -> Vec<u32> {
+    let px = std.Vec.filled<u32>(WIDE * HIGH, 0)
+    for number in 0..BANDS { s.band(number, art, mut px[number * BAND_DOTS..(number + 1) * BAND_DOTS]) }
+    px
+}
+
+fn at(px: [u32], x: u64, y: u64) -> u32 { px[y * WIDE + x] }
+
+const RED: u32 = 0xff0000ff
+const BLUE: u32 = 0xffff0000
+const PAPER: u32 = 0xffd2e8f2
+
+fn dressed() -> Stage {
+    let s = empty()
+    s.begin()
+    s.flat_ink(1, RED)
+    s.flat_ink(2, BLUE)
+    s.shade = 1.0
+    s
+}
+
+test "a block covers its own dots and no other ones" {
+    let s = dressed()
+    s.block(10.0, 20.0, 30.0, 9.0, with(1))
+    s.close()
+    let px = drawn(s, [])
+    assert at(px, 10, 20) == RED && at(px, 39, 28) == RED && at(px, 25, 24) == RED
+    assert at(px, 9, 20) == PAPER && at(px, 40, 28) == PAPER && at(px, 10, 19) == PAPER && at(px, 39, 29) == PAPER
+}
+
+test "the fast middle of a block is the same as the long way" {
+    let looks = [with(1).round(20.0), with(1).round(20.0).edge(5.0), with(1).soft(30.0), with(1).round(40.0).soft(12.0).strong(0.5), with(1).round(9.0).fat(4.0), with(1).fade(1.0, 0.0).edge(3.0)]
+    for l in looks {
+        let s = dressed()
+        s.ink(1, 0xff000000, 0xff808080, 0xffffffff)
+        s.block(100.0, 100.0, 300.0, 90.0, l)
+        // So small a turn moves nothing, but it takes the long way.
+        s.close()
+        let fast = drawn(s, [])
+        let m = s.marks[0]
+        s.marks[0] = Mark { v: Plane { across: 0.0000001, ..m.v }, ..m }
+        let slow = drawn(s, [])
+        let far: u32 = 0
+        for i in 0..fast.len() {
+            let (a, b) = (fast[i] & 255, slow[i] & 255)
+            far = std.num.max(far, std.num.max(a, b) - std.num.min(a, b))
+        }
+        // One tone of the print is 17.
+        assert far <= 18
+    }
+}
+
+test "two triangles with one side leave no gap and draw no dot twice" {
+    let s = dressed()
+    s.zoom = 100.0
+    let square: [f32; 12] = [-3.1, -2.3, 1.0, 2.9, -2.7, 1.0, 3.3, 2.2, 1.0, -2.8, 2.9, 1.0]
+    s.solid(square, [0, 1, 2, 1, 0, 2, 3, 2], Place.at(0.0, 0.0, 0.0))
+    s.close()
+    assert s.count == 2
+    let px = drawn(s, [])
+    for y in 180u64..590 {
+        let changes: u64 = 0
+        for x in 1..WIDE { if (at(px, x, y) == PAPER) != (at(px, x - 1, y) == PAPER) { changes = changes + 1 } }
+        assert changes == 2
+    }
+}
+
+test "the nearest thing is in front, in any order" {
+    for turn in 0..2 {
+        let s = dressed()
+        let wall: [f32; 12] = [-9.0, -9.0, 0.0, 9.0, -9.0, 0.0, 9.0, 9.0, 0.0, -9.0, 9.0, 0.0]
+        let (near, far) = (Place.at(0.0, 0.0, 2.0), Place.at(0.0, 0.0, 5.0))
+        s.solid(wall, [0, 1, 2, 1, 0, 2, 3, 1], if turn == 0 { near } else { far })
+        s.solid(wall, [0, 1, 2, 2, 0, 2, 3, 2], if turn == 0 { far } else { near })
+        s.close()
+        assert at(drawn(s, []), 512, 384) == (if turn == 0 { RED } else { BLUE })
+    }
+}
+
+test "what stands behind the eye does no harm" {
+    let s = dressed()
+    s.shape(box(1.0, 1.0, 1.0, 1), Place.at(0.0, 0.0, -5.0))
+    assert s.count == 0
+    // The eye is in the box, and the walls look away from it.
+    s.shape(box(4.0, 4.0, 4.0, 1), Place.at(0.0, 0.0, 0.0))
+    assert s.count == 0
+    // A floor that goes from behind the eye to far away.
+    s.board(vec(-50.0, 1.0, 50.0), vec(50.0, 1.0, 50.0), vec(50.0, 1.0, -50.0), vec(-50.0, 1.0, -50.0), 0, 0, 0, 1.0, 1.0, 0)
+    s.close()
+    let px = drawn(s, [2])
+    assert at(px, 512, 700) == BLUE && at(px, 512, 300) == PAPER
+}
+
+test "marks before a solid thing are behind it, and marks after it are in front" {
+    let s = dressed()
+    s.block(0.0, 0.0, 1024.0, 768.0, with(1))
+    s.shape(box(1.0, 1.0, 1.0, 2), Place.at(0.0, 0.0, 4.0))
+    s.block(500.0, 380.0, 8.0, 8.0, with(1))
+    s.close()
+    let px = drawn(s, [])
+    assert at(px, 520, 384) == BLUE && at(px, 502, 382) == RED && at(px, 5, 5) == RED
+}
+
+test "a drawing shows each of its dots, and byte 0 is a hole" {
+    let s = dressed()
+    s.drawing(Drawing { from: 1, wide: 2, high: 2, frames: 1 }, 0, 100.0, 100.0, 8.0, with(0))
+    s.drawing(Drawing { from: 1, wide: 2, high: 2, frames: 1 }, 0, 200.0, 100.0, 8.0, with(0).flipped(true))
+    s.close()
+    let px = drawn(s, [9, 1, 2, 0, 1])
+    assert at(px, 92, 92) == RED && at(px, 107, 99) == BLUE && at(px, 95, 104) == PAPER && at(px, 104, 104) == RED
+    assert at(px, 192, 92) == BLUE && at(px, 207, 92) == RED
+}
+
+test "a picture out of tiles has no gaps when it scrolls" {
+    let s = dressed()
+    let cells = [1u8; 400]
+    for step in 0u32..5 {
+        s.clear()
+        s.tiles(cells, 20, Drawing { from: 0, wide: 8, high: 8, frames: 1 }, 6.7, 90.0 + step.to_f32() * 0.37, 100.0 + step.to_f32() * 0.61, with(0))
+        s.close()
+        let px = drawn(s, [1u8; 64])
+        for x in 0..WIDE { if x < 900 { assert at(px, x, 300) == RED } }
+    }
+}
+
+test "a band has the same sum only when it looks the same" {
+    let s = dressed()
+    s.block(10.0, 20.0, 30.0, 9.0, with(1))
+    s.close()
+    let (a, b) = (s.band_sum(2), s.band_sum(50))
+    s.clear()
+    s.block(10.0, 20.0, 30.0, 9.0, with(1))
+    s.close()
+    assert s.band_sum(2) == a && s.band_sum(50) == b
+    s.clear()
+    s.block(10.0, 20.5, 30.0, 9.0, with(1))
+    s.close()
+    assert s.band_sum(2) != a && s.band_sum(50) == b
+    s.flat_ink(77, RED)
+    s.close()
+    assert s.band_sum(50) != b
+}
+
+test "too much on the stage is left out and breaks nothing" {
+    let s = dressed()
+    for i in 0..3000 { s.block(0.0, 0.0, 1024.0, 768.0, with(1)) }
+    for i in 0..50 { s.shape(ball(0.5, 28, 1), Place.at(0.0, 0.0, 3.0)) }
+    s.close()
+    assert s.mark_count == 2048 && s.count == 4096
+    let px = [0u32; 8192]
+    s.band(0, [], mut px)
+    assert px[0] == RED
+}
+
+test "a turned drawing can leave the screen on each side" {
+    let s = empty()
+    let px = std.Vec.filled<u32>(BAND_DOTS, 0)
+    let art = [1u8; 1024]
+    let d = Drawing { from: 0, wide: 32, high: 32, frames: 1 }
+    for (x, turn) in [(1015.0f32, 0.35f32), (1025.0, 2.2), (1035.0, 0.35), (-9.0, 0.35), (-20.0, 2.2)] {
+        s.begin()
+        s.drawing(d, 0, x, 384.0, 2.0, with(0).turned(turn))
+        s.close()
+        for number in 0..BANDS { s.band(number, art, mut px) }
+    }
+    assert s.mark_count == 1
+}
+
+test "a plain drawing slides over each side of the screen, dot by dot, both ways round" {
+    let s = dressed()
+    let px = std.Vec.filled<u32>(BAND_DOTS, 0)
+    let art = [1u8; 64]
+    let d = Drawing { from: 0, wide: 8, high: 8, frames: 1 }
+    for step in 0u32..80 {
+        for side in [-20.0f32, 1004.0] {
+            for flip in [false, true] {
+                s.clear()
+                s.drawing(d, 0, side + step.to_f32() * 0.5, 4.0, 2.0, with(0).flipped(flip))
+                s.close()
+                s.band(0, art, mut px)
+                // Its left side is at x - 8, and it has 16 dots of the screen.
+                let left = side + step.to_f32() * 0.5 - 8.0
+                let seen: u32 = 0
+                for x in 0..WIDE { if px[x] == RED { seen += 1 } }
+                let should = std.f32.max(std.f32.min(left + 16.0, 1024.0) - std.f32.max(left, 0.0), 0.0)
+                assert std.f32.abs(seen.to_f32() - should) <= 1.0
+            }
+        }
+    }
+}
+
+/// How many faces of a shape look to the inside. The light of a point goes out of the shape.
+fn inside_out(s: Shape) -> u32 {
+    let wrong: u32 = 0
+    for f in 0..s.many_faces.to_u64() {
+        let corner = [vec(0.0, 0.0, 0.0); 3]
+        let light = vec(0.0, 0.0, 0.0)
+        for k in 0..3 {
+            let i = s.faces[f * 4 + k].to_u64() * 3
+            corner[k] = vec(s.points[i], s.points[i + 1], s.points[i + 2])
+            light = light.plus(vec(s.normals[i], s.normals[i + 1], s.normals[i + 2]))
+        }
+        let way = corner[1].minus(corner[0]).cross(corner[2].minus(corner[0]))
+        // A face at the pole of a ball has no size.
+        if way.dot(light) > 0.00001 { wrong += 1 }
+    }
+    wrong
+}
+
+/// The light of a board left and right of the middle of the screen.
+fn light_on_board(lights: [f32; 4]) -> [f32; 2] {
+    let s = empty()
+    s.begin()
+    s.lit_board(vec(-1.0, -1.0, 3.0), vec(1.0, -1.0, 3.0), vec(1.0, 1.0, 3.0), vec(-1.0, 1.0, 3.0), 0, 0, 0, 1.0, 1.0, 0, lights)
+    let light = s.triangles[0].light
+    [light.base + light.across * 400.0 + light.down * 384.0, light.base + light.across * 600.0 + light.down * 384.0]
+}
+
+test "a board with a light at each corner is smooth between them, and with one light it is the plain board" {
+    let flat = light_on_board([0.5; 4])
+    assert std.f32.abs(flat[0] - 7.5) < 0.01 && std.f32.abs(flat[1] - 7.5) < 0.01
+    let torch = light_on_board([1.0, 0.0, 0.0, 1.0])
+    assert torch[0] > 8.0 && torch[1] < 7.0 && torch[1] > 0.0
+}
+
+test "every shape shows its outside" {
+    assert inside_out(box(1.0, 2.0, 3.0, 1)) == 0
+    assert inside_out(slab(2.0, 3.0, 0.4, 0.3, 0.05, 1, 2)) == 0
+    assert inside_out(ring(1.0, 0.3, 1)) == 0
+    assert inside_out(lathe([(0.0, -1.0, 1), (0.8, 0.0, 2), (0.8, 1.0, 1), (0.0, 1.0, 1)], 12)) == 0
+    assert inside_out(ball(1.0, 16, 1)) == 0
+}
+
+test "a band of glass over a picture is the same as the band painted on it" {
+    let s = empty()
+    s.begin()
+    s.flat_ink(5, 0xff2040e0)
+    s.block(100.0, 90.0, 300.0, 40.0, with(5).round(12.0).strong(0.6))
+    s.write(Type.Sign, 420.0, 120.0, 60.0, "GLASS", with(5).soft(5.0))
+    s.close()
+    assert s.is_bare(2) && !s.is_bare(13)
+    let glass = [0u32; 8192]
+    let behind: u32 = 0xff60a050
+    let painted = [behind; 8192]
+    s.glass(13, [], mut glass)
+    s.paint(13, [], mut painted)
+    for i in 0u64..8192 {
+        let through = 255 - (glass[i] >> 24)
+        for shift in [0u32, 8, 16] {
+            let mixed = ((glass[i] >> shift) & 255) + (((behind >> shift) & 255) * through + 127) / 255
+            let right = (painted[i] >> shift) & 255
+            assert mixed <= right + 3 && right <= mixed + 3
+        }
+    }
+}
+
+test "a glow on glass lights what is behind it" {
+    let s = empty()
+    s.begin()
+    s.flat_ink(5, 0xff3ce63c)
+    s.glow(500.0, 100.0, 60.0, with(5))
+    s.close()
+    let glass = [0u32; 8192]
+    s.glass(12, [], mut glass)
+    let brightest: u32 = 0
+    for i in 0u64..8192 {
+        brightest = std.num.max(brightest, (glass[i] >> 8) & 255)
+        assert glass[i] >> 24 < 90
+    }
+    assert brightest > 100
+}
+
+/// The same picture the long way: the light of the look changes by nothing that one can see, and so the fast way says no.
+test "a drawing of 3 and of 4 dots is the same on the fast way and on the long one, over each side and both ways round" {
+    let art: [u8; 21] = [0, 1, 2, 66, 0, 1, 130, 2, 1, 1, 0, 65, 194, 1, 2, 0, 1, 129, 2, 2, 1]
+    let d = Drawing { from: 1, wide: 5, high: 4, frames: 1 }
+    for size in [2.0f32, 3.0, 4.0] {
+        for flip in [false, true] {
+            for side in [0.0f32, 512.0, 1024.0] {
+                for step in -13i32..14 {
+                    let x = side + step.to_f32() + 0.5 * (size.to_i32() % 2).to_f32()
+                    let pictures = [0u64; 2]
+                    for way in 0u64..2 {
+                        let s = dressed()
+                        s.grain = 0.0
+                        s.color_ink(1, 0xff3060c0)
+                        s.color_ink(2, 0xffc06030)
+                        s.drawing(d, 0, x, 12.0, size, (if way == 0 { with(0) } else { with(0).fade(1.0, 0.9999) }).flipped(flip))
+                        s.close()
+                        pictures[way] = sum_of(drawn(s, art)[0..WIDE * 24])
+                    }
+                    assert pictures[0] == pictures[1]
+                }
+            }
+        }
+    }
+}
+
+test "a large drawing between two dots, and one far over the sides, is at most one dot of the screen from the long way" {
+    let art: [u8; 21] = [0, 1, 2, 66, 0, 1, 130, 2, 1, 1, 0, 65, 194, 1, 2, 0, 1, 129, 2, 2, 1]
+    let d = Drawing { from: 1, wide: 5, high: 4, frames: 1 }
+    for size in [3.0f32, 4.0] {
+        for flip in [false, true] {
+            for i in 0u32..60 {
+                let x = -30.0 + i.to_f32() * 18.37
+                let lines = [0u32; 2]
+                for way in 0u64..2 {
+                    let s = dressed()
+                    s.grain = 0.0
+                    s.color_ink(1, 0xff3060c0)
+                    s.color_ink(2, 0xffc06030)
+                    let look = if way == 0 { with(0) } else { with(0).fade(1.0, 0.9999) }
+                    s.drawing(d, 0, x, 12.4, size, look.flipped(flip))
+                    s.close()
+                    let px = drawn(s, art)
+                    for k in 0..WIDE * 32 { if px[k] != px[WIDE * 700] { lines[way] += 1 } }
+                }
+                let apart = if lines[0] > lines[1] { lines[0] - lines[1] } else { lines[1] - lines[0] }
+                assert apart <= 32
+            }
+        }
+    }
+}

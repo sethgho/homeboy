@@ -1,0 +1,943 @@
+namespace shell
+
+fn started() -> Shell {
+    let s = blank(1)
+    s.add(plain_slot([65u8; 16], 10, 1))
+    s.add(plain_slot([66u8; 16], 20, 2))
+    s
+}
+
+test "the pick goes round the shelf, A opens the page of the game, and A there plays it" {
+    let s = started()
+    s.step(0, pixels.LEFT)
+    assert s.pick == 1
+    s.step(16, 0)
+    assert s.step(32, pixels.A) == REST && s.desk.room == Room.Page
+    s.step(48, 0)
+    // The cartridge drops first.
+    assert s.step(64, pixels.A) == REST
+    assert s.step(200, 0) == REST
+    assert s.step(66 + DROP, 0) == PLAY | 256
+    assert s.step(500, 0) == REST
+}
+
+test "the same cart is on the shelf one time" {
+    let s = started()
+    assert !s.add(plain_slot([67u8; 16], 20, 2))
+    assert s.count == 2
+}
+
+test "the page of a game has a row to give it only when the friend is near" {
+    let s = started()
+    let (acts, many) = s.acts(0)
+    assert many == 3 && acts[0] == Act.Play && acts[1] == Act.Star && acts[2] == Act.Change
+}
+test "a question does not hear a button that a player hits in a game" {
+    let s = started()
+    s.link.phase = link.Phase.Asked
+    assert s.calls(5000)
+    s.step(5016, pixels.A)
+    s.step(5032, 0)
+    s.step(5048, pixels.A)
+    assert s.link.phase == link.Phase.Asked
+    s.step(5700, 0)
+    s.step(5716, pixels.A)
+    assert s.link.phase == link.Phase.Taking
+}
+
+test "a game waits for a question and for a cart that came, and not while the cart is on its way" {
+    let s = started()
+    s.link.phase = link.Phase.Asked
+    assert s.calls(0)
+    s.link.phase = link.Phase.Taking
+    assert !s.calls(0)
+    s.link.phase = link.Phase.Taken
+    assert s.calls(0)
+}
+
+test "a label gives the title and the picture" {
+    let cart = [0u8; 700]
+    let slot = plain_slot([65u8; 16], 700, 0)
+    assert !slot.look(cart) && slot.title[0] == 65
+    for i in 0..8 { cart[692 + i] = LABEL_NAME[i] }
+    cart[36] = 72
+    cart[52] = 0x21
+    cart[36 + 528 + 4] = 255
+    cart[36 + 592] = 7
+    assert slot.look(cart)
+    assert slot.title[0] == 72 && slot.title[1] == 0 && slot.version == 7
+    let art = [9u8; 1024]
+    let st = stage.empty()
+    slot.icon.unpack(mut art, mut st, 16)
+    assert art[0] == 1 && art[1] == 2 && art[2] == 0
+    assert !slot.look([0u8; 20])
+    // A new name for the game is in front of the label, and the title stays what the file and the talk have.
+    assert slot.shown[0] == 72
+    let mark = "HBNAMED1"
+    for i in 0..8 { cart[28 + i] = mark.byte(i) }
+    cart[12] = 80
+    assert slot.look(cart) && slot.title[0] == 72 && slot.shown[0] == 80 && slot.stand == OURS
+    let s = started()
+    s.shelf[0].shown[0] = 80
+    assert s.shown(s.shelf[0].title)[0] == 80 && s.shown([7u8; 16])[0] == 7
+    // A new name takes the spaces out of the title, and it is still the same game.
+    s.shelf[1].title = [72, 79, 32, 80, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]
+    assert s.find([72, 79, 80, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]) == 1
+}
+
+test "a newer version takes the place of the old one, and an older one goes beside it" {
+    let s = started()
+    let newer = plain_slot([66; 16], 30, 3)
+    newer.version = 2
+    assert s.take(newer) == KEEP | 256
+    assert s.count == 2 && s.pick == 1 && s.shelf[1].sum == 3
+    assert s.take(plain_slot([66; 16], 31, 4)) == KEEP_OLD | 256
+    assert s.count == 2 && s.shelf[1].sum == 3
+    assert s.take(plain_slot([67; 16], 40, 4)) == KEEP | 512
+    assert s.count == 3 && s.pick == 2
+}
+
+test "a version that is here already makes no question" {
+    let s = started()
+    s.link.phase = link.Phase.Asked
+    s.link.title = [66; 16]
+    s.link.version = 1
+    assert !s.calls(0) && s.link.phase == link.Phase.Idle
+    s.link.phase = link.Phase.Asked
+    s.link.version = 2
+    assert s.calls(0) && s.compares() == 1
+}
+
+test "a button that stays down goes on through the row and stops at its end" {
+    let s = started()
+    for i in 0..4 { s.add(plain_slot([70 + i.to_u8(); 16], 50, 10 + i.to_u32())) }
+    s.step(1000, pixels.RIGHT)
+    assert s.pick == 1
+    s.step(1200, pixels.RIGHT)
+    assert s.pick == 1
+    s.step(1320, pixels.RIGHT)
+    assert s.pick == 2
+    for i in 0..60 { s.step(1400 + i.to_u32() * 16, pixels.RIGHT) }
+    assert s.pick == 5
+    s.step(3000, 0)
+    s.step(3016, pixels.RIGHT)
+    assert s.pick == 0
+}
+
+test "a new phase plays its tune to the end" {
+    let s = started()
+    s.link.phase = link.Phase.Taken
+    s.calls(1000)
+    assert s.tune == Tune.Wins
+    s.glide(1000)
+    assert s.tune_next == 1 && s.sound.busy(0)
+    s.glide(2000)
+    assert s.tune == Tune.None
+}
+
+test "a full shelf takes only another build of a game that it has" {
+    let s = started()
+    for i in 2..60 { s.add(plain_slot([70 + i.to_u8(); 16], 50, 10 + i.to_u32())) }
+    s.link.phase = link.Phase.Asked
+    s.link.title = [33u8; 16]
+    s.step(0, 0)
+    s.step(1000, pixels.A)
+    assert s.link.phase == link.Phase.Asked
+    s.link.title = [65u8; 16]
+    s.step(1016, 0)
+    s.step(1032, pixels.A)
+    assert s.link.phase == link.Phase.Taking
+}
+
+test "the cross works when the clock goes round" {
+    let s = blank(1)
+    for i in 0u8..3 { let _ = s.put([65 + i], [i; 700]) }
+    let from: u32 = 0xffffff00
+    s.begin(from, mut stage.empty())
+    s.step(from, 0)
+    s.step(from + 16, pixels.RIGHT)
+    assert s.pick == 1
+    s.step(200, pixels.RIGHT)
+    assert s.pick == 2
+}
+
+test "SELECT opens the settings, and the sides change what a row has" {
+    let s = blank(1)
+    let _ = s.put([65u8], [1u8; 700])
+    let _ = s.step(0, 0)
+    let _ = s.step(16, pixels.SELECT)
+    assert s.desk.room == Room.Settings
+    let _ = s.step(32, 0)
+    // The game on the shelf hears nothing of this.
+    assert s.step(48, pixels.A) == REST && s.desk.room == Room.Buttons && s.drops == 0
+    s.desk.room = Room.Settings
+    let _ = s.step(64, 0)
+    let _ = s.step(80, pixels.DOWN)
+    let _ = s.step(96, 0)
+    assert s.step(112, pixels.RIGHT) == VOLUME | 256
+    let _ = s.step(128, 0)
+    assert s.step(144, pixels.LEFT) == VOLUME
+    let _ = s.step(160, 0)
+    let _ = s.step(176, pixels.B)
+    assert s.desk.room == Room.Shelf
+}
+
+test "on the page of the buttons a short B says only its name, and a long one goes back" {
+    let s = blank(2)
+    s.desk.room = Room.Buttons
+    let _ = s.turn(0, 0)
+    let _ = s.turn(16, pixels.B)
+    assert s.desk.room == Room.Buttons && KEYS[s.desk.spoken.to_u64()].bits == pixels.B
+    let _ = s.turn(200, 0)
+    let _ = s.turn(300, pixels.B)
+    let _ = s.turn(300 + HOLD_BACK - 16, pixels.B)
+    assert s.desk.room == Room.Buttons
+    let _ = s.turn(300 + HOLD_BACK, pixels.B)
+    assert s.desk.room == Room.Settings
+}
+
+test "a question of the other one comes before the settings" {
+    let s = blank(1)
+    s.desk.room = Room.Settings
+    s.link.phase = link.Phase.Asked
+    let _ = s.step(0, 0)
+    let _ = s.step(1000, pixels.B)
+    assert s.desk.room == Room.Settings && s.link.phase != link.Phase.Asked
+}
+
+test "HOME opens the talk, letters make a line, START sends it, and an answer ends the waiting" {
+    let s = blank(1)
+    s.feel(0, [0; 4])
+    let _ = s.turn(16, 0)
+    s.feel(pixels.HOME, [0; 4])
+    let _ = s.turn(32, 0)
+    assert s.desk.room == Room.Side && s.side.writes
+    s.feel(0, [0; 4])
+    let _ = s.turn(48, 0)
+    let _ = s.turn(64, pixels.A)
+    let _ = s.turn(80, 0)
+    let _ = s.turn(96, pixels.A)
+    let _ = s.turn(112, 0)
+    // The first letter is large.
+    assert s.words()[0] == 71 && s.words()[1] == 103 && s.words().len() == 2
+    s.feel(pixels.START, [0; 4])
+    assert s.turn(128, 0) == SAY
+    s.sent(128)
+    assert s.words().len() == 0 && s.talk.waits_from != 0
+    say_all(mut s, 200, false, "me Gg\n")
+    assert s.thinks(200)
+    say_all(mut s, 300, false, "me Gg\nhomeboy Hi\n")
+    assert !s.thinks(300) && s.talk.news == 0
+    s.feel(0, [0; 4])
+    let _ = s.turn(316, 0)
+    let _ = s.turn(332, pixels.B)
+    assert !s.side.writes
+    let _ = s.turn(348, 0)
+    let _ = s.turn(364, pixels.B)
+    for i in 0u32..30 { let _ = s.turn(380 + i * 16, 0) }
+    assert s.at_rest()
+}
+
+test "the press of MENU that opens the panel over a game does not close it, and the next one does" {
+    let s = blank(1)
+    s.feel(0, [0; 4])
+    let _ = s.turn(16, 0)
+    s.open_side(32, [0; 16], false)
+    s.feel(pixels.MENU, [0; 4])
+    let _ = s.turn(48, 0)
+    assert !s.at_rest()
+    s.feel(0, [0; 4])
+    let _ = s.turn(64, 0)
+    s.feel(pixels.MENU, [0; 4])
+    let _ = s.turn(80, 0)
+    for i in 0u32..30 { let _ = s.turn(96 + i * 16, 0) }
+    assert s.at_rest()
+}
+
+test "in the panel over a game the last row ends the game, and the settings come back to the panel" {
+    let s = blank(1)
+    s.feel(0, [0; 4])
+    s.open_side(16, [0; 16], false)
+    for i in 0u32..30 { let _ = s.turn(32 + i * 16, 0) }
+    let _ = s.turn(600, pixels.DOWN)
+    let _ = s.turn(616, 0)
+    let _ = s.turn(632, pixels.A)
+    assert s.desk.room == Room.Settings
+    let _ = s.turn(648, 0)
+    let _ = s.turn(664, pixels.B)
+    assert s.desk.room == Room.Side && s.side.game
+    let _ = s.turn(680, 0)
+    let _ = s.turn(696, pixels.DOWN)
+    let _ = s.turn(712, 0)
+    assert s.turn(728, pixels.A) == LEAVE
+}
+
+test "a button that is down while the panel goes out starts no game" {
+    let s = blank(1)
+    let bytes = [7u8; 900]
+    assert s.put([68, 79], bytes)
+    s.feel(0, [0; 4])
+    s.open_side(16, [0; 16], false)
+    for i in 0u32..30 { let _ = s.turn(32 + i * 16, 0) }
+    let _ = s.turn(600, pixels.B)
+    let _ = s.turn(616, pixels.A)
+    for i in 0u32..100 { assert s.turn(632 + i * 16, pixels.A) & 255 != PLAY }
+}
+
+/// Gives what one says to the other.
+fn carry(now: u32, mut from: Shell, mut to: Shell) {
+    let out = [0u8; 1024]
+    let inbox = [0u8; 1024]
+    let nothing = [0u8; 1]
+    for _ in 0..8 {
+        let size = from.link.speak(now, nothing[0..0], mut out)
+        if size == 0 { break }
+        to.link.receive(now, out[0..size], mut inbox)
+    }
+}
+
+test "a game for two asks on its page who plays, and a yes of the friend starts it on both in the same slot" {
+    let a = blank(1)
+    let b = blank(2)
+    let other = [9u8; 700]
+    let game = [7u8; 900]
+    assert b.put([88], other)
+    for i in 0..2 { if i == 0 { assert a.put([68, 79], game) } else { assert b.put([68, 79], game) } }
+    a.shelf[0].people = 2
+    let (first, second) = (REST, REST)
+    let now: u32 = 100
+    let asked = false
+    for i in 0u32..400 {
+        now = now + 16
+        carry(now, mut a, mut b)
+        carry(now, mut b, mut a)
+        // A opens the page, and its first row is "with the friend".
+        let todo = a.turn(now, if (i >= 20 && i < 24) || (i >= 30 && i < 34) { pixels.A } else { 0 })
+        if todo & 255 == PLAY_TOGETHER { first = todo }
+        if b.link.phase == link.Phase.Asked { asked = b.link.play }
+        let other = b.turn(now, if i > 150 && i % 8 < 4 && b.link.phase == link.Phase.Asked { pixels.A } else { 0 })
+        if other & 255 == PLAY_TOGETHER { second = other }
+        assert todo & 255 != PLAY && other & 255 != PLAY
+    }
+    assert asked
+    assert first == PLAY_TOGETHER && second == PLAY_TOGETHER | 256
+    assert a.link.session() == b.link.session()
+}
+
+test "START plays a game for two at once when nobody is near" {
+    let s = blank(1)
+    let game = [7u8; 900]
+    assert s.put([68, 79], game)
+    s.shelf[0].people = 2
+    let _ = tap_start(mut s, 16)
+    assert s.desk.room == Room.Shelf && s.drops != 0
+}
+test "the panel is only there when somebody opened it" {
+    let s = blank(1)
+    for room in [Room.Settings, Room.Versions, Room.Page] {
+        s.desk.room = room
+        for i in 0u32..30 { let _ = s.turn(i * 16, 0) }
+        assert s.side.slid == 0.0
+    }
+    s.desk.room = Room.Settings
+    let _ = s.turn(600, pixels.B)
+    assert s.desk.room == Room.Shelf
+}
+
+test "after an old version the shelf has its games again" {
+    let s = blank(1)
+    let (first, second, third) = ([7u8; 900], [8u8; 900], [9u8; 900])
+    assert s.put([68, 79], first) && s.put([68, 80], second) && s.put([68, 81], third)
+    s.aside.count = 2
+    s.open_versions(16)
+    assert s.desk.room == Room.Versions && s.count == 2
+    s.open_side(32, [0; 16], false)
+    assert s.count == 3
+    let _ = s.turn(48, 0)
+    let _ = s.turn(64, pixels.B)
+    for i in 0u32..30 { let _ = s.turn(80 + i * 16, 0) }
+    assert s.at_rest() && s.count == 3
+}
+
+/// The letters are open, on a handheld with ears.
+fn writing() -> Shell {
+    let s = blank(1)
+    s.desk.facts.ears = true
+    s.feel(0, [0; 4])
+    let _ = s.turn(16, 0)
+    s.open_over_shelf(32, true)
+    let _ = s.turn(48, 0)
+    s
+}
+
+test "the microphone is open only while X is down, and the words go behind what he wrote" {
+    let s = writing()
+    assert s.ear() == 0
+    let _ = s.turn(64, pixels.A)
+    let _ = s.turn(80, pixels.X)
+    assert s.ear() == 1
+    let _ = s.turn(1000, pixels.X)
+    assert s.ear() == 1
+    let _ = s.turn(2000, 0)
+    assert s.ear() == 2
+    s.wrote(3000, [72u8, 105])
+    assert s.ear() == 0
+    let want = [71u8, 32, 72, 105]
+    assert s.words().len() == 4
+    for i in 0..4 { assert s.words()[i] == want[i] }
+    // The next one closes by itself.
+    let _ = s.turn(3016, pixels.X)
+    let _ = s.turn(3016 + 12000, pixels.X)
+    assert s.ear() == 2
+    let _ = s.turn(15032, 0)
+    let _ = s.turn(15048, pixels.B)
+    assert s.ear() == 0 && s.words().len() == 4
+}
+
+test "a short X, a closed panel and a question of the friend close the microphone" {
+    let s = writing()
+    let _ = s.turn(64, pixels.X)
+    let _ = s.turn(200, 0)
+    assert s.ear() == 0 && s.talk.ear == Ear.Rests
+    let _ = s.turn(216, pixels.X)
+    s.link.phase = link.Phase.Asked
+    assert s.ear() == 0
+    s.link.phase = link.Phase.Idle
+    s.feel(pixels.X | pixels.MENU, [0; 4])
+    let _ = s.turn(900, pixels.X)
+    assert s.desk.room == Room.Shelf && s.ear() == 0
+    s.open_over_shelf(2000, true)
+    assert s.ear() == 0
+}
+
+test "the ears get ready when the letters open, and the microphone waits for X" {
+    let s = writing()
+    assert s.may_talk() && s.ear() == 0
+    s.link.phase = link.Phase.Asked
+    assert !s.may_talk()
+    s.link.phase = link.Phase.Idle
+    s.side.writes = false
+    assert !s.may_talk()
+    s.side.writes = true
+    s.desk.facts.ears = false
+    assert !s.may_talk()
+}
+
+test "a handheld with no ears has a silent X" {
+    let s = writing()
+    s.desk.facts.ears = false
+    let _ = s.turn(64, pixels.X)
+    assert s.ear() == 0
+}
+
+test "a long talk stays in the line, and its end is not lost in silence" {
+    let s = writing()
+    let words = [97u8; 600]
+    s.wrote(100, words)
+    s.wrote(200, words)
+    assert s.words().len() == 1000
+    s.wrote(300, [])
+    assert s.talk.deaf_at != 0 && s.words().len() == 1000
+    // The field stops under the head of the paper, and all of it goes out.
+    assert s.lines() > LINES_AT_MOST && s.grown() == 210.0
+    let out = [0u8; 1100]
+    assert s.line(mut out) > 1001
+}
+
+test "a long B takes whole words, until the line is empty" {
+    let s = writing()
+    s.wrote(100, stage.bytes("one two three")[0..13])
+    let _ = s.turn(200, pixels.B)
+    assert s.words().len() == 12
+    let _ = s.turn(600, pixels.B)
+    assert s.words().len() == 12
+    let _ = s.turn(716, pixels.B)
+    assert s.words().len() == 8
+    let _ = s.turn(740, pixels.B)
+    assert s.words().len() == 8
+    let _ = s.turn(850, pixels.B)
+    let _ = s.turn(1000, pixels.B)
+    let _ = s.turn(1200, pixels.B)
+    // The empty line does not close the letters while B is still down.
+    assert s.words().len() == 0 && s.side.writes
+}
+
+test "the B that stops the ears takes nothing from the line" {
+    let s = writing()
+    s.wrote(100, stage.bytes("one two three")[0..13])
+    let _ = s.turn(200, pixels.X)
+    let _ = s.turn(1000, 0)
+    assert s.ear() == 2
+    let _ = s.turn(2000, pixels.B)
+    let _ = s.turn(2016, pixels.B)
+    let _ = s.turn(2100, pixels.B)
+    assert s.ear() == 0 && s.words().len() == 13
+}
+
+/// As the host tells the talk on the paper.
+fn say_all(mut s: Shell, now: u32, busy: bool, said: str) {
+    let bytes = [0u8; 400]
+    for i in 0..said.len() { bytes[i] = said.byte(i) }
+    s.hear(now, true, busy, said.len().to_u32(), bytes[0..said.len()])
+}
+
+const PUCK: [u8; 16] = [80, 85, 67, 75, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]
+
+/// The panel over PUCK, which is also on the shelf.
+fn over_puck() -> Shell {
+    let s = started()
+    s.add(plain_slot(PUCK, 30, 3))
+    s.feel(0, [0; 4])
+    s.open_side(16, PUCK, false)
+    for i in 0u32..30 { let _ = s.turn(32 + i * 16, 0) }
+    s
+}
+
+/// One press and its end.
+fn tap(mut s: Shell, now: u32, pad: u32) -> u32 {
+    let todo = s.turn(now, pad)
+    let _ = s.turn(now + 16, 0)
+    todo
+}
+
+test "a title with a space has a talk without it, and nothing strange goes into the name of a file" {
+    let title = [83u8, 84, 73, 67, 75, 32, 70, 73, 71, 72, 84, 0, 0, 0, 0, 0]
+    let want = [83u8, 84, 73, 67, 75, 70, 73, 71, 72, 84, 0, 0, 0, 0, 0, 0]
+    assert talk_of(title) == want
+    title[4] = 47
+    assert talk_of(title)[4] == 45
+}
+
+test "over a game the paper has the talk of the game, and the row of Homeboy changes it at once" {
+    let s = over_puck()
+    assert s.side.row == Choice.Game && s.talk_name() == PUCK
+    say_all(mut s, 600, false, "friend Hi\nme Hello\n")
+    assert s.talk.said_size == 19 && s.talk.rise == 0.0
+    let _ = tap(mut s, 616, pixels.DOWN)
+    assert s.side.row == Choice.Homeboy && s.talk_name() == HOMEBOY && s.talk.said_size == 0 && s.talk.rise > 0.0
+    // The settings leave the paper as it is.
+    let _ = tap(mut s, 700, pixels.DOWN)
+    assert s.side.row == Choice.Settings && s.talk_name() == HOMEBOY
+    let _ = tap(mut s, 800, pixels.DOWN)
+    let _ = tap(mut s, 900, pixels.DOWN)
+    assert s.side.row == Choice.Game && s.talk_name() == PUCK
+}
+
+test "what he says goes into the talk on the paper, and a line that he began stays in its talk" {
+    let s = over_puck()
+    let _ = tap(mut s, 600, pixels.A)
+    assert s.side.writes
+    let _ = tap(mut s, 700, pixels.A)
+    let out = [0u8; 200]
+    let want = [80u8, 85, 67, 75, 32, 71]
+    assert s.line(mut out) == 6
+    for i in 0..6 { assert out[i] == want[i] }
+    s.side.writes = false
+    s.open_letters()
+    assert s.words().len() == 1
+    s.side.writes = false
+    s.pick_row(Choice.Homeboy, 1.0)
+    s.open_letters()
+    assert s.words().len() == 0
+}
+
+test "START opens the letters, and START with L1 does not" {
+    let s = over_puck()
+    s.feel(pixels.START, [0; 4])
+    let _ = s.turn(600, 0)
+    s.feel(pixels.START | pixels.L1, [0; 4])
+    let _ = s.turn(616, 0)
+    s.feel(0, [0; 4])
+    let _ = s.turn(632, 0)
+    assert !s.side.writes
+    s.feel(pixels.START, [0; 4])
+    let _ = s.turn(648, 0)
+    s.feel(0, [0; 4])
+    let _ = s.turn(664, 0)
+    assert s.side.writes
+}
+
+test "the dots stay while the agent works, and end three minutes after a word with no answer" {
+    let s = over_puck()
+    say_all(mut s, 600, true, "me Go\nhomeboy I do it\n")
+    assert s.thinks(900000) && s.talk.answered()
+    say_all(mut s, 700, false, "me Go\nhomeboy I do it\n")
+    assert !s.thinks(700)
+    s.sent(800)
+    // The words of the friend and a note are no answer.
+    say_all(mut s, 900, false, "me Go\nhomeboy I do it\nme More\nfriend Me too\nnote Version 2\n")
+    assert s.thinks(900) && !s.thinks(181000)
+    s.pick_row(Choice.Homeboy, 1.0)
+    assert !s.thinks(900)
+    s.pick_row(Choice.Game, 1.0)
+    say_all(mut s, 1000, false, "me More\nhomeboy Done\nnote Version 2\n")
+    assert !s.thinks(1000)
+}
+
+test "each line has somebody who said it" {
+    for (line, who, from) in [("me Hi", Who.Me, 3u64), ("friend Hi", Who.Friend, 7), ("homeboy Hi", Who.Homeboy, 8), ("note Hi", Who.Note, 5)] {
+        assert speaker(stage.bytes(line)[0..line.len()]) == (who, from)
+    }
+    assert speaker([109u8]) == (Who.Note, 1)
+}
+
+test "of a long talk only whole lines stay" {
+    let s = over_puck()
+    let end = [120u8; 4096]
+    end[9] = 10
+    end[10] = 109
+    end[4095] = 10
+    s.hear(600, true, false, 9000, end)
+    assert s.talk.said_size == 4086 && s.talk.said[0] == 109
+}
+
+test "news has a sign and one tune, and none for what was there at the start or is on the paper" {
+    let s = started()
+    s.news(0, 0, true)
+    s.news(0, 1, false)
+    s.news(0, HOMEBOY_NEWS, false)
+    assert s.has_news(0) && s.tune == Tune.None
+    s.news(16, 1, true)
+    assert s.has_news(1) && s.tune == Tune.Asks
+    s.tune = Tune.None
+    s.news(32, 1, true)
+    assert s.tune == Tune.None
+    // The panel begins with the talk that has news, and then it is no news any more.
+    s.feel(0, [0; 4])
+    let _ = s.turn(48, 0)
+    s.feel(pixels.MENU, [0; 4])
+    let _ = s.turn(64, 0)
+    assert s.talk_name() == talk_of([65; 16]) && s.reads()
+    let _ = s.turn(80, 0)
+    assert !s.has_news(0) && s.has_news(1)
+    s.news(96, 0, true)
+    assert !s.has_news(0)
+    s.news(112, HOMEBOY_NEWS, true)
+    assert s.has_news(HOMEBOY_NEWS)
+}
+
+test "with no news the panel over the shelf begins with Homeboy, and has a row for the picked game" {
+    let s = started()
+    s.open_over_shelf(16, false)
+    let (rows, count) = s.rows()
+    assert s.side.row == Choice.Homeboy && count == 4 && rows[3] == Choice.Delete && rows[0] == Choice.Game
+    let empty = blank(1)
+    empty.open_over_shelf(16, false)
+    let (_, few) = empty.rows()
+    assert few == 2
+}
+
+/// The end of a cart with this version, and `x` as what is new.
+fn label_of_version(version: u8) -> [u8; 664] {
+    let out = [0u8; 664]
+    for i in 0..8 { out[656 + i] = LABEL_NAME[i] }
+    out[592] = version
+    out[596] = 120
+    out
+}
+
+test "an update of the system has a row over the shelf and over a game, and a notice on the shelf" {
+    let s = started()
+    assert !s.has_notice()
+    s.tell_update(true, [68, 79])
+    assert s.has_notice()
+    // With nothing to read, the panel begins with it.
+    s.open_over_shelf(16, false)
+    let _ = s.turn(32, 0)
+    assert s.side.row == Choice.Update
+    assert tap(mut s, 100, pixels.A) == UPDATE
+    let game = over_puck()
+    game.tell_update(true, [68])
+    game.tell_newer(label_of_version(4))
+    let (rows, count) = game.rows()
+    assert count == 6 && rows[1] == Choice.Newer && rows[2] == Choice.Update && game.side.newer_news[0] == 120
+    // A gone version takes the sign away.
+    game.tell_update(false, [])
+    let (_, few) = game.rows()
+    assert few == 5
+}
+
+test "a new version goes in by itself when nobody touches the shelf, and not before" {
+    let s = started()
+    let now: u32 = 1000
+    let _ = s.turn(now, 0)
+    s.tell_update(true, [])
+    // A repair says nothing of itself, and goes in too.
+    assert !s.has_notice()
+    assert s.turn(now + 9000, pixels.RIGHT) != UPDATE
+    assert s.turn(now + 9016, 0) == REST
+    assert s.turn(now + 18000, 0) == REST
+    assert s.turn(now + 19100, 0) == UPDATE
+    assert s.has_notice()
+    // One time is enough, and it is asked for again when it did not go in.
+    assert s.turn(now + 19116, 0) == REST
+    assert s.turn(now + 79200, 0) == REST
+    assert s.turn(now + 89300, 0) == UPDATE
+}
+
+test "a new version waits while the panel is open, and says after it that it is here" {
+    let s = started()
+    let _ = s.turn(16, 0)
+    s.tell_update(true, [68])
+    s.open_over_shelf(32, false)
+    assert s.turn(60000, 0) != UPDATE
+    let fresh = started()
+    fresh.was_updated(1000, [68])
+    assert fresh.has_notice() && !fresh.has_update()
+    assert fresh.turn(1016, 0) == REST && fresh.has_notice()
+    let _ = fresh.turn(17000, 0)
+    assert !fresh.has_notice()
+}
+
+test "a newer version gives one more row, which ends the game and plays it" {
+    let s = over_puck()
+    s.tell_newer(label_of_version(4))
+    let (_, count) = s.rows()
+    assert count == 5 && s.side.row == Choice.Game
+    let _ = tap(mut s, 600, pixels.DOWN)
+    assert s.side.row == Choice.Newer && s.talk_name() == PUCK
+    assert tap(mut s, 700, pixels.A) == PLAY_NEWER
+    for i in 0u32..30 { let _ = s.turn(720 + i * 16, 0) }
+    assert s.at_rest()
+    // The next game has no such row until the host says it.
+    s.open_side(2000, PUCK, false)
+    assert s.side.newer == 0
+}
+
+test "an old game gives a row to save, and one to load when there is a save, which asks one time more" {
+    let s = over_puck()
+    s.tell_saves(Saves.Can)
+    let (_, few) = s.rows()
+    assert few == 6
+    let _ = tap(mut s, 600, pixels.DOWN)
+    assert s.side.row == Choice.Save && s.talk_name() == PUCK
+    assert tap(mut s, 700, pixels.A) == SAVE_NOW
+    for i in 0u32..30 { let _ = s.turn(720 + i * 16, 0) }
+    assert s.at_rest()
+    s.open_side(2000, PUCK, false)
+    assert s.side.saves == Saves.No
+    for i in 0u32..30 { let _ = s.turn(2016 + i * 16, 0) }
+    s.tell_saves(Saves.Has)
+    s.tell_newer(label_of_version(4))
+    let (rows, count) = s.rows()
+    assert count == 8 && rows[2] == Choice.Save && rows[3] == Choice.Load && rows[4] == Choice.Again && rows[7] == Choice.Leave
+    for i in 0u32..3 { let _ = tap(mut s, 3000 + i * 100, pixels.DOWN) }
+    assert s.side.row == Choice.Load
+    assert tap(mut s, 3400, pixels.A) == REST && s.side.sure
+    // Another row takes the first A back.
+    let _ = tap(mut s, 3500, pixels.DOWN)
+    let _ = tap(mut s, 3600, pixels.UP)
+    assert s.side.row == Choice.Load && !s.side.sure
+    assert tap(mut s, 3700, pixels.A) == REST
+    assert tap(mut s, 4400, pixels.A) == LOAD_SAVE
+}
+
+test "an old game can start over, with A two times, and a game of our own has no such row" {
+    let s = over_puck()
+    let (rows, count) = s.rows()
+    for i in 0..count { assert rows[i] != Choice.Again }
+    s.tell_saves(Saves.Can)
+    for i in 0u32..2 { let _ = tap(mut s, 600 + i * 100, pixels.DOWN) }
+    assert s.side.row == Choice.Again
+    assert tap(mut s, 900, pixels.A) == REST && s.side.sure
+    assert tap(mut s, 1600, pixels.A) == START_OVER
+    for i in 0u32..30 { let _ = s.turn(1620 + i * 16, 0) }
+    assert s.at_rest()
+}
+
+test "over the shelf he can delete the picked game, with A two times, and not over a game that waits" {
+    let s = started()
+    s.pick_at(1)
+    s.open_over_shelf(16, false)
+    let _ = s.turn(32, 0)
+    for i in 0u32..2 { let _ = tap(mut s, 100 + i * 100, pixels.DOWN) }
+    assert s.side.row == Choice.Delete
+    assert tap(mut s, 400, pixels.A) == REST
+    // Two quick A are no yes.
+    assert tap(mut s, 550, pixels.A) == REST && s.side.sure && s.desk.room == Room.Side
+    assert tap(mut s, 1100, pixels.A) == DELETE | (1 << 8)
+    let (rows, count) = over_puck().rows()
+    for i in 0..count { assert rows[i] != Choice.Delete }
+}
+
+test "UP from the first row of the panel does not land on the one that deletes" {
+    let s = started()
+    s.pick_at(1)
+    s.open_over_shelf(16, false)
+    let _ = s.turn(32, 0)
+    let (rows, _) = s.rows()
+    s.pick_row(rows[0], 0.0)
+    let _ = tap(mut s, 100, pixels.UP)
+    assert s.side.row == rows[0]
+    // Over a game the last row leaves the game, and that one may come.
+    let over = over_puck()
+    let (its, count) = over.rows()
+    over.pick_row(its[0], 0.0)
+    let _ = tap(mut over, 900, pixels.UP)
+    assert over.side.row == its[count - 1] && its[count - 1] == Choice.Leave
+}
+
+test "while he reads what is further up, a new line does not move it" {
+    let s = over_puck()
+    say_all(mut s, 600, false, "me One\n")
+    s.talk.back = 50.0
+    say_all(mut s, 700, false, "me One\nhomeboy Two\n")
+    assert s.talk.back == 115.0 && s.talk.rise == 0.0
+    s.talk.back = 0.0
+    say_all(mut s, 800, false, "me One\nhomeboy Two\nnote Three\n")
+    assert s.talk.rise == 52.0
+}
+
+test "the menu comes back at the game that the host says" {
+    let s = started()
+    s.pick_at(1)
+    assert s.picked() == 1
+    s.pick_at(9)
+    assert s.picked() == 1
+}
+
+test "the end of a cart says at which system the game is" {
+    let cart = [0u8; 688]
+    let mark = "md\0\0\0\0\0\0\0\0\0\0\0\0\0\0HBRETRO1"
+    for i in 0..24 { cart[i] = mark.byte(i) }
+    assert stand_of(cart) == 2
+    cart[0] = 110
+    cart[1] = 101
+    cart[2] = 115
+    assert stand_of(cart) == 3
+    cart[0] = 120
+    assert stand_of(cart) == OURS
+}
+
+fn tap_start(mut s: Shell, now: u32) -> u32 {
+    s.feel(pixels.START, [0; 4])
+    let _ = s.turn(now, 0)
+    s.feel(0, [0; 4])
+    s.turn(now + 16, 0)
+}
+
+test "START plays the picked game, and START with R1 does not" {
+    let s = started()
+    s.feel(pixels.START, [0; 4])
+    let _ = s.turn(0, 0)
+    s.feel(pixels.START | pixels.R1, [0; 4])
+    let _ = s.turn(16, 0)
+    s.feel(0, [0; 4])
+    let _ = s.turn(32, 0)
+    assert s.drops == 0
+    let _ = tap_start(mut s, 48)
+    assert s.drops != 0
+    assert s.turn(66 + DROP, 0) == PLAY
+    // One that stayed down in the game starts nothing when the menu is back.
+    s.feel(pixels.START, [0; 4])
+    let _ = s.turn(5000, 0)
+    s.feel(0, [0; 4])
+    let _ = s.turn(5016, 0)
+    assert s.drops == 0
+}
+
+test "START opens a row of the settings, and it answers a question only when it was read" {
+    let s = started()
+    let _ = tap(mut s, 0, pixels.SELECT)
+    let _ = tap_start(mut s, 100)
+    assert s.desk.room == Room.Buttons
+    // There it only says its name.
+    let _ = tap_start(mut s, 200)
+    assert s.desk.room == Room.Buttons
+    s.link.phase = link.Phase.Lost
+    let _ = s.turn(300, 0)
+    let _ = tap_start(mut s, 1000)
+    assert s.link.phase == link.Phase.Idle
+    s.link.phase = link.Phase.Asked
+    let _ = tap_start(mut s, 1100)
+    assert s.link.phase == link.Phase.Asked
+}
+
+test "the START that sends does not open the letters again" {
+    let s = over_puck()
+    s.open_letters()
+    let _ = tap(mut s, 600, pixels.A)
+    s.feel(pixels.START, [0; 4])
+    assert s.turn(700, 0) == SAY
+    s.sent(700)
+    s.side.writes = false
+    s.feel(0, [0; 4])
+    let _ = s.turn(716, 0)
+    assert !s.side.writes
+}
+
+test "START forgets no network and writes no letter of a password" {
+    let s = started()
+    s.open_wifi(0)
+    s.wifi.page = Page.Forget
+    let _ = tap_start(mut s, 100)
+    assert s.wifi.page == Page.Forget
+    s.wifi.page = Page.Letters
+    let _ = tap_start(mut s, 200)
+    assert s.wifi.page == Page.Letters && s.wifi.count_secret == 0
+}
+
+test "SELECT in the panel opens the settings and goes back, and the words that he wrote stay" {
+    let s = over_puck()
+    s.open_letters()
+    let _ = tap(mut s, 600, pixels.A)
+    let _ = tap(mut s, 700, pixels.SELECT)
+    assert s.desk.room == Room.Settings
+    let _ = tap(mut s, 800, pixels.SELECT)
+    assert s.desk.room == Room.Side && s.side.writes && s.words().len() == 1
+}
+
+test "SELECT over a game opens the settings with no panel, and the same press does not close them" {
+    let s = started()
+    s.feel(0, [0; 4])
+    let _ = s.turn(0, 0)
+    s.open_settings(16)
+    let _ = s.turn(32, pixels.SELECT)
+    let _ = s.turn(48, 0)
+    assert s.desk.room == Room.Settings && !s.at_rest() && !s.shows_side()
+    let _ = s.turn(64, pixels.SELECT)
+    // The game goes on, and the shelf is not there for one picture.
+    assert s.at_rest() && s.leaves_over()
+    let _ = s.turn(80, 0)
+    assert !s.leaves_over()
+}
+
+test "an old game and a game that says so keep SELECT, and any other gives it to the settings" {
+    let cart = [0u8; 688]
+    let mark = stage.bytes("HBCART03")
+    for i in 0..8 { cart[680 + i] = mark[i] }
+    cart[24] = 68
+    assert !keeps_select(cart)
+    cart[24 + 595] = 1
+    assert keeps_select(cart)
+    cart[24 + 595] = 0
+    for i in 0..9 { cart[24 + i] = "LAMPBLACK".byte(i) }
+    assert keeps_select(cart)
+    cart[24] = 68
+    for i in 0..8 { cart[16 + i] = "HBRETRO1".byte(i) }
+    assert keeps_select(cart)
+}
+
+test "the sound is off only when the switch says so for sure" {
+    assert wants_quiet(QUIET_END) && !wants_quiet(1 - QUIET_END) && !wants_quiet(-1)
+}
+
+test "the page What is new has the newest line first, knows which came with this version, and B goes back" {
+    let s = blank(1)
+    let text = stage.bytes("one\ntwo\nthree\n")
+    s.tell_news(text[0..14], 1)
+    assert s.news.fresh == 2 && s.news.lines[0][0] == 116 && s.news.lines[0][1] == 104 && s.news.lines[2][0] == 111 && s.news.lines[3][0] == 0
+    s.desk.room = Room.Settings
+    s.desk.row = NEWS_ROW
+    s.feel(0, [0; 4])
+    let _ = s.turn(0, 0)
+    let _ = tap(mut s, 100, pixels.A)
+    assert s.desk.room == Room.News
+    let _ = tap(mut s, 200, pixels.B)
+    assert s.desk.room == Room.Settings
+    // More lines than the page has: the oldest fall off, and a version with no news has nothing fresh.
+    let many = [10u8; 60]
+    for i in 0u64..12 { many[i * 2] = 97 + i.to_u8() }
+    s.tell_news(many[0..24], 12)
+    assert s.news.lines[0][0] == 108 && s.news.lines[9][0] == 99 && s.news.fresh == 0
+}

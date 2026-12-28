@@ -1,0 +1,43 @@
+/// How long a step of `pkg/world` takes on this machine: piles of 8, 16, 24 and 32 bodies fall in a room and come to rest. Each pile is one line.
+namespace worldlab
+
+pub fn main() needs { std.sys.Stdio } {
+    for many in [8u64, 16, 24, 32] {
+        let g = world.Ground.new(16, 16, 1.0)
+        g.top = -3.0
+        g.wall(10, 6)
+        g.wall(10, 7)
+        let _ = g.block(stage.vec(4.0, -0.8, 4.0), stage.vec(5.5, 0.0, 5.0))
+        let w = world.World.new()
+        for k in 0..many {
+            let at = stage.vec(6.0 + (k % 4).to_f32() * 0.7, -0.4 - (k / 8).to_f32() * 0.7, 6.0 + ((k / 4) % 2).to_f32() * 0.7)
+            if k % 3 == 0 { let _ = w.ball(at, 0.2, 1.0, 0) } else { let _ = w.box(at, stage.vec(0.25, 0.15, 0.2), world.round_axis(stage.vec(0.0, 1.0, 0.0), k.to_f32()), 1.0, 0) }
+        }
+        let (sum, most, most_awake) = (0u64, 0u64, 0u64)
+        for step in 0u64..480 {
+            if step == 240 { w.kick(0, stage.vec(5.0, -3.0, 1.0)) }
+            let awake: u64 = 0
+            for i in 0..many { if !w.bodies[i].sleeps() { awake = awake + 1 } }
+            let from = std.perf.now_ns()
+            w.step(g, 1.0 / 60.0, 4)
+            let took = std.perf.now_ns() - from
+            sum = sum + took
+            if took > most { most = took; most_awake = awake }
+        }
+        let awake: u64 = 0
+        for i in 0..many { if !w.bodies[i].sleeps() { awake = awake + 1 } }
+        std.sys.Stdio.eprintln("$many bodies, 8 seconds: a step takes ${sum / 480 / 1000} us on average, the slowest ${most / 1000} us with $most_awake awake; $awake awake at the end, ${w.lost} contacts lost")
+        if many == 32 {
+            // The same bits on each machine, or two handhelds and the simulator do not agree: a sum of all places and turns.
+            let check: u32 = 0
+            for i in 0u64..32 {
+                let b = w.bodies[i]
+                for v in [b.at.x, b.at.y, b.at.z, b.turn.x, b.turn.y, b.turn.z, b.turn.w] { check = mix(check, std.f32.to_bits(v)) }
+            }
+            std.sys.Stdio.eprintln("the sum of the world of 32 after 8 seconds: $check")
+        }
+    }
+}
+
+@overflow(wrap)
+fn mix(a: u32, b: u32) -> u32 { (a ^ b) * 16777619 + 2166136261 }

@@ -1,0 +1,59 @@
+/// After the panel of the menu the game goes on by itself, a moment later.
+/// A game stands still after START, while the screen is dark, and after the menu had the screen. It goes on after A, or START again, so nobody loses because of a sleep or a question of a friend.
+namespace brick
+
+/// The display driver says how bright the light behind the panel is. The lowest that a player can choose is 4, so 0 is dark: the power key, or the five minutes with no press.
+@derive(Copy)
+pub struct Light { file: i32, pub dark: bool, count: u32, since: u32 }
+
+/// In pictures: a tenth of a second.
+const LOOK_AT_LIGHT: u32 = 6
+/// The stock key program sleeps ten seconds after the dark. A longer dark is a wrong answer of the driver, and then the buttons must work.
+const DARK_AT_MOST: u32 = 20000
+
+pub fn Light.open() -> Light needs { Kernel } { Light { file: Kernel.open(c"/dev/disp", READ_WRITE | OWN, 0), dark: false, count: 0, since: 0 } }
+
+fn Light.look(mut l: Light, now: u32) needs { Kernel } {
+    l.count = (l.count + 1) % LOOK_AT_LIGHT
+    if l.count != 0 || l.file < 0 { return }
+    let which = NO_BYTES
+    l.says(Kernel.ask(l.file, 0x103, mut which) == 0, now)
+}
+
+fn Light.says(mut l: Light, dark: bool, now: u32) {
+    if !dark { l.since = 0 } else if l.since == 0 { l.since = now | 1 }
+    l.dark = dark && since(now | 1, l.since) < DARK_AT_MOST
+}
+
+@derive(Copy)
+pub struct Pause {
+    pub still: bool,
+    /// How many pictures until it goes on by itself, or 0.
+    soon: u32,
+}
+
+const SOON: u32 = 48
+/// For a host that draws the sign with no buttons, in a film.
+pub const STANDS: Pause = Pause { still: true, soon: 0 }
+
+/// `start` is true when START went up and did not change the brightness. `pressed` has the buttons that went down just now: the cross and A, B, X and Y go on.
+fn Pause.next(mut p: Pause, dark: bool, rested: bool, soon: bool, start: bool, pressed: u32) {
+    if p.soon > 0 { p.soon = p.soon - 1 }
+    if dark || rested {
+        p.still = true
+        p.soon = if soon && !dark { SOON } else { 0 }
+    } else if p.still && p.soon == 1 { p.still = false } else if start { p.still = !p.still } else if pressed & 255 != 0 { p.still = false }
+}
+
+/// In front of the game that stands still.
+pub fn Pause.draw(p: Pause, mut st: stage.Stage) {
+    if !p.still { return }
+    st.flat_ink(DARK, 0xff181410)
+    st.flat_ink(LIGHT, 0xffd2e8f2)
+    st.block(0.0, 0.0, 1024.0, 768.0, stage.with(DARK).strong(0.45))
+    st.block(276.0, 302.0, 484.0, 176.0, stage.with(DARK).round(28.0))
+    st.block(262.0, 288.0, 484.0, 176.0, stage.with(LIGHT).round(28.0))
+    st.block(262.0, 288.0, 484.0, 176.0, stage.with(DARK).round(28.0).edge(6.0))
+    st.write_mid(stage.Type.Sign, 504.0, 386.0, 84.0, "READY?", stage.with(DARK))
+    if p.soon > 0 { st.block(344.0, 416.0, 320.0 * p.soon.to_f32() / SOON.to_f32(), 14.0, stage.with(DARK).round(7.0)) } else { st.write_mid(stage.Type.Text, 504.0, 434.0, 38.0, "Press A to go on", stage.with(DARK)) }
+}

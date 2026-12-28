@@ -1,0 +1,130 @@
+/// Four voices for notes and effects, and short recordings. It makes numbers from -32768 to 32767, 24000 in a second, in one channel.
+/// The state is plain, so it can be a part of the state of a game.
+namespace sound
+
+pub const RATE: u32 = 24000
+
+@repr(C, u32) @derive(Copy, Eq)
+pub enum Shape { Square, Thin, Triangle, Saw, Noise }
+
+@repr(C) @derive(Copy)
+struct Voice { shape: Shape, step: u32, at: u32, slide: i32, loud: i32, fade: i32, left: u32 }
+
+@repr(C) @derive(Copy)
+struct Player { which: u32, at: u32, loud: i32 }
+
+@repr(C) @derive(Copy)
+pub struct Sound { voices: [Voice; 4], players: [Player; 2], next_player: u32, dice: u32 }
+
+/// The steps of the notes C8 to B8. A lower octave is half of it.
+const STEPS: [u32; 12] = [749115498, 793660223, 840853716, 890853480, 943826385, 999949222, 1059409297, 1122405052, 1189146729, 1259857073, 1334772074, 1414141751]
+
+pub fn Sound.new() -> Sound {
+    let voice = Voice { shape: Shape.Square, step: 0, at: 0, slide: 0, loud: 0, fade: 0, left: 0 }
+    Sound { voices: [voice; 4], players: [Player { which: 0, at: 0, loud: 0 }; 2], next_player: 0, dice: 1 }
+}
+
+fn step_of(key: u32) -> u32 {
+    let k = std.num.min(std.num.max(key, 12), 119)
+    STEPS[(k % 12).to_u64()] >> (9 - k / 12)
+}
+
+/// Plays a note on a voice, 0 to 3. `key` is the number of a piano key as MIDI has it: 60 is the C in the middle, and 12 is one octave.
+/// `loud` is 0 to 100. The note fades to nothing in its time.
+pub fn Sound.note(mut s: Sound, voice: u64, shape: Shape, key: u32, ms: u32, loud: u32) {
+    s.slide(voice, shape, key, key, ms, loud)
+}
+
+/// As `note`, and the tone goes from one key to the other on the way. For jumps, shots and falls.
+pub fn Sound.slide(mut s: Sound, voice: u64, shape: Shape, from: u32, to: u32, ms: u32, loud: u32) {
+    if voice >= 4 { return }
+    let left = std.num.max(std.num.min(ms, 60000) * 24, 1)
+    // Loudness has 12 bits after the point, so that a slow fade still moves.
+    let start = (std.num.min(loud, 100) * 80).to_i32() << 12
+    let slide = (step_of(to).to_i64() - step_of(from).to_i64()) / left.to_i64()
+    s.voices[voice] = Voice { shape, step: step_of(from), at: 0, slide: slide.to_i32(), loud: start, fade: start / left.to_i32(), left }
+}
+
+/// Stops a voice.
+pub fn Sound.rest(mut s: Sound, voice: u64) { if voice < 4 { s.voices[voice].left = 0 } }
+
+/// True while a voice still plays its note. A tune can leave the voice alone then.
+pub fn Sound.busy(s: Sound, voice: u64) -> bool { voice < 4 && s.voices[voice].left > 0 }
+
+/// Starts a recording. `which` is your own number for it, from 1 on: give the same number to `mix`.
+pub fn Sound.play(mut s: Sound, which: u32, loud: u32) {
+    s.players[s.next_player.to_u64()] = Player { which, at: 0, loud: std.num.min(loud, 100).to_i32() }
+    s.next_player = 1 - s.next_player
+}
+
+@overflow(wrap) fn Sound.one(mut s: Sound, i: u64) -> i32 {
+    let v = s.voices[i]
+    if v.left == 0 { return 0 }
+    let turns = v.at + v.step < v.at
+    v.at = v.at + v.step
+    let half = v.at >= 2147483648
+    let wave = match v.shape {
+        Shape.Square => if half { 256 } else { -256 },
+        Shape.Thin => if v.at >= 3221225472 { 256 } else { -256 },
+        Shape.Triangle => {
+            let ramp = (v.at >> 22).to_i32()
+            (if half { 1023 - ramp } else { ramp }) - 256
+        }
+        Shape.Saw => (v.at >> 23).to_i32() - 256,
+        Shape.Noise => {
+            // A new number at each turn of the tone, so that the key makes the noise high or low.
+            if turns { s.dice = s.dice * 1664525 + 1013904223 }
+            ((s.dice >> 16) % 512).to_i32() - 256
+        }
+    }
+    let out = (wave * (v.loud >> 12)) >> 8
+    v.loud = std.num.max(v.loud - v.fade, 0)
+    v.step = (v.step.to_i64() + v.slide.to_i64()).to_u32()
+    v.left = v.left - 1
+    s.voices[i] = v
+    out
+}
+
+/// Writes the voices into `out`, over what was there. Call this first.
+pub fn Sound.fill(mut s: Sound, mut out: [i16]) {
+    for n in 0..out.len() {
+        let all: i32 = 0
+        for i in 0..4 { all = all + s.one(i) }
+        out[n] = clip(all)
+    }
+}
+
+/// Adds the recording with this number, if it plays now. `bytes` has 12000 in a second, with the middle at 128. Call this once for each recording.
+pub fn Sound.mix(mut s: Sound, mut out: [i16], which: u32, bytes: [u8]) {
+    for p in 0..2 {
+        let player = s.players[p]
+        if player.which != which || which == 0 { continue }
+        for n in 0..out.len() {
+            let at = (player.at / 2).to_u64()
+            if at >= bytes.len() {
+                player.which = 0
+                break
+            }
+            out[n] = clip(out[n].to_i32() + (bytes[at].to_i32() - 128) * player.loud * 2)
+            player.at = player.at + 1
+        }
+        s.players[p] = player
+    }
+}
+
+fn clip(value: i32) -> i16 { std.num.min(std.num.max(value, -32768), 32767).to_i16() }
+
+/// A beat under a game. Call it in each picture, and give it the number of the picture. A step takes `every` pictures: 10 is 90 beats in a minute.
+/// `bass` has the key of each step, on voice 3. `drums` has 1 for a kick, 2 for a snare and 3 for a hat, on voice 2. A 0 is nothing. They go round, each by itself. The voices 0 and 1 stay for effects.
+pub fn Sound.groove(mut s: Sound, picture: u32, every: u32, bass: [u8], drums: [u8], loud: u32) {
+    if every == 0 || picture % every != 0 || bass.len() == 0 || drums.len() == 0 { return }
+    let step = (picture / every).to_u64()
+    let key = bass[step % bass.len()].to_u32()
+    if key > 0 { s.note(3, Shape.Triangle, key, every * 26, loud) }
+    match drums[step % drums.len()] {
+        1 => s.slide(2, Shape.Triangle, 52, 22, 130, loud + loud / 2),
+        2 => s.slide(2, Shape.Noise, 104, 88, 120, loud / 2),
+        3 => s.note(2, Shape.Noise, 119, 26, loud / 4),
+        _ => {}
+    }
+}

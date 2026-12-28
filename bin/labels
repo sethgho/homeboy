@@ -1,0 +1,116 @@
+#!/usr/bin/env python3
+"""bin/labels [TITLE...]: makes the drawn label of each game (or of these) for its cartridge in the menu, and gives the new ones to the crib, which brings them to the handhelds. docs/menu.md.
+
+A game of our own has its drawing in carts/<name>/label.png. An old game and the two players have it in label-art/<TITLE>.png of the crib's state. The best size is 736 by 400. A game with no drawing gets one from its icon.
+The color of the cartridge is the ink that the drawing has most of.
+
+The file build/labels/<TITLE>.label has 8 numbers (HBLB, the color, wide, high, the blocks of ASTC, how many sizes, 0, 0), and then the picture in each size, the largest first."""
+import os, struct, subprocess, sys, tempfile
+from concurrent.futures import ThreadPoolExecutor
+from pathlib import Path
+import numpy as np
+from PIL import Image
+
+HERE = Path(__file__).resolve().parent.parent
+STATE = Path(os.environ.get("CRIB_HOME", Path.home() / ".local/state/homeboy-crib"))
+ASTCENC = Path.home() / ".local/state/homeboy-chip/astcenc"
+OUT = HERE / "build/labels"
+WIDE, HIGH, BLOCK = 736, 400, 6
+# The order is that of COLORS in pkg/rack/rack.blood.
+INKS = np.array([[0x27, 0xD4, 0xE7], [0xFF, 0x54, 0x8D], [0xFF, 0xDA, 0x22], [0xA7, 0x92, 0xED], [0xFF, 0x78, 0x48], [0xCE, 0xFF, 0xDB]], float)
+BLACK, CREAM = np.array([0x16, 0x0B, 0x1E], float), np.array([0xFF, 0xF1, 0xD6], float)
+
+
+def color_of(picture):
+    dots = np.asarray(picture.resize((184, 100), Image.BOX), float).reshape(-1, 1, 3)
+    far = np.abs(dots - np.concatenate([INKS, [BLACK, CREAM]])).sum(2)
+    near = far.argmin(1)[far.min(1) < 90]
+    return int(np.bincount(near, minlength=8)[:6].argmax())
+
+
+def icon_of(title):
+    path = HERE / "carts" / title.lower() / "icon.png"
+    if path.exists():
+        return Image.open(path).convert("RGBA").resize((32, 32), Image.BOX)
+    old = HERE / f"build/retro/{title}.run"
+    if not old.exists():
+        return None
+    # The label at the end of the file: bin/label.
+    label = old.read_bytes()[-664:]
+    colors = [struct.pack("<I", one) for one in struct.unpack("<16I", label[528:592])]
+    return Image.frombytes("RGBA", (32, 32), b"".join(colors[two & 15] + colors[two >> 4] for two in label[16:528]))
+
+
+def from_icon(icon, title):
+    """The icon, large, on one ink, with the dots of the press in the corners."""
+    dots = np.asarray(icon, float).reshape(-1, 4)
+    seen = dots[dots[:, 3] > 127][:, :3]
+    # The ink that the icon has least of, so that it stands out.
+    much = [np.exp(-np.abs(seen - ink).sum(1) / 90).sum() if len(seen) else 0 for ink in INKS]
+    order = sorted(range(6), key=lambda i: (round(much[i], 1), (sum(title.encode()) + i) % 6))
+    y, x = np.mgrid[0:HIGH, 0:WIDE].astype(float)
+    turn = 2 * np.pi / 6.4
+    screen = (2 + np.cos((x + y) * turn / 1.414) + np.cos((x - y) * turn / 1.414)) / 4
+    corner = np.clip(np.hypot((x - WIDE / 2) / (WIDE / 2), (y - HIGH / 2) / (HIGH / 2)) - .82, 0, .6) / .6
+    dark = np.clip((corner - screen) / .16 + .5, 0, 1)[..., None]
+    ground = Image.fromarray((INKS[order[0]] * (1 - dark) + BLACK * dark).astype("u1"))
+    large = icon.resize((352, 352), Image.NEAREST)
+    mask = large.getchannel("A").point(lambda a: 255 if a > 127 else 0)
+    at = ((WIDE - 352) // 2, 24)
+    ground.paste(tuple(BLACK.astype(int)), (at[0] + 11, at[1] + 11), mask)
+    ground.paste(large.convert("RGB"), at, mask)
+    return ground
+
+
+def drawing(title):
+    for path in (*(HERE / all / title.lower() / "label.png" for all in ("carts", "samples")), STATE / "label-art" / f"{title}.png"):
+        if path.exists():
+            picture = Image.open(path).convert("RGB")
+            # The middle of it, when it has another form.
+            wide, high = picture.size
+            part = min(wide / WIDE, high / HIGH)
+            left, top = (wide - part * WIDE) / 2, (high - part * HIGH) / 2
+            return picture.resize((WIDE, HIGH), Image.LANCZOS, box=(left, top, wide - left, high - top))
+    icon = icon_of(title)
+    return None if icon is None else from_icon(icon, title)
+
+
+def make(title):
+    picture = drawing(title)
+    if picture is None:
+        return title
+    data, wide, high, many = b"", WIDE, HIGH, 0
+    with tempfile.TemporaryDirectory() as folder:
+        while high >= 12:
+            png, astc = Path(folder) / f"{many}.png", Path(folder) / f"{many}.astc"
+            picture.resize((wide, high), Image.BOX if many else Image.LANCZOS).save(png)
+            subprocess.run([ASTCENC, "-cl", png, astc, f"{BLOCK}x{BLOCK}", "-thorough", "-j", "1", "-silent"], check=True)
+            data += astc.read_bytes()[16:]
+            wide, high, many = wide // 2, high // 2, many + 1
+    out = OUT / f"{title}.label"
+    part = out.with_suffix(f".{os.getpid()}.part")
+    part.write_bytes(struct.pack("<8I", 0x4C424C48, color_of(picture), WIDE, HIGH, BLOCK, many, 0, 0) + data)
+    os.replace(part, out)
+
+
+def everybody():
+    ready = [name.upper() for name in subprocess.check_output([HERE / "bin/ready"], text=True).split()]
+    return sorted({*ready, *(path.stem for path in (HERE / "build/retro").glob("*.run")), *(path.stem for path in (STATE / "label-art").glob("*.png"))})
+
+
+def main():
+    if any(arg.startswith("-") for arg in sys.argv[1:]):
+        sys.exit(__doc__)
+    if not ASTCENC.exists():
+        sys.exit(f"{ASTCENC} is not there: the program of ARM that packs pictures for the chip, https://github.com/ARM-software/astc-encoder")
+    OUT.mkdir(parents=True, exist_ok=True)
+    with ThreadPoolExecutor(8) as pool:
+        titles = [arg.upper() for arg in sys.argv[1:]] or everybody()
+        missing = [title for title in pool.map(make, titles) if title]
+    if missing:
+        sys.exit(f"no drawing and no icon: {' '.join(missing)}")
+    if "NOCRIB" not in os.environ:
+        subprocess.run([HERE / "bin/crib", "labels", OUT, *titles], check=True)
+
+
+main()

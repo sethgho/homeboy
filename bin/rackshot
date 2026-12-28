@@ -1,0 +1,16 @@
+#!/bin/sh
+# bin/rackshot OUT.png WHAT [MS] [CART...]: one picture of the new menu on this computer, drawn by the code that the graphics chip of the handheld runs. WHAT is as for lab/look (shell/pose.blood). With no carts it takes all of build/handheld/carts.
+# LABELS is the folder of the labels of bin/labels, build/labels when it is not set.
+# `compare` in WHAT draws the flat cartridges as marks, and also paints the page with the processor into OUT.painted.png, and says in how many dots the two differ. `bare` in WHAT draws only the cartridges.
+set -eu
+cd "$(dirname "$0")/.."
+out=$1 what=$2 ms=${3:-5000}
+[ $# -lt 3 ] || shift 3
+# RETRO is a folder of ends of old games (the last 4096 bytes of each, with its label), for the tabs of the old systems.
+[ $# -ge 3 ] || set -- $(ls build/handheld/carts/*.run 2> /dev/null || ls "$HOME"/dev/homeboy-pro/build/handheld/carts/*.run) $(ls "${RETRO:-/nonexistent}"/*.end 2> /dev/null)
+bin/deep rackshot here > /dev/null
+ppm=$(mktemp --suffix .ppm)
+trap 'rm -f "$ppm" "$ppm.painted.ppm"' EXIT
+LABELS=${LABELS:-$PWD/build/labels} EGL_PLATFORM=${EGL_PLATFORM:-surfaceless} build/deep/rackshot-here "$ppm" "$what" "$ms" "$@"
+python3 bin/ppm-png "$ppm" "$out"
+[ ! -e "$ppm.painted.ppm" ] || python3 bin/ppm-png "$ppm.painted.ppm" "${out%.png}.painted.png"

@@ -1,0 +1,14 @@
+namespace house
+
+test "bits from a place in the world go with it when the eye moves" {
+    let st = stage.empty()
+    st.begin()
+    let b = Bits.new()
+    b.burst_at(stage.vec(1.0, 0.0, 6.0), 3, 0.0, VOLT, PAPER)
+    let (before, _, _) = st.spot(b.all[0].from)
+    st.eye = stage.Place.at(1.0, 0.0, 0.0)
+    let (after, _, _) = st.spot(b.all[0].from)
+    assert after < before && b.all[0].in_world == 1
+    b.burst(300.0, 200.0, 1, 0.0, VOLT, PAPER)
+    assert b.all[3].in_world == 0 && b.all[3].x == 300.0
+}

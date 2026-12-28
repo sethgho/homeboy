@@ -1,0 +1,48 @@
+/// The marks as numbers for the graphics chip, which draws each one itself with the same formulas as band.blood: pkg/chip/flat.blood. The games do not use this.
+namespace stage
+
+/// The numbers of one mark: seven groups of four.
+/// 0: left, top, right, bottom on the screen. 1: u, and the kind. 2: v, and the ink. 3: the light, and the strength from 0 to 256.
+/// 4: half wide, half high, round, edge. 5: fat, sharp, out, and where its dots begin. 6: how wide and how high its dots are, 1 when they are in the art and 0 in the letters of the engine, and how much it is printed over.
+pub const CHIP_NUMBERS: u64 = 28
+
+/// The chip draws a page only when it has nothing else than blocks, discs, lines, letters and drawings.
+pub fn Stage.flat_only(s: Stage) -> bool {
+    if s.count != 0 || s.ground.on || s.field_count != 0 || s.sparks.count != 0 { return false }
+    for i in 0..s.mark_count.to_u64() {
+        let m = s.marks[i]
+        if m.over || (m.kind != BLOCK && m.kind != LETTER && m.kind != DRAWING) { return false }
+    }
+    true
+}
+
+/// Writes the marks, in the order of the stage, into `out`: CHIP_NUMBERS for each. Says how many.
+pub fn Stage.chip_marks(s: Stage, mut out: [f32]) -> u64 {
+    let many = std.num.min(s.mark_count.to_u64(), out.len() / CHIP_NUMBERS)
+    for i in 0..many {
+        let m = s.marks[i]
+        let own = m.kind == LETTER && m.art & OWN_DOTS != 0
+        let from = if m.kind == LETTER { m.art & ~OWN_DOTS } else { m.art }
+        let numbers = [
+            m.left.to_f32(), m.top.to_f32(), m.right.to_f32(), m.bottom.to_f32(),
+            m.u.base, m.u.across, m.u.down, m.kind.to_f32(),
+            m.v.base, m.v.across, m.v.down, (m.ink & 255).to_f32(),
+            m.light.base, m.light.across, m.light.down, m.strength.to_f32(),
+            m.half_wide, m.half_high, m.round, m.edge,
+            m.fat, m.sharp, m.out, from.to_f32(),
+            m.wide.to_f32(), m.high.to_f32(), if own || m.kind == DRAWING { 1.0 } else { 0.0 }, 0.0,
+        ]
+        for k in 0..CHIP_NUMBERS { out[i * CHIP_NUMBERS + k] = numbers[k] }
+    }
+    many
+}
+
+/// The 16 tones of the 256 inks, one after the other.
+pub fn Stage.chip_inks(s: Stage, mut out: [u32]) { for i in 0..std.num.min(out.len(), 4096) { out[i] = s.inks[i] } }
+
+/// The dots of the letters of the engine, as a mark of a letter with 0 in the art finds them.
+pub fn type_dots() -> Vec<u8> {
+    let out = std.Vec.filled<u8>(TYPE_DOTS.len(), 0)
+    for i in 0..TYPE_DOTS.len() { out[i] = TYPE_DOTS[i] }
+    out
+}

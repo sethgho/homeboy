@@ -1,0 +1,9 @@
+#!/bin/sh
+# Says when the disk is nearly full: a build that finds no place leaves half a file. bin/game check, bin/game deploy and bin/deep CART pack ask it first.
+# Under 5 GB it warns, and the work goes on. Under 1 GB it ends with 1.
+set -eu
+cd "$(dirname "$0")/.."
+free=$(df -Pk . | awk 'END { print int($4 / 1024) }')
+[ "$free" -lt 5120 ] || exit 0
+echo "THE DISK IS NEARLY FULL: $free MB are free. Delete what you made and do not need now: your folders in /tmp, your old films, pictures and packs in build/. Only your own. If that is not enough, tell Homeboy" >&2
+[ "$free" -ge 1024 ] || { echo "that is too little to build, so nothing was built" >&2; exit 1; }

@@ -1,0 +1,172 @@
+/// Light, fields, stacks and the landscape: what they must do, and that nothing of them leaves the picture.
+namespace stage
+
+fn dark() -> Stage {
+    let s = dressed()
+    s.paper = 0xff103050
+    s.ink(10, 0xff000000, 0xff808080, 0xffffffff)
+    s
+}
+
+fn red_of(color: u32) -> u32 { color & 255 }
+
+test "light is added, and it stops at white" {
+    let s = dark()
+    s.glow(300.0, 300.0, 100.0, with(1))
+    s.close()
+    let one = drawn(s, [])
+    assert red_of(at(one, 300, 300)) > 200 && red_of(at(one, 300, 300)) >= red_of(at(one, 350, 300)) && red_of(at(one, 350, 300)) > 0x50
+    assert at(one, 420, 300) == s.paper
+    // Red light does not touch the blue.
+    assert (at(one, 300, 300) >> 16) & 255 == 0x10
+    for i in 0..9 { s.glow(300.0, 300.0, 100.0, with(1)) }
+    s.close()
+    let ten = drawn(s, [])
+    assert red_of(at(ten, 300, 300)) == 255 && red_of(at(ten, 350, 300)) > red_of(at(one, 350, 300)) && (at(ten, 300, 300) >> 16) & 255 == 0x10
+}
+
+test "sparks are added too, on the border of two bands and at the edge of the picture" {
+    let s = dark()
+    s.spark(100.0, 7.0, 2, 0x000040)
+    s.spark(100.0, 7.0, 2, 0x000040)
+    for (x, y) in [(-50.0f32, 5.0f32), (1023.5, 767.5), (0.0, 0.0), (5000.0, 5000.0), (3.0, -9.0)] { s.spark(x, y, 4, 0xffffff) }
+    s.close()
+    let px = drawn(s, [])
+    let lit: u32 = 0
+    for y in 4u64..12 { for x in 97u64..104 { if red_of(at(px, x, y)) == 0x50 + 0x80 { lit = lit + 1 } } }
+    assert lit == 4
+}
+
+test "more sparks than there is room for are left out" {
+    let s = dark()
+    for i in 0u32..20000 { s.spark((i % 1024).to_f32(), 400.0, 1, 0x000010) }
+    s.close()
+    assert s.sparks.count == SPARKS
+    let _ = drawn(s, [])
+}
+
+test "one blob is round, and two that touch are one" {
+    let s = dark()
+    s.blobs([Blob { x: 300.0, y: 300.0, radius: 60.0 }], 10, 0.5)
+    s.close()
+    let px = drawn(s, [])
+    assert at(px, 300, 300) != s.paper && at(px, 300, 420) == s.paper && at(px, 180, 300) == s.paper
+    // The middle between two is in none of them, and the skin goes over it.
+    assert at(px, 345, 300) == s.paper
+    s.clear()
+    s.blobs([Blob { x: 255.0, y: 300.0, radius: 60.0 }, Blob { x: 345.0, y: 300.0, radius: 60.0 }], 10, 0.5)
+    s.close()
+    assert at(drawn(s, []), 300, 300) != s.paper
+}
+
+test "a floor lies below the horizon, and a ceiling above it" {
+    for ceiling in [false, true] {
+        let s = dark()
+        s.floor(Floor { x: 3.0, z: -7.0, high: 2.0, turn: 0.4, horizon: 300.0, ceiling, flat: 0.0, far: 100.0, art: 0, wide_bits: 2, high_bits: 2, fine: 1.0, ink: 0, light: 1.0 })
+        s.close()
+        let px = drawn(s, [1u8; 16])
+        assert (at(px, 512, 700) == s.paper) == ceiling && (at(px, 512, 40) == s.paper) != ceiling
+    }
+}
+
+test "a stack goes up, and a hole in a layer shows what is behind it" {
+    // Two layers of 4 by 4: the lower one is red, and the upper one is blue with a hole in the middle.
+    let art = [1u8; 33]
+    for i in 17..33 { art[i] = 2 }
+    for i in [22u64, 23, 26, 27] { art[i] = 0 }
+    let s = dressed()
+    s.stack(Drawing { from: 1, wide: 4, high: 4, frames: 2 }, 400.0, 400.0, 20.0, 0.0, 1.0, 0.0, with(0))
+    s.close()
+    let px = drawn(s, art)
+    assert at(px, 400, 400) == RED && at(px, 372, 372) == BLUE && at(px, 340, 400) == PAPER
+    s.clear()
+    s.stack(Drawing { from: 1, wide: 4, high: 4, frames: 2 }, 400.0, 400.0, 20.0, 0.0, 1.0, 100.0, with(0))
+    s.close()
+    let up = drawn(s, art)
+    assert at(up, 372, 272) == BLUE && at(up, 372, 430) == RED
+}
+
+/// A plain, and one wall across it from the row `from` on.
+fn plain(from: u64, high: u32) -> Vec<u32> {
+    let map = std.Vec.filled<u32>(64 * 256, cell(10, 128, 0))
+    for i in from * 64..(from + 6) * 64 { map[i] = cell(high, 255, 1) }
+    map
+}
+fn over_plain(near: f32) -> Land { Land { x: 32.0, z: 0.0, high: 40.0, side: 0.0, lean: 0.0, horizon: 300.0, near, tall: 1.0, wide_bits: 6, high_bits: 8, ink: 20, kinds: 2, hazes: 1 } }
+
+fn hilly() -> Stage {
+    let s = dressed()
+    s.flat_ink(20, RED)
+    s.flat_ink(21, BLUE)
+    s.zoom = 700.0
+    s
+}
+
+test "the landscape covers all below its edge, with no hole" {
+    let map = plain(100, 60)
+    let s = hilly()
+    // A mark behind it, which one must see only above the edge.
+    s.block(0.0, 0.0, 1024.0, 768.0, with(2).strong(0.0).lit(1.0))
+    s.land(map, over_plain(2.0))
+    s.close()
+    let px = drawn(s, [])
+    for x in [0u64, 17, 511, 1023] {
+        // The wall stands above the horizon, and the plain is before it.
+        assert at(px, x, 100) == PAPER
+        for y in 330u64..768 { assert at(px, x, y) != PAPER }
+        assert at(px, x, 200) == BLUE && at(px, x, 760) == RED
+    }
+}
+
+test "the landscape hides a solid thing behind a wall, and not one before it" {
+    let map = plain(100, 60)
+    for (deep, seen) in [(60.0f32, true), (180.0, false)] {
+        let s = hilly()
+        s.land(map, over_plain(2.0))
+        s.shape(box(6.0, 6.0, 6.0, 1), Place.at(0.0, -10.0, deep))
+        s.close()
+        let (x, y, _) = s.spot(vec(0.0, -10.0, deep))
+        s.shade = 1.0
+        assert s.land_hides(x, y, deep) == !seen
+    }
+}
+
+test "a column with more steps than it has notes has no hole either" {
+    // Each row is higher than the one before it, so all of them are seen.
+    let map = std.Vec.filled<u32>(64 * 256, 0)
+    for i in 0u64..64 * 256 { map[i] = cell((i / 64).to_u32(), 128, 0) }
+    let s = hilly()
+    s.land(map, Land { high: 60.0, near: 4.0, ..over_plain(2.0) })
+    s.close()
+    let px = drawn(s, [])
+    for x in [0u64, 300, 900] {
+        let y = s.ground.full.to_u64()
+        while y < 768 {
+            assert at(px, x, y) != PAPER
+            y = y + 1
+        }
+    }
+}
+
+test "a band with an effect in it has a new sum when the effect moves" {
+    let map = plain(100, 60)
+    let s = hilly()
+    let sums = [0u64; 5]
+    for turn in 0..2 {
+        let more = turn.to_f32() * 3.0
+        for kind in 0u64..5 {
+            s.clear()
+            match kind {
+                0 => s.plasma(0.0, 768.0, more, 0.1, 400.0, 1.0, 10, 4),
+                1 => s.lattice(512.0 + more, 384.0, 200.0, 0.1, 0.1, 6.0, 0.4, 0.3, 10),
+                2 => s.glow(512.0, 384.0 + more, 200.0, with(1)),
+                3 => s.spark(512.0 + more, 385.0, 2, 0xffffff),
+                _ => s.land(map, Land { x: 30.0 + more, ..over_plain(2.0) }),
+            }
+            s.close()
+            let sum = s.band_sum(48)
+            assert turn == 0 || sum != sums[kind]
+            sums[kind] = sum
+        }
+    }
+}

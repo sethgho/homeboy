@@ -1,0 +1,160 @@
+/// Letters. SIGN is for titles and has only capitals. TEXT is for all that somebody must read.
+namespace stage
+
+@derive(Copy)
+pub struct Glyph { pub from: u32, pub wide: u32, pub high: u32, pub left: f32, pub top: f32, pub step: f32 }
+
+/// Letters of the program itself: a table for the codes 32 to 126. Their dots lie in the art, and `from` counts from where the art begins. The menu has such ones: pkg/face.
+@derive(Copy)
+pub struct Font { pub em: f32, pub glyphs: [Glyph; 95] }
+
+/// A mark with this in `art` has its dots in the art and not in the letters of the engine.
+const OWN_DOTS: u32 = 0x80000000
+
+/// The drawing of a letter has this many dots around it, for a shadow or a sticker.
+const TYPE_REACH: f32 = 6.0
+
+/// The two sorts of letters.
+@derive(Copy)
+pub enum Type { Sign, Text }
+
+fn glyph(kind: Type, code: u8) -> Glyph {
+    let at = if code >= 32 && code < 127 { (code - 32).to_u64() } else { 31u64 }
+    match kind { Type.Sign => SIGN_GLYPHS[at], Type.Text => TEXT_GLYPHS[at] }
+}
+
+fn em(kind: Type) -> f32 { match kind { Type.Sign => SIGN_EM, Type.Text => TEXT_EM } }
+
+/// How wide the words are. They end at the first byte 0.
+pub fn wide_of(kind: Type, text: [u8], size: f32) -> f32 {
+    let wide: f32 = 0.0
+    for i in 0..text.len() {
+        if text[i] == 0 { break }
+        wide = wide + glyph(kind, text[i]).step
+    }
+    wide * size / em(kind)
+}
+
+/// Writes words from `x` to the right, on the line `y`. `size` is the size of the type in dots: a capital is about 0.7 of it.
+/// A look with an edge gives only the line around the letters. A fat look gives larger ones, for a shadow or a sticker. Letters can fade, but not turn.
+pub fn Stage.letters(mut s: Stage, kind: Type, x: f32, y: f32, size: f32, text: [u8], look: Look) {
+    let one = size / em(kind)
+    let pen = x
+    for i in 0..text.len() {
+        if text[i] == 0 { break }
+        let g = glyph(kind, text[i])
+        s.letter(g, 0, one, pen, y, size, look)
+        pen = pen + g.step * one
+    }
+}
+
+/// One letter with the pen at `pen`, `one` dots of the screen for each of its own. `whose` is `OWN_DOTS` or 0.
+fn Stage.letter(mut s: Stage, g: Glyph, whose: u32, one: f32, pen: f32, y: f32, size: f32, look: Look) {
+    if g.wide == 0 { return }
+    let half_wide = g.wide.to_f32() * 0.5
+    let half_high = g.high.to_f32() * 0.5
+    let left = pen + g.left * one
+    let m = Look { turn: 0.0, flip: false, ..look }.mark(left + half_wide * one, y + (g.top + half_high) * one, (half_wide - TYPE_REACH) * one, (half_high - TYPE_REACH) * one, one)
+    // The light fades over the whole line and not over each letter.
+    let slope = (look.bottom_light - look.top_light) * 15.0 / (size * 0.72)
+    let light = Plane { base: look.bottom_light * 15.0 - (y - 0.5) * slope, across: 0.0, down: slope }
+    s.put(Mark { kind: LETTER, art: g.from | whose, wide: g.wide, high: g.high, half_wide, half_high, round: one, light, ..m })
+}
+
+/// As `wide_of`, for letters of the program itself.
+pub fn Font.wide(f: Font, text: [u8], size: f32) -> f32 {
+    let wide: f32 = 0.0
+    for c in text {
+        if c == 0 { break }
+        wide += f.glyphs[place_of(c)].step
+    }
+    wide * size / f.em
+}
+
+fn place_of(code: u8) -> u64 { if code >= 32 && code < 127 { (code - 32).to_u64() } else { 31 } }
+
+/// As `letters`, for letters of the program itself.
+pub fn Stage.words(mut s: Stage, f: Font, x: f32, y: f32, size: f32, text: [u8], look: Look) {
+    let one = size / f.em
+    let pen = x
+    for c in text {
+        if c == 0 { break }
+        s.letter(f.glyphs[place_of(c)], OWN_DOTS, one, pen, y, size, look)
+        pen += f.glyphs[place_of(c)].step * one
+    }
+}
+
+/// The bytes of words, at most 64.
+pub fn bytes(text: str) -> [u8; 64] {
+    let out = [0u8; 64]
+    for i in 0..std.num.min(text.len(), 64) { out[i] = text.byte(i) }
+    out
+}
+
+pub fn Stage.write(mut s: Stage, kind: Type, x: f32, y: f32, size: f32, text: str, look: Look) { s.letters(kind, x, y, size, bytes(text), look) }
+
+/// Words with their middle at `x`.
+pub fn Stage.write_mid(mut s: Stage, kind: Type, x: f32, y: f32, size: f32, text: str, look: Look) { s.letters_mid(kind, x, y, size, bytes(text), look) }
+pub fn Stage.letters_mid(mut s: Stage, kind: Type, x: f32, y: f32, size: f32, text: [u8], look: Look) { s.letters(kind, x - wide_of(kind, text, size) * 0.5, y, size, text, look) }
+
+/// A number. Its last digit ends at `x`.
+pub fn Stage.number(mut s: Stage, kind: Type, x: f32, y: f32, size: f32, value: u32, look: Look) {
+    let digits = [0u8; 10]
+    let rest = value
+    let count: u64 = 0
+    loop {
+        digits[9 - count] = 48 + (rest % 10).to_u8()
+        rest = rest / 10
+        count = count + 1
+        if rest == 0 { break }
+    }
+    s.letters(kind, x - wide_of(kind, digits[10 - count..10], size), y, size, digits[10 - count..10], look)
+}
+
+@overflow(wrap) fn Stage.draw_letter(s: Stage, m: Mark, top: i32, art: [u8], mut px: [u32]) {
+    let own = m.art & OWN_DOTS != 0
+    let from = (m.art & ~OWN_DOTS).to_u64()
+    // The art of now does not have these letters.
+    if own && from + (m.wide * m.high).to_u64() > art.len() { return }
+    if own { s.draw_dots_of(m, art[from..], top, mut px) } else { s.draw_dots_of(m, TYPE_DOTS[from..], top, mut px) }
+}
+
+@inline(always) @overflow(wrap) fn Stage.draw_dots_of(s: Stage, m: Mark, dots: [u8], top: i32, mut px: [u32]) {
+    let ink = std.simd.i32x8.splat((m.ink & 255).to_i32() * 16)
+    let grain = std.simd.f32x8.splat(s.grain)
+    let (wide, high) = (m.wide.to_i32(), m.high.to_i32())
+    // From the bytes to dots of the screen, and less than 0 inside.
+    let far = -m.round * TYPE_REACH / 127.0
+    for y in std.num.max(m.top, top)..std.num.min(m.bottom, top + 8) {
+        let line = y.to_f32()
+        let row = (y - top).to_u64() * WIDE
+        // First the line between two lines of the letter, and then each dot between two dots of that line.
+        let v = std.f32.clamp(m.v.base + m.v.down * line + m.half_high - 0.5, 0.0, (high - 1).to_f32() - 0.001)
+        let above = v.to_i32()
+        let low = v - above.to_f32()
+        let from_line = (above * wide).to_u64()
+        let between = [0f32; 64]
+        for i in 0..std.num.min(wide.to_u64(), 64) {
+            let (a, b) = (dots[from_line + i].to_f32(), dots[from_line + i + wide.to_u64()].to_f32())
+            between[i] = (a + (b - a) * low - 128.0) * far
+        }
+        let u_base = std.simd.f32x8.splat(m.u.base + m.half_wide - 0.5)
+        let most = std.simd.f32x8.splat((wide - 1).to_f32() - 0.001)
+        let light_base = std.simd.f32x8.splat(m.light.base + m.light.down * line)
+        let spots = (y & 7).to_u64() * 8
+        for group in (m.left / 8).to_u64()..((m.right + 7) / 8).to_u64() {
+            let xf = std.simd.i32x8.to_f32(std.simd.i32x8.splat((group * 8).to_i32()) + std.simd.i32x8.from_array(LANES_I))
+            let u = std.simd.f32x8.min(std.simd.f32x8.max(u_base + xf * std.simd.f32x8.splat(m.u.across), std.simd.f32x8.splat(0.0)), most)
+            let dot = std.simd.f32x8.to_i32(u)
+            let d = std.simd.i32x8.to_array(dot)
+            let a = std.simd.f32x8.from_array([between[(d[0] & 63).to_u64()], between[(d[1] & 63).to_u64()], between[(d[2] & 63).to_u64()], between[(d[3] & 63).to_u64()], between[(d[4] & 63).to_u64()], between[(d[5] & 63).to_u64()], between[(d[6] & 63).to_u64()], between[(d[7] & 63).to_u64()]])
+            let b = std.simd.f32x8.from_array([between[((d[0] + 1) & 63).to_u64()], between[((d[1] + 1) & 63).to_u64()], between[((d[2] + 1) & 63).to_u64()], between[((d[3] + 1) & 63).to_u64()], between[((d[4] + 1) & 63).to_u64()], between[((d[5] + 1) & 63).to_u64()], between[((d[6] + 1) & 63).to_u64()], between[((d[7] + 1) & 63).to_u64()]])
+            let part = m.part(a + (b - a) * (u - std.simd.i32x8.to_f32(dot)))
+            if std.simd.u32x8.reduce_max(part) == 0 { continue }
+            let at = row + group * 8
+            let tone = tones(light_base + grain * std.simd.f32x8.load_slice(SPOTS, spots))
+            let color = s.colors(tone | ink)
+            std.simd.u32x8.store_slice(lay(std.simd.u32x8.load_slice(px, at), color, part, m.over), mut px, at)
+        }
+    }
+}

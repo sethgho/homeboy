@@ -1,0 +1,14 @@
+#!/bin/sh /etc/rc.common
+# Homeboy Pro: the way home when the handheld is away (Tailscale).
+START=97
+STOP=10
+USE_PROCD=1
+start_service() {
+	mkdir -p -m 700 /opt/homeboy-net/state
+	procd_open_instance
+	procd_set_param env HOME=/opt/homeboy-net GOMEMLIMIT=60MiB GOGC=50 TS_NO_LOGS_NO_SUPPORT=true
+	procd_set_param command /opt/homeboy-net/tailscaled --state=/opt/homeboy-net/state/tailscaled.state --socket=/var/run/homeboy-net.sock --port=41641
+	procd_set_param nice 10
+	procd_set_param respawn 3600 10 0
+	procd_close_instance
+}

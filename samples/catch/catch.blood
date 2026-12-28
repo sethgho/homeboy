@@ -1,0 +1,131 @@
+/// CATCH: move the crate and catch what falls. Three misses end the game.
+namespace catch
+
+/// The places count in dots of the screen: the middle of the thing that falls, and the middle of the crate.
+const FLOOR: f32 = 676.0
+const HALF_CRATE: f32 = 96.0
+const KINDS: u32 = 5
+/// How long a caught thing still falls into the crate, in pictures.
+const INTO: u32 = 9
+const WAIT: u32 = 55
+
+@repr(C) @derive(Copy)
+struct Fall { x: f32, y: f32, speed: f32, kind: u32, turn: f32 }
+
+@repr(C) @derive(Copy)
+struct Shapes { ball: stage.Shape, ring: stage.Shape, record: stage.Shape, tape: stage.Shape, star: stage.Shape, wall: stage.Shape, side: stage.Shape }
+
+@repr(C) @derive(Copy)
+struct Game {
+    x: f32, speed: f32, fall: Fall, caught: Fall, caught_at: u32, missed_at: u32, score: u32, row: u32, misses: u32, pop: f32, over_at: u32, record: bool, was: u32, picture: u32, dice: u32, best: u32,
+    bits: house.Bits, sound: sound.Sound, shapes: Shapes,
+}
+
+@overflow(wrap) fn Game.roll(mut g: Game, most: u32) -> u32 {
+    g.dice = g.dice * 1664525 + 1013904223
+    (g.dice >> 16) % most
+}
+
+fn Game.drop(mut g: Game) {
+    let x = 80.0 + g.roll(865).to_f32()
+    // Never so far away that nobody can be there in time.
+    let reach = 760.0 - std.num.min(g.score, 40).to_f32() * 5.0
+    g.fall = Fall { x: std.f32.clamp(x, g.x - reach, g.x + reach), y: -70.0, speed: 7.5 + std.num.min(g.score, 60).to_f32() * 0.17, kind: g.roll(KINDS), turn: g.roll(628).to_f32() / 100.0 }
+}
+
+@export("cart_size") pub fn cart_size() -> u32 { std.mem.size_of<Game>().to_u32() }
+
+@export("cart_start") pub fn cart_start(mut g: Game, dice: u32) {
+    g.shapes = make_shapes()
+    g.best = 0
+    g.sound = sound.Sound.new()
+    g.dice = dice
+    g.again()
+}
+
+fn Game.again(mut g: Game) {
+    g.x = 512.0
+    g.speed = 0.0
+    g.score = 0
+    g.row = 0
+    g.misses = 0
+    g.pop = 0.0
+    g.over_at = 0
+    g.record = false
+    g.was = 0xffffffff
+    g.picture = 0
+    g.caught_at = 1000
+    g.missed_at = 1000
+    g.bits = house.Bits.new()
+    g.fall.x = 512.0
+    g.drop()
+    g.caught = g.fall
+}
+
+const BASS: [u8; 32] = [36, 0, 0, 36, 0, 0, 39, 0, 41, 0, 0, 41, 0, 0, 39, 0, 36, 0, 0, 36, 0, 0, 34, 0, 31, 0, 0, 31, 0, 34, 0, 35]
+const DRUMS: [u8; 16] = [1, 0, 3, 3, 2, 0, 3, 0, 1, 1, 3, 0, 2, 0, 3, 3]
+/// The key goes up with each catch that follows a catch.
+const STAIRS: [u32; 8] = [72, 75, 77, 79, 82, 84, 87, 89]
+
+@export("cart_step") pub fn cart_step(mut g: Game, pad: u32) {
+    let press = pad & (pad ^ g.was)
+    g.was = pad
+    g.picture = g.picture + 1
+    g.caught_at = std.num.min(g.caught_at + 1, 1000)
+    g.missed_at = std.num.min(g.missed_at + 1, 1000)
+    g.pop = std.f32.max(g.pop - 0.07, 0.0)
+    g.bits.step()
+    if g.misses >= 3 {
+        g.speed = 0.0
+        g.over_at = g.over_at + 1
+        if g.over_at > WAIT + 40 && pixels.down(press, pixels.A) { g.again() }
+        return
+    }
+    g.sound.groove(g.picture, 9, BASS, DRUMS, 40)
+    // It needs three pictures to its full speed, so that a short press is a small step.
+    let to = (if pixels.down(pad, pixels.RIGHT) { 17.0 } else { 0.0 }) - (if pixels.down(pad, pixels.LEFT) { 17.0 } else { 0f32 })
+    g.speed = g.speed + std.f32.clamp(to - g.speed, -6.0, 6.0)
+    g.x = std.f32.clamp(g.x + g.speed, HALF_CRATE + 12.0, 1024.0 - HALF_CRATE - 12.0)
+    g.fall.y = g.fall.y + g.fall.speed
+    g.fall.turn = g.fall.turn + 0.05
+    if g.fall.y < FLOOR - 120.0 { return }
+    if std.f32.abs(g.fall.x - g.x) < HALF_CRATE + 14.0 { g.catches() } else if g.fall.y > FLOOR + 20.0 { g.misses_it() }
+}
+
+fn Game.catches(mut g: Game) {
+    g.score = g.score + 1
+    g.pop = 1.0
+    g.sound.note(0, sound.Shape.Square, STAIRS[(std.num.min(g.row, 7)).to_u64()], 110, 30)
+    g.sound.slide(1, sound.Shape.Triangle, 60, 40, 90, 60)
+    g.row = g.row + 1
+    g.bits.burst(g.x, FLOOR - 120.0, if g.row > 7 { 14 } else { 7 }, 9.0, house.VOLT, house.ICE)
+    g.caught = g.fall
+    g.caught_at = 0
+    g.drop()
+}
+
+fn Game.misses_it(mut g: Game) {
+    g.misses = g.misses + 1
+    g.row = 0
+    g.missed_at = 0
+    g.sound.slide(1, sound.Shape.Saw, 45, 33, 350, 70)
+    g.sound.slide(0, sound.Shape.Noise, 90, 60, 200, 60)
+    g.bits.burst(g.fall.x, FLOOR + 20.0, 16, 12.0, house.RED, house.PAPER)
+    if g.misses >= 3 {
+        g.over_at = 0
+        g.record = g.score > g.best
+        g.best = std.num.max(g.best, g.score)
+        return
+    }
+    g.drop()
+}
+
+/// The best score, for the next time.
+@export("cart_load") pub fn cart_load(mut g: Game, kept: [u8]) { g.best = kept[0].to_u32() + kept[1].to_u32() * 256 }
+
+@export("cart_keep") pub fn cart_keep(g: Game, mut kept: [u8]) {
+    kept[0] = (g.best % 256).to_u8()
+    kept[1] = (g.best / 256 % 256).to_u8()
+}
+
+@export("cart_sound") pub fn cart_sound(mut g: Game, mut out: [i16]) { g.sound.fill(mut out) }

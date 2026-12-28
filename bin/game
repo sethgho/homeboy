@@ -1,0 +1,82 @@
+#!/bin/sh
+# A game and its builder. docs/games.md says how a game grows, and docs/game-threads.md how its talk works.
+#     bin/game new <TITLE> <1|2|both> '...'   a new game: its first cart goes on the shelf in some seconds, and its builder gets the words. Say who wants it and what
+#     bin/game check <TITLE>                  builds the cart, plays it with random buttons, and runs its tests
+#     bin/game deploy <TITLE>                 the same, and then the version goes to everybody who has the game, and into git. Do not wait for it: the crib tells you when it is there (docs/deploy.md)
+# The games are a repository of their own in carts/, which this one does not follow: the first `new` begins it. The samples in samples/ belong to the system, and nobody changes them here.
+# The title is the name of the folder in carts/ in capitals. For a title with spaces put it in carts/<name>/title.
+# Many builders work at the same time in this folder: each one changes only the folder of its game.
+set -eu
+cd "$(dirname "$0")/.."
+export PATH="$HOME/.blood/bin:$HOME/.bun/bin:$PATH"
+use() { sed -n '3,5s/^# *//p' "$0" >&2; exit 2; }
+[ $# -ge 2 ] || use
+todo=$1 title=$(echo "$2" | tr a-z A-Z)
+name=$(echo "$title" | tr A-Z a-z)
+cart=carts/$name
+mkdir -p build/log
+
+# One at a time in git, and in the list of what may go to a handheld. $1 is what to say.
+keep() {
+  exec 8> build/lock-git; flock 8
+  touch carts/ready; grep -qx "$name" carts/ready || { echo "$name" >> carts/ready; sort -o carts/ready carts/ready; }
+  # Somebody can be in git by hand at this moment.
+  for i in 1 2 3 4 5 6; do git -C carts add "$name" ready 2> build/log/git && break; [ $i != 6 ] || { cat build/log/git; exit 1; }; sleep 1; done
+  git -C carts diff --cached --quiet -- "$name" ready || git -C carts commit -qm "$1" -- "$name" ready
+  exec 8>&-
+}
+
+new() {
+  who=$1 words=$2
+  case $name in *[!a-z0-9]*|[0-9]*|'') echo "a title has letters and digits, begins with a letter, and has 16 at most. Spaces go into $cart/title later" >&2; exit 1 ;; esac
+  [ ${#name} -le 16 ] || { echo "a title has 16 letters at most" >&2; exit 1; }
+  # These are words of Blood and of the crib. Each folder of the engine is a package with its name, and two packages with one name stop every build.
+  taken=; case $name in blank|git|homeboy|shell|look|cart|game|std|ready|both|main|programs) taken=1 ;; esac
+  [ ! -e "pkg/$name" ] && [ ! -e "host/$name" ] && [ ! -e "lab/$name" ] || taken=1
+  [ -z "$taken" ] || { echo "$title is a name that something else has. Take another one" >&2; exit 1; }
+  [ ! -e "samples/$name" ] || { echo "$title is a sample of the system. Take another name, and copy from samples/$name what you need" >&2; exit 1; }
+  [ ! -e "$cart" ] || { echo "there is a game $title already: bin/crib tell $title '...' speaks to its builder" >&2; exit 1; }
+  [ -e carts/.git ] || git init -q -b main carts
+  mkdir "$cart"
+  sed "s/namespace blank/namespace $name/; s/BLANK/$title/; /^\/\/\/ .bin\/game new/d" samples/blank/blank.blood > "$cart/$name.blood"
+  sed "s/\"blank\"/\"$name\"/" samples/blank/package.blood > "$cart/package.blood"
+  cp samples/blank/icon.png samples/blank/versions.txt "$cart/"
+  printf '# %s\n\n## What they want\n\n%s\n\n## What we decided\n\n## Ideas for later\n' "$title" "$words" > "$cart/NOTES.md"
+  bin/device "$name" > "build/log/device-$name" 2>&1 || { cat "build/log/device-$name"; rm -r "$cart"; exit 1; }
+  keep "$title begins"
+  bin/crib put "$who" "$title"
+  # The cartridge in the menu: from carts/<name>/label.png, or from the icon. A game with no label still plays.
+  bin/labels "$title" > "build/log/labels-$name" 2>&1 || cat "build/log/labels-$name"
+  bin/crib tell "$title" "A new game. $words"
+}
+
+check() {
+  [ -d "$cart" ] || { echo "no game $title in carts/$([ ! -d "samples/$name" ] || echo ": it is a sample of the system, and nobody changes it here")" >&2; exit 1; }
+  bin/space
+  bin/build "$name" > "build/log/build-$name" 2>&1 || { cat "build/log/build-$name"; exit 1; }
+  [ -e build/glass.wasm ] || bin/build glass > /dev/null
+  bun test --timeout 60000 -t "^$name.cart runs" sim/test/carts.test.ts > "build/log/play-$name" 2>&1 || { cat "build/log/play-$name"; exit 1; }
+  # Two handhelds must stay the same.
+  if grep -q '"cart_pair"' "$cart"/*.blood; then bin/twice "$name" > "build/log/twice-$name" 2>&1 || { cat "build/log/twice-$name"; exit 1; }; fi
+  if ls "$cart"/*_tests.blood > /dev/null 2>&1; then (cd "build/own/$name" && blood test "$name") > "build/log/test-$name" 2>&1 || { cat "build/log/test-$name"; exit 1; }; fi
+  echo "$title works in the simulator"
+}
+
+deploy() {
+  has=$(git -C carts show "HEAD:./$name/versions.txt" 2> /dev/null | wc -l)
+  if [ -n "$(git -C carts status --porcelain -- "$name/*.blood")" ] && [ "$has" = "$(cat "$cart/versions.txt" 2> /dev/null | wc -l)" ] && [ "${REPAIR:-}" != 1 ]; then
+    echo "the game changed, and $cart/versions.txt has no new line: add one, 59 plain letters at most. For a repair that nobody needs to see: REPAIR=1 bin/game deploy $title" >&2; exit 1
+  fi
+  check
+  bin/device "$name" > "build/log/device-$name" 2>&1 || { cat "build/log/device-$name"; exit 1; }
+  keep "$title $(wc -l < "$cart/versions.txt"): $(tail -1 "$cart/versions.txt")"
+  bin/crib deploy "$title"
+  bin/labels "$title" > "build/log/labels-$name" 2>&1 || cat "build/log/labels-$name"
+}
+
+case $todo in
+  new) [ $# = 4 ] || use; case $3 in 1|2|both) ;; *) use ;; esac; new "$3" "$4" ;;
+  check) check ;;
+  deploy) deploy ;;
+  *) use ;;
+esac

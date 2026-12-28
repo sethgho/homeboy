@@ -1,0 +1,206 @@
+/// Files on the card. The handheld can go off at any time, so a file is complete under another name first, and then gets its own.
+namespace brick
+
+/// A name of a file, with room for the ending of the unfinished one.
+@derive(Copy)
+pub struct Name { bytes: [u8; 320], used: u64 }
+
+pub fn Name.new() -> Name { Name { bytes: [0; 320], used: 0 } }
+pub fn Name.add(mut n: Name, text: [u8]) {
+    for b in text {
+        if b == 0 || n.used >= 300 { return }
+        n.bytes[n.used] = b
+        n.used = n.used + 1
+    }
+}
+pub fn Name.text(mut n: Name, text: str) { for i in 0..text.len() { n.add([text.byte(i)]) } }
+pub fn Name.is_empty(n: Name) -> bool { n.used == 0 }
+pub fn Name.same(a: Name, b: Name) -> bool { a.used == b.used && same_bytes(a.view_of(), b.view_of()) }
+/// The name of the file alone, without its folder and without its ending.
+pub fn Name.stem(n: Name) -> [u8] {
+    let from: u64 = 0
+    let to = n.used
+    for i in 0..n.used { if n.bytes[i] == 47 { from = i + 1 } }
+    for i in from..n.used { if n.bytes[i] == 46 && to == n.used { to = i } }
+    n.bytes[from..to]
+}
+pub fn Name.view_of(n: Name) -> [u8] { n.bytes[0..n.used] }
+fn Name.part(n: Name) -> Name {
+    let p = n
+    p.text(".part")
+    p
+}
+
+/// Reads a file. Returns its size, or 0 when it is not there or larger than `out`.
+pub fn read_file(name: Name, mut out: [u8]) -> u64 needs { Kernel } {
+    let size: u64 = 0
+    provide { std.mem.Arena } {
+        try {
+            let file = Kernel.open(std.ffi.CStr.from_bytes(name.view_of())?, OWN, 0)
+            if file >= 0 {
+                size = read_all(file, mut out)
+                let _ = Kernel.close(file)
+            }
+        } catch { _ => {} }
+    }
+    size
+}
+
+fn read_all(file: i32, mut out: [u8]) -> u64 needs { Kernel } {
+    let at: u64 = 0
+    let room = out.len()
+    while at < room {
+        let size = Kernel.read(file, mut out[at..room])
+        if size <= 0 { return at }
+        at = at + size.to_u64()
+    }
+    // One more byte says that it does not fit.
+    let more = [0u8; 1]
+    if Kernel.read(file, mut more) > 0 { 0 } else { at }
+}
+
+/// What a game keeps. When the power went at the wrong moment, the new file is whole and does not have its name yet.
+pub fn read_kept(name: Name, mut out: [u8]) -> bool needs { Kernel } { read_file(name, mut out) == out.len() || read_file(name.part(), mut out) == out.len() }
+
+/// Writes a file, whole or not at all.
+pub fn write_file(name: Name, bytes: [u8], mode: u32) -> bool needs { Kernel } { write_aside(name, bytes, mode, Name.new()) }
+
+/// The same, and what had this name before gets the name `aside`, when that is not empty. The new one is whole on the card before that.
+fn write_aside(name: Name, bytes: [u8], mode: u32, aside: Name) -> bool needs { Kernel } {
+    let done = false
+    provide { std.mem.Arena } {
+        try {
+            let path = std.ffi.CStr.from_bytes(name.view_of())?
+            let part_name = name.part()
+            let part = std.ffi.CStr.from_bytes(part_name.view_of())?
+            let file = Kernel.open(part, WRITE | CREATE | EMPTY | OWN, mode)
+            if file >= 0 {
+                let at: u64 = 0
+                while at < bytes.len() {
+                    let size = Kernel.write(file, bytes[at..bytes.len()])
+                    if size <= 0 { break }
+                    at = at + size.to_u64()
+                }
+                let whole = at == bytes.len() && Kernel.finish(file) == 0
+                if Kernel.close(file) == 0 && whole && Kernel.change_mode(part, mode) == 0 {
+                    if !aside.is_empty() { let _ = Kernel.rename(path, std.ffi.CStr.from_bytes(aside.view_of())?) }
+                    done = Kernel.rename(part, path) == 0
+                }
+                if !done { let _ = Kernel.unlink(part) }
+            }
+        } catch { _ => {} }
+    }
+    done
+}
+
+/// The card can take longer than a picture has, so another process writes.
+@derive(Copy)
+pub struct Writer { child: i32, pub failed: bool }
+pub fn Writer.new() -> Writer { Writer { child: 0, failed: false } }
+
+/// True when the last file is written. With `wait` it is always true at the end.
+pub fn Writer.ready(mut w: Writer, wait: bool) -> bool needs { Kernel } {
+    if w.child <= 0 { return true }
+    let status = [0i32; 2]
+    if Kernel.wait(w.child, mut status, if wait { 0 } else { 1 }) == 0 { return false }
+    w.child = 0
+    w.failed = status[0] != 0
+    true
+}
+
+pub fn Writer.write(mut w: Writer, name: Name, bytes: [u8], mode: u32) needs { Kernel } { w.write_over(name, bytes, mode, Name.new()) }
+
+/// `aside` is the new name of what was there before.
+pub fn Writer.write_over(mut w: Writer, name: Name, bytes: [u8], mode: u32, aside: Name) needs { Kernel } {
+    let _ = w.ready(true)
+    let child = Kernel.fork()
+    if child == 0 {
+        // It must not take the time of a picture.
+        place(0, 0)
+        Kernel.leave(if write_aside(name, bytes, mode, aside) { 0 } else { 1 })
+    }
+    if child < 0 { w.failed = !write_aside(name, bytes, mode, aside) } else { w.child = child }
+}
+
+/// The size of a file, or -1 when it is not there.
+pub fn size_of(path: std.ffi.CStr) -> i64 needs { Kernel } {
+    let about = [0i64; 32]
+    if Kernel.about(path, mut about) == 0 { about[6] } else { -1 }
+}
+
+/// The end of a file, as much as `out` takes. Returns how much came.
+pub fn read_end(path: std.ffi.CStr, size: i64, mut out: [u8]) -> u64 needs { Kernel } {
+    let file = Kernel.open(path, OWN, 0)
+    if file < 0 { return 0 }
+    let got = Kernel.read_at(file, mut out, std.num.max(size - out.len().to_i64(), 0))
+    let _ = Kernel.close(file)
+    if got > 0 { got.to_u64() } else { 0 }
+}
+
+/// One line into a pipe that another program reads, of 2000 letters at most. The system keeps a write whole up to 4096. False when nobody reads it now.
+pub fn write_line(path: std.ffi.CStr, text: [u8]) -> bool needs { Kernel } {
+    let file = Kernel.open(path, WRITE | NO_WAIT | OWN, 0)
+    if file < 0 { return false }
+    let line = [0u8; 2001]
+    let size = std.num.min(text.len(), 2000)
+    for i in 0..size { line[i] = text[i] }
+    line[size] = 10
+    let sent = Kernel.write(file, line[0..size + 1]) == size.to_i64() + 1
+    let _ = Kernel.close(file)
+    sent
+}
+
+/// The end of a file with a name that we made. Returns how much came, or 0 when it is not there.
+pub fn read_tail(name: Name, mut out: [u8]) -> u64 needs { Kernel } {
+    let got: u64 = 0
+    provide { std.mem.Arena } {
+        try {
+            let path = std.ffi.CStr.from_bytes(name.view_of())?
+            let size = size_of(path)
+            if size > 0 { got = read_end(path, size, mut out) }
+        } catch { _ => {} }
+    }
+    got
+}
+
+/// As `size_of`, for a name that we made.
+pub fn size_at(name: Name) -> i64 needs { Kernel } {
+    let size: i64 = -1
+    provide { std.mem.Arena } {
+        try { size = size_of(std.ffi.CStr.from_bytes(name.view_of())?) } catch { _ => {} }
+    }
+    size
+}
+
+/// The size of a file and the second of its last change, or -1 and 0.
+pub fn size_and_time(name: Name) -> (i64, u32) needs { Kernel } {
+    let size: i64 = -1
+    let time: u32 = 0
+    provide { std.mem.Arena } {
+        try {
+            let about = [0i64; 32]
+            // On ARM64 the time of the last change is number 11 of the record.
+            if Kernel.about(std.ffi.CStr.from_bytes(name.view_of())?, mut about) == 0 {
+                size = about[6]
+                time = (about[11] % 0x100000000).to_u32()
+            }
+        } catch { _ => {} }
+    }
+    (size, time)
+}
+
+/// Gives a file another name on the same card. False when it did not work.
+pub fn move_file(from: Name, to: Name) -> bool needs { Kernel } {
+    let done = false
+    provide { std.mem.Arena } {
+        try { done = Kernel.rename(std.ffi.CStr.from_bytes(from.view_of())?, std.ffi.CStr.from_bytes(to.view_of())?) == 0 } catch { _ => {} }
+    }
+    done
+}
+
+/// Takes a file away.
+pub fn remove(name: Name) needs { Kernel } {
+    provide { std.mem.Arena } {
+        try { let _ = Kernel.unlink(std.ffi.CStr.from_bytes(name.view_of())?) } catch { _ => {} }
+    }
+}

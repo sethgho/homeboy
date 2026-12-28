@@ -1,0 +1,1 @@
+Package { name: "scene", version: "0.1.0", caps: [], deps: [Dep { name: "stage" }] }

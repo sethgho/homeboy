@@ -1,0 +1,64 @@
+/// Turns: a quaternion for how a body is turned, and a matrix for how hard it is to turn it.
+namespace world
+
+@repr(C) @derive(Copy)
+pub struct Turn { pub x: f32, pub y: f32, pub z: f32, pub w: f32 }
+
+pub const NO_TURN: Turn = Turn { x: 0.0, y: 0.0, z: 0.0, w: 1.0 }
+
+/// Round an axis that is one long, by an angle in radians. Only for a start: a step of the world uses no sine.
+pub fn round_axis(axis: stage.Vec3, angle: f32) -> Turn {
+    let (s, c) = std.f32.sin_cos(angle * 0.5)
+    Turn { x: axis.x * s, y: axis.y * s, z: axis.z * s, w: c }
+}
+
+/// A vector of the body in the world.
+pub fn Turn.out(q: Turn, v: stage.Vec3) -> stage.Vec3 {
+    let u = stage.vec(q.x, q.y, q.z)
+    let t = u.cross(v).times(2.0)
+    v.plus(t.times(q.w)).plus(u.cross(t))
+}
+
+/// A vector of the world in the body.
+pub fn Turn.into(q: Turn, v: stage.Vec3) -> stage.Vec3 { Turn { x: -q.x, y: -q.y, z: -q.z, w: q.w }.out(v) }
+
+/// The turn after `spin` (radians a second, in the world) for `h` seconds. Only sums and one root, so that each machine gets the same bits.
+fn Turn.spun(q: Turn, spin: stage.Vec3, h: f32) -> Turn {
+    let (a, b, c) = (spin.x * h * 0.5, spin.y * h * 0.5, spin.z * h * 0.5)
+    let n = Turn {
+        x: q.x + (a * q.w + b * q.z - c * q.y),
+        y: q.y + (b * q.w + c * q.x - a * q.z),
+        z: q.z + (c * q.w + a * q.y - b * q.x),
+        w: q.w - (a * q.x + b * q.y + c * q.z),
+    }
+    n.one_long()
+}
+
+fn Turn.one_long(q: Turn) -> Turn {
+    let l = std.f32.sqrt(q.x * q.x + q.y * q.y + q.z * q.z + q.w * q.w)
+    if !(l > 0.000001) { return NO_TURN }
+    let k = 1.0 / l
+    Turn { x: q.x * k, y: q.y * k, z: q.z * k, w: q.w * k }
+}
+
+/// Three rows.
+@derive(Copy)
+struct Rows { a: stage.Vec3, b: stage.Vec3, c: stage.Vec3 }
+
+const NO_ROWS: Rows = Rows { a: stage.Vec3 { x: 0.0, y: 0.0, z: 0.0 }, b: stage.Vec3 { x: 0.0, y: 0.0, z: 0.0 }, c: stage.Vec3 { x: 0.0, y: 0.0, z: 0.0 } }
+
+fn Rows.times(m: Rows, v: stage.Vec3) -> stage.Vec3 { stage.vec(m.a.dot(v), m.b.dot(v), m.c.dot(v)) }
+
+/// R times the diagonal `d` times R turned over: how the body takes a turn, in the world.
+fn turned_rows(q: Turn, d: stage.Vec3) -> Rows {
+    let (x, y, z) = (q.out(stage.vec(1.0, 0.0, 0.0)), q.out(stage.vec(0.0, 1.0, 0.0)), q.out(stage.vec(0.0, 0.0, 1.0)))
+    Rows { a: row(x, y, z, d, 0), b: row(x, y, z, d, 1), c: row(x, y, z, d, 2) }
+}
+
+/// Row `i` of R D R turned over, where x, y and z are the columns of R.
+fn row(x: stage.Vec3, y: stage.Vec3, z: stage.Vec3, d: stage.Vec3, i: u64) -> stage.Vec3 {
+    let (xi, yi, zi) = (part(x, i) * d.x, part(y, i) * d.y, part(z, i) * d.z)
+    stage.vec(xi * x.x + yi * y.x + zi * z.x, xi * x.y + yi * y.y + zi * z.y, xi * x.z + yi * y.z + zi * z.z)
+}
+
+fn part(v: stage.Vec3, i: u64) -> f32 { if i == 0 { v.x } else if i == 1 { v.y } else { v.z } }

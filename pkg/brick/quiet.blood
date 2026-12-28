@@ -1,0 +1,30 @@
+/// The loudspeaker off and on, for the switch at the side. The volume stays as it was.
+namespace brick
+
+/// The stock programs have the same file for it. The stock key program turns the loudspeaker on again after a sleep, and not while this file is there.
+fn quiet_file() -> Name {
+    let name = Name.new()
+    name.text("/tmp/system/muted")
+    name
+}
+
+/// It was turned off, maybe by a menu that ran before this one.
+pub fn is_quiet() -> bool needs { Kernel } { size_at(quiet_file()) >= 0 }
+
+/// The driver has a file that cuts the loudspeaker for every program. So this is for each game too, also for one that we built long ago.
+pub fn set_quiet(on: bool, volume: i32) needs { Kernel } {
+    if on { let _ = write_file(quiet_file(), [49], 0o644) } else { remove(quiet_file()) }
+    keep_quiet(on, volume)
+}
+/// The loudspeaker is off for the switch, and at volume 0, where the stock key program turns it off too. Any other time it is on:
+/// one time a handheld had it off with a saved volume of 12, and only a press of a volume button would have turned it on.
+pub fn wants_cut(quiet: bool, volume: i32) -> bool { quiet || volume == 0 }
+
+/// Makes it so when a stock program or the driver did something else. `volume` is `Player.volume`.
+pub fn keep_quiet(quiet: bool, volume: i32) needs { Kernel } {
+    let name = Name.new()
+    name.text("/sys/class/speaker/mute")
+    let now = [0u8; 4]
+    let cut = wants_cut(quiet, volume)
+    if read_file(name, mut now) > 0 && (now[0] == 49) != cut { set(c"/sys/class/speaker/mute", if cut { "1" } else { "0" }) }
+}

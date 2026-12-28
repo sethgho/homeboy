@@ -1,0 +1,277 @@
+/// One game on two handhelds. Each of them has the whole game, and only the buttons go through the air.
+/// A pad of the friend comes late. This one does not wait for it: it goes on as if the friend still held the same buttons. When the real ones come and they were others, it goes back to that picture and does the steps again.
+/// It knows no radio, no clock and no game: the caller brings the packets and the time, keeps the states, and does the steps.
+namespace pair
+
+/// So many pictures the game goes on without the friend's buttons. A caller keeps the states of the last `STATES` pictures.
+pub const MOST_BACK: u32 = 8
+pub const STATES: u32 = 16
+/// The own buttons count this many pictures later. In that time they are at the friend's most of the time, so he seldom has to go back.
+const DELAY: u32 = 2
+const RING: u32 = 64
+pub const PACKET: u64 = 164
+const HEAD: u64 = 36
+const MOST_PADS: u32 = 32
+/// Each so many pictures the two compare their states.
+const PROVE_EVERY: u32 = 32
+const NEVER: u32 = 0xffffffff
+
+const RESTS: u8 = 2
+const LEFT: u8 = 4
+/// Somebody else than the game says that it rests, and knows nothing more.
+const ONLY_RESTS: u8 = 8
+
+const FIND_FOR: u32 = 10000
+const LOST_AFTER: u32 = 6000
+const RESTS_FOR: u32 = 700
+const WAITS_AFTER: u32 = 350
+
+@derive(Copy, Eq) pub enum Mood {
+    /// The friend's game did not say anything yet.
+    Finds,
+    Plays,
+    /// The buttons of the friend do not come.
+    Waits,
+    /// The friend made a pause.
+    Rests,
+    Left,
+    Lost,
+    /// The two games are not the same any more. That is a fault of the game.
+    Apart,
+}
+
+@derive(Copy) pub struct Pair {
+    seat: u32,
+    session: u32,
+    /// How many pictures later the own buttons count, and how many pictures it goes on without those of the friend.
+    delay: u32,
+    back: u32,
+    /// The next picture. All before it are done.
+    pub now: u32,
+    /// The pads, and up to which picture they are known.
+    mine: [u32; 64],
+    mine_to: u32,
+    theirs: [u32; 64],
+    theirs_to: u32,
+    /// What the friend's pad was in the step that was done.
+    used: [u32; 64],
+    /// The first picture that had a wrong pad, or `NEVER`.
+    wrong: u32,
+    /// Up to which picture the friend has our pads.
+    has: u32,
+    their_now: u32,
+    /// How far this one is before the friend, as each of them sees it, times 16.
+    lead: i32,
+    their_lead: i32,
+    slowed: u32,
+    born: u32,
+    heard: u32,
+    found: bool,
+    /// Since when there was no step.
+    stuck: u32,
+    rests: bool,
+    their_rest: u32,
+    leaves: bool,
+    left: bool,
+    apart: bool,
+    sums: [u32; 4],
+    sums_at: [u32; 4],
+    said: [u32; 64],
+    said_to: u32,
+}
+
+/// `seat` is 0 or 1. `session` is a number that only these two games have.
+pub fn Pair.new(seat: u32, session: u32, ms: u32) -> Pair {
+    Pair {
+        seat, session, delay: DELAY, back: MOST_BACK, now: 0, mine: [0; 64], mine_to: DELAY, theirs: [0; 64], theirs_to: DELAY, used: [0; 64], wrong: NEVER, has: DELAY, their_now: 0, lead: 0, their_lead: 0, slowed: 0,
+        born: ms, heard: ms, found: false, stuck: ms, rests: false, their_rest: 0, leaves: false, left: false, apart: false, sums: [0; 4], sums_at: [NEVER; 4], said: [0; 64], said_to: 0,
+    }
+}
+
+/// For a game with steps that take too long to do them again: it never goes on without the buttons of the friend, so it never goes back. Both must say the same `delay`, before the first picture.
+pub fn Pair.never_guess(mut p: Pair, delay: u32) {
+    p.delay = delay
+    p.back = 0
+    p.mine_to = delay
+    p.theirs_to = delay
+    p.has = delay
+}
+
+@overflow(wrap) fn since(now: u32, then: u32) -> u32 { now - then }
+fn slot(at: u32) -> u64 { (at % RING).to_u64() }
+
+fn put_u32(mut out: [u8], at: u64, value: u32) { for i in 0..4 { out[at + i] = ((value >> (i * 8).to_u32()) & 255).to_u8() } }
+fn get_u32(bytes: [u8], at: u64) -> u32 {
+    let value: u32 = 0
+    for i in 0..4 { value = value | (bytes[at + i].to_u32() << (i * 8).to_u32()) }
+    value
+}
+/// A number between -2048 and 2047, as one that is not less than 0.
+fn up(value: i32) -> u32 { (std.num.clamp(value, -2048, 2047) + 2048).to_u32() }
+
+fn put_head(mut out: [u8], seat: u32, session: u32, how: u8) {
+    out[0] = 72
+    out[1] = 80
+    out[2] = 1
+    out[3] = (seat & 1).to_u8() | how
+    put_u32(mut out, 4, session)
+}
+
+/// What the menu says for a game that it stopped: the friend sees a pause, and does not think that we are lost. Say it some times in a second.
+pub fn rest(seat: u32, session: u32, mut out: [u8]) -> u64 {
+    for i in 0..HEAD { out[i] = 0 }
+    put_head(mut out, seat, session, RESTS | ONLY_RESTS)
+    HEAD
+}
+
+/// The next packet. Send one in each picture: each has all pads that the friend does not have, so a lost one costs nothing.
+pub fn Pair.speak(p: Pair, mut out: [u8]) -> u64 {
+    put_head(mut out, p.seat, p.session, (if p.rests { RESTS } else { 0u8 }) | (if p.leaves { LEFT } else { 0u8 }))
+    put_u32(mut out, 8, p.now)
+    put_u32(mut out, 12, p.theirs_to)
+    put_u32(mut out, 16, up(p.lead))
+    let newest = NEVER
+    for i in 0..4 { if p.sums_at[i] != NEVER && (newest == NEVER || p.sums_at[i] > newest) { newest = p.sums_at[i] } }
+    put_u32(mut out, 20, newest)
+    put_u32(mut out, 24, if newest == NEVER { 0 } else { p.sums[(newest / PROVE_EVERY % 4).to_u64()] })
+    let count = std.num.min(p.mine_to - std.num.min(p.has, p.mine_to), MOST_PADS)
+    put_u32(mut out, 28, p.mine_to - count)
+    put_u32(mut out, 32, count)
+    for i in 0..count { put_u32(mut out, HEAD + i.to_u64() * 4, p.mine[slot(p.mine_to - count + i)]) }
+    HEAD + count.to_u64() * 4
+}
+
+/// Takes a packet. False when it is not one of this game.
+pub fn Pair.hear(mut p: Pair, ms: u32, packet: [u8]) -> bool {
+    if packet.len() < HEAD || packet[0] != 72 || packet[1] != 80 || packet[2] != 1 { return false }
+    if get_u32(packet, 4) != p.session || (packet[3] & 1).to_u32() == p.seat { return false }
+    p.heard = ms
+    if packet[3] & ONLY_RESTS != 0 {
+        p.their_rest = ms | 1
+        return true
+    }
+    let now = get_u32(packet, 8)
+    if now >= p.their_now {
+        p.their_now = now
+        p.their_rest = if packet[3] & RESTS != 0 { ms | 1 } else { 0 }
+        p.their_lead = std.num.min(get_u32(packet, 16), 4095).to_i32() - 2048
+        let lead = std.num.clamp(p.now.to_i64() - now.to_i64(), -120, 120).to_i32() * 16
+        p.lead = if p.found { p.lead + (lead - p.lead) / 4 } else { lead }
+    }
+    p.found = true
+    if packet[3] & LEFT != 0 { p.left = true }
+    let has = get_u32(packet, 12)
+    if has <= p.mine_to { p.has = std.num.max(p.has, has) }
+    let first = get_u32(packet, 28)
+    let count = get_u32(packet, 32)
+    if count > MOST_PADS || packet.len() < HEAD + count.to_u64() * 4 || first > 0x7fffffff { return true }
+    for i in 0..count {
+        let at = first + i
+        // No holes, and never so far ahead that it would write over what is still needed.
+        if at != p.theirs_to || at > p.now + 40 { continue }
+        let pad = get_u32(packet, HEAD + i.to_u64() * 4)
+        p.theirs[slot(at)] = pad
+        p.theirs_to = at + 1
+        if at < p.now && p.used[slot(at)] != pad { p.wrong = std.num.min(p.wrong, at) }
+    }
+    let at = get_u32(packet, 20)
+    if at != NEVER {
+        let place = (at / PROVE_EVERY % 4).to_u64()
+        if p.sums_at[place] == at && p.sums[place] != get_u32(packet, 24) { p.apart = true }
+    }
+    true
+}
+
+/// True when this one must let the friend come nearer: it leaves out one picture, and not often.
+fn Pair.goes_before(p: Pair) -> bool { p.lead - p.their_lead >= 24 && since(p.now, p.slowed) >= 12 }
+
+/// The steps of one picture. Call it one time for each picture, after all packets. `rests` is true while the player here has a pause.
+/// The steps to do are those from the first number up to the second one, without it. Before the first one, the game needs the state that it had there.
+pub fn Pair.turn(mut p: Pair, ms: u32, pad: u32, rests: bool) -> (u32, u32) {
+    p.rests = rests
+    let goes = p.found && !rests && p.their_rest == 0 && !p.left && !p.apart && p.now < p.theirs_to + p.back
+    if goes && p.goes_before() {
+        p.slowed = p.now
+        goes = false
+        p.stuck = ms
+    }
+    let from = std.num.min(p.wrong, p.now)
+    p.wrong = NEVER
+    if goes {
+        p.mine[slot(p.now + p.delay)] = pad
+        p.mine_to = p.now + p.delay + 1
+        p.now = p.now + 1
+        p.stuck = ms
+    }
+    if p.their_rest != 0 && since(ms | 1, p.their_rest) > RESTS_FOR { p.their_rest = 0 }
+    (from, p.now)
+}
+
+/// The two pads for a step, the one of seat 0 first.
+pub fn Pair.pads(mut p: Pair, at: u32) -> (u32, u32) {
+    let theirs = p.theirs[slot(if at < p.theirs_to { at } else { p.theirs_to - 1 })]
+    p.used[slot(at)] = theirs
+    let mine = p.mine[slot(at)]
+    if p.seat == 0 { (mine, theirs) } else { (theirs, mine) }
+}
+
+/// What is to hear after a step, without what was heard for the same picture already.
+pub fn Pair.fresh(mut p: Pair, at: u32, news: u32) -> u32 {
+    let before = if at < p.said_to { p.said[slot(at)] } else { 0u32 }
+    p.said_to = std.num.max(p.said_to, at + 1)
+    p.said[slot(at)] = before | news
+    news & ~before
+}
+
+/// The picture whose state both must have now, or `None`. Call `proved` with the sum of the state that the game had before that step.
+pub fn Pair.to_prove(p: Pair) -> Option<u32> {
+    let sure = std.num.min(p.theirs_to, p.now)
+    let at = sure / PROVE_EVERY * PROVE_EVERY
+    if at == 0 || at >= p.now || p.now - at >= STATES || p.sums_at[(at / PROVE_EVERY % 4).to_u64()] == at { return .None }
+    .Some(at)
+}
+pub fn Pair.proved(mut p: Pair, at: u32, sum: u32) {
+    let place = (at / PROVE_EVERY % 4).to_u64()
+    p.sums_at[place] = at
+    p.sums[place] = sum
+}
+
+/// The player here ends the game. Send some more packets after it.
+pub fn Pair.leave(mut p: Pair) { p.leaves = true }
+
+pub fn Pair.mood(p: Pair, ms: u32) -> Mood {
+    if p.apart { return Mood.Apart }
+    if p.left { return Mood.Left }
+    if !p.found { return if since(ms, p.born) > FIND_FOR { Mood.Lost } else { Mood.Finds } }
+    if since(ms, p.heard) > LOST_AFTER { return Mood.Lost }
+    if p.their_rest != 0 { return Mood.Rests }
+    if !p.rests && since(ms, p.stuck) > WAITS_AFTER { return Mood.Waits }
+    Mood.Plays
+}
+
+/// What the player reads while the two do not play, or `None`. `seat` is his own.
+pub fn words(mood: Mood, seat: u32) -> Option<[u8; 64]> {
+    let friend = players.NAMES[players.other(seat + 1)]
+    .Some(players.say(match mood {
+        Mood.Plays => return .None,
+        Mood.Finds => "@ comes",
+        Mood.Waits => "Waiting for @",
+        Mood.Rests => "@ has a break",
+        Mood.Left => "@ left",
+        Mood.Lost => "@ is too far away",
+        Mood.Apart => "This game has a fault",
+    }, friend))
+}
+
+/// How long the words stand when the friend is gone, in milliseconds.
+pub const GONE_FOR: u32 = 2600
+
+/// The sum of a state, to see if two of them are the same.
+@overflow(wrap) pub fn sum(words: [u64]) -> u32 {
+    let all: u64 = 7
+    for w in words {
+        all = (all ^ w) * 0x9e3779b97f4a7c15
+        all = all ^ (all >> 29)
+    }
+    (all >> 32).to_u32()
+}

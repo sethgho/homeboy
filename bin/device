@@ -1,0 +1,122 @@
+#!/bin/sh
+# Builds the shell and every cart for the handheld, as programs that need nothing from it but its kernel. The result is build/handheld.tgz.
+# It takes the carts as they are in git on the branch main, so nothing half-done of a builder goes along.
+# `bin/device NAME...` builds only these carts, as they are in their folders, and not the shell and not the tgz.
+# The first time it fetches the C library for ARM64 from Debian into .toolchain, and installs nothing.
+set -eu
+cd "$(dirname "$0")/.."
+here=$PWD
+mkdir -p build/own
+# The whole build has the menu, and Blood's store refuses two builds at once. Carts have a store each: bin/own.
+if [ $# = 0 ]; then
+  exec 9> build/lock; flock 9
+  # The compiler never throws away what it kept for old builds. See bin/own.
+  [ ! -d .blood ] || [ "$(du -sm .blood | cut -f1)" -le 500 ] || rm -rf .blood
+fi
+root=$PWD/.toolchain
+gcc=$root/usr/lib/gcc/aarch64-linux-gnu/12
+debian=http://deb.debian.org/debian/pool/main
+get() {
+  file=$root/$(basename "$1")
+  curl -fsSo "$file" "$debian/$1"
+  echo "$2  $file" | sha256sum -c --quiet
+  dpkg-deb -x "$file" "$root"
+  rm "$file"
+}
+if [ ! -e "$gcc/libgcc.a" ]; then
+  mkdir -p "$root"
+  get m/musl/musl-dev_1.2.6-2_arm64.deb 585378c79d19c3bdd0e89f742e1ef67ceff089057d179ea95557444a3649c1dd
+  get g/gcc-12/libgcc-12-dev_12.4.0-5_arm64.deb 940f51c52af780a5d0bc6f33c4e2aaca47c3d35d427fea88583f713898468328
+fi
+# Blood needs one tool of LLVM that clang does not bring. It goes beside the C library.
+tools=$root/usr/lib/llvm-19/bin
+if [ ! -e "$tools/llvm-objcopy" ]; then
+  (cd "$root" && apt-get download llvm-19 > /dev/null && dpkg-deb -x llvm-19_*.deb . && rm llvm-19_*.deb)
+fi
+export PATH="$HOME/.blood/bin:$PATH" BLOOD_CPU=generic BLOOD_MUSL_SYSROOT="$root" BLOOD_LLVM_BIN="$tools"
+out=$here/build/handheld
+mkdir -p "$out/carts" build/arm
+target=aarch64-unknown-linux-musl
+# compiler NAME [WHAT TO LINK...]: writes the compiler that Blood calls. A changed file makes Blood link again, so the sum of each library is in it.
+compiler() {
+  file=$here/build/arm/cc-$1; new=$(mktemp "$file.XXXXXX"); shift
+  cat > "$new" <<END
+#!/bin/sh
+# $(for a in "$@"; do [ -e "$a" ] && sha256sum "$a"; done | tr '\n' ' ')
+case " \$* " in *aarch64*) ;; *) exec clang-19 "\$@" ;; esac
+case " \$* " in *" -c "*) exec clang-19 -mtune=cortex-a53 "\$@" ;; esac
+exec clang-19 --ld-path=/usr/bin/ld.lld-19 --gcc-install-dir="$gcc" -Wno-unused-command-line-argument "\$@" $*
+END
+  chmod +x "$new"
+  if cmp -s "$new" "$file"; then rm "$new"; else mv "$new" "$file"; fi
+  echo "$file"
+}
+# program ENTRY FILE NAME [WHAT TO LINK...]
+program() {
+  entry=$1; file=$2; shift 2
+  BLOOD_CC=$(compiler "$@") blood build "$entry" --release --target $target -o "$file"
+  "$tools/llvm-strip" "$file"
+}
+# cart NAME [main]: the library of a cart, and then the program around it, in a folder of its own: bin/own. A cart with `cart_pair` is for two, one with `cart_show` has a stage, and one with `cart_frame` a small picture. One with `cart_scene` or `cart_view` is for the graphics chip, and bin/deep builds it.
+cart() {
+  # With `main` it is the cart in git that counts, whatever a builder has in carts/ now.
+  new=; [ -n "${2:-}" ] || new=--untracked
+  from=$(bin/where "$1")
+  if git -C "${from%/*}" grep $new -qE '"cart_(scene|view)"' ${2:-} -- "$1/*.blood"; then
+    log=$here/build/arm/$1.log; TOOL=$root bin/deep "$1" run ${2:-} > "$log" 2>&1 || { cat "$log" >&2; exit 1; }
+    mv "build/deep/$1.run" "$out/carts/$(echo "$1" | tr a-z A-Z).run"; return
+  fi
+  (
+    flock 8
+    to="$out/carts/$(echo "$1" | tr a-z A-Z).run" own=$(bin/own "$@")
+    lib=$here/build/arm/$1
+    cd "$own"
+    BLOOD_CC=$(compiler lib) blood build "$1" --release --emit staticlib --rt-prefix cart --target $target -o "$lib.a"
+    "$tools/llvm-nm" "$lib.a" | sed -n 's/.* T //p' > "$lib.has"
+    if grep -qxE "cart_(scene|view)" "$lib.has"; then echo "$1 is for the graphics chip: bin/deep" >&2; exit 1; fi
+    if grep -qx cart_pair "$lib.has"; then host=duo; needs="size moving start seats begin aims pair look news ring mix art_size art load keep"
+    elif grep -qx cart_show "$lib.has"; then host=play; needs="size start show art_size art begin sticks step sound load keep"
+    else host=classic; needs="size start frame sound load keep"; fi
+    # A call with a wrong name would be a call that never comes, and nobody would see it. The rest of the names are from the runtime of Blood.
+    for f in $(sed -n 's/^cart_//p' "$lib.has"); do
+      case " $needs cdylib_last_trap last_trap_code last_trap_msg thread_enter thread_leave " in *" $f "*) ;; *) echo "$1 has cart_$f, and host/$host does not know that call: is the name right?" >&2; exit 1 ;; esac
+    done
+    missing=
+    for f in $needs; do grep -qx "cart_$f" "$lib.has" || missing="$missing -Wl,--defsym=cart_$f=$([ $f = art_size -o $f = news -o $f = aims ] && echo cart_zero || echo cart_none)"; done
+    program "$host.main" "$to.new" "$1" "$lib.a" $missing
+    "$here/bin/label" "$own/carts/$1" "$to.new"
+    mv "$to.new" "$to"
+  ) 8> "build/own/$1.lock"
+}
+if [ $# -gt 0 ]; then for name; do cart "$name"; done; exit; fi
+# Our own programs come from a folder with no cart in it, so a half-done game of a builder does not stop them.
+ours() { ( flock 8; cd "$(bin/own menu)"; program "$@" ) 8> build/own/menu.lock; }
+ours painted.main "$out/shell" menu
+# The same menu on the graphics chip: run.sh starts it, and the painted shell when it cannot draw.
+log=$here/build/arm/room.log; TOOL=$root bin/deep menu handheld > "$log" 2>&1 || { cat "$log" >&2; exit 1; }
+"$tools/llvm-strip" -o "$out/room" build/deep/menu-handheld
+rm -f "$out/pack"
+# Only the carts of bin/ready may go to a handheld. Four at a time, because each takes about a core.
+ready=$(bin/ready)
+many=0 all=
+for name in $ready; do
+  cart "$name" main & all="$all $!"
+  many=$((many + 1)); [ $((many % 4)) != 0 ] || { for one in $all; do wait "$one"; done; all=; }
+done
+for one in $all; do wait "$one"; done
+for file in "$out"/carts/*.run; do echo "$ready" | grep -qx "$(basename "$file" .run | tr A-Z a-z)" || rm "$file"; done
+ours remote.main "$out/remote" remote
+# The machines for old games: the same program around each core.
+bin/cores
+mkdir -p "$out/cores"
+for core in fceumm snes9x2005 gpgx mgba; do ours retro.main "$out/cores/$core" "retro-$core" -Wl,--gc-sections "$root/cores/$core.a"; done
+cp device/run.sh device/awake.sh device/starter.sh device/on-start.sh device/guard.sh device/install.sh device/network.sh device/wifi.sh device/blue.sh device/visit.sh device/talk.sh device/unmask.sh device/hear.sh device/shelve.sh "$out/"
+# Who has which number, and where the crib is, in this home.
+bin/home handhelds > "$out/handhelds"
+sed "s|HOMEBOY_CRIB:-[^}]*}|HOMEBOY_CRIB:-$(bin/home cribs)}|" device/key.sh > "$out/key.sh"
+# What a player must know of this version: docs/no-cable.md.
+cp device/news.txt "$out/news"
+# The same files give the same bytes, because the name of a version is the hash of this file.
+# The games are not in it: each one goes to the shelf by itself, and here they would cost memory two times, because a handheld runs our programs from /tmp.
+tar -C build --exclude=handheld/carts --sort=name --mtime=@0 --owner=0 --group=0 --numeric-owner --mode=755 -cf - handheld | gzip -n > build/handheld.tgz
+ls -l build/handheld.tgz "$out" "$out/carts"

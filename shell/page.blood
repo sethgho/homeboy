@@ -1,0 +1,211 @@
+/// The page of one game: its cartridge in the hand, and all that one can do with it. The versions of a game stand on the same page, in the place of the rows.
+namespace shell
+
+@repr(C, u32) @derive(Copy, Eq)
+enum Act { Together, Play, Give, Versions, Star, Change }
+
+/// The rows that the picked game has now.
+fn Shell.acts(s: Shell, now: u32) -> ([Act; 6], u32) {
+    let out = [Act.Play; 6]
+    let many: u64 = 0
+    if s.count == 0 { return (out, 0) }
+    let slot = s.shelf[s.pick.to_u64()]
+    let near = s.link.near(now)
+    for act in [Act.Together, Act.Play, Act.Give, Act.Versions, Act.Star, Act.Change] {
+        let there = match act {
+            Act.Together => near && slot.people == 2,
+            Act.Give => near,
+            Act.Versions => slot.version > 1,
+            // Homeboy changes our own games, and no other.
+            Act.Change => slot.stand == OURS,
+            Act.Play | Act.Star => true,
+        }
+        if there {
+            out[many] = act
+            many += 1
+        }
+    }
+    (out, many.to_u32())
+}
+
+/// The place of the picked row. Two rows go away with the friend: PLAY WITH gives its place to PLAY, and GIVE IT TO never does, because a press for it must not start a game.
+fn act_at(acts: [Act; 6], many: u32, act: Act) -> u32 {
+    let instead = if act == Act.Give { Act.Star } else { Act.Play }
+    let other: u32 = 0
+    for i in 0..many {
+        if acts[i.to_u64()] == act { return i }
+        if acts[i.to_u64()] == instead { other = i }
+    }
+    other
+}
+
+fn Shell.open_page(mut s: Shell, now: u32) {
+    let (acts, _) = s.acts(now)
+    s.board.act = acts[0]
+    s.go_to(now, Room.Page)
+}
+
+/// One picture on the page of a game.
+fn Shell.step_page(mut s: Shell, now: u32, pad: u32, press: u32, start: bool) -> u32 {
+    let (acts, many) = s.acts(now)
+    // The friend can have come or gone since the last picture. The picked row stays the same one.
+    let at = act_at(acts, many, s.board.act)
+    if pixels.down(press, pixels.B) {
+        s.go_to(now, Room.Shelf)
+        s.show_pick()
+        return REST
+    }
+    if s.desk.raw & pixels.START == 0 && pixels.down(press, pixels.L1 | pixels.R1) {
+        s.next_page(if pixels.down(press, pixels.R1) { 1 } else { -1 })
+        return REST
+    }
+    if pixels.down(press, pixels.X) { return s.mark_star() }
+    let way = s.again(now, pad, press, pixels.DOWN, pixels.UP)
+    if way != 0 {
+        s.board.act = acts[((at + (if way > 0 { 1 } else { many - 1 })) % many).to_u64()]
+        s.sound.note(0, sound.Shape.Triangle, if way > 0 { 79 } else { 76 }, 45, 35)
+        return REST
+    }
+    let act = acts[at.to_u64()]
+    // The row went away under his finger, and he meant that one.
+    if act != s.board.act && !start {
+        s.board.act = act
+        return REST
+    }
+    if start && act != Act.Together { act = Act.Play } else if !start && !pixels.down(press, pixels.A) { return REST }
+    let slot = s.shelf[s.pick.to_u64()]
+    match act {
+        Act.Play => s.play_picked(now),
+        Act.Together => {
+            s.gives = s.pick
+            s.link.invite(now, slot.title, slot.size, slot.sum, slot.version)
+            s.go_to(now, Room.Shelf)
+        }
+        Act.Give => {
+            s.gives = s.pick
+            s.link.give(now, slot.title, slot.size, slot.sum, slot.version)
+            s.go_to(now, Room.Shelf)
+        }
+        Act.Versions => return VERSIONS | (s.pick << 8),
+        Act.Star => return s.mark_star(),
+        Act.Change => {
+            s.side.title = slot.title
+            s.side.game = false
+            s.open_panel(now, true, true)
+            return REST
+        }
+    }
+    REST
+}
+
+/// The page of the next game or of the one before.
+fn Shell.next_page(mut s: Shell, way: i32) {
+    let (row, many) = s.row_of(s.board.tab)
+    let at = place_in(row, many, s.pick)
+    if at == NOBODY || many < 2 { return }
+    s.pick = row[((at + (if way > 0 { 1 } else { many - 1 })) % many).to_u64()].to_u32()
+    s.board.picks[s.board.tab.to_u64()] = s.pick
+    let (acts, _) = s.acts(s.now)
+    s.board.act = acts[0]
+    s.scroll_to_pick()
+    // It comes from the side where it lay.
+    let to = s.goal(s.pick)
+    s.board.spots[s.pick.to_u64()] = Spot { x: to.x + way.to_f32() * 420.0, wide: to.wide * 0.8, light: 0.2, turn: way.to_f32() * 0.9, ..to }
+    s.sound.note(0, sound.Shape.Triangle, if way > 0 { 79 } else { 76 }, 45, 35)
+}
+
+fn Shell.mark_star(mut s: Shell) -> u32 {
+    let i = s.pick.to_u64()
+    s.board.stars[i] = !s.board.stars[i]
+    s.sound.note(1, sound.Shape.Thin, if s.board.stars[i] { 84 } else { 72 }, 90, 32)
+    NOTE
+}
+
+/// What stands on a row of the page.
+fn Shell.act_words(s: Shell, act: Act, both: bool) -> [u8; 64] {
+    players.say(match act {
+        Act.Together => "PLAY WITH @",
+        Act.Play => if both { "PLAY ALONE" } else { "PLAY" },
+        Act.Give => "GIVE IT TO @",
+        Act.Versions => "VERSIONS",
+        Act.Star => "FAVORITE",
+        Act.Change => "CHANGE THIS GAME",
+    }, players.LOUD[players.other(s.link.me)])
+}
+
+const RIGHT: f32 = 520.0
+const RIGHT_WIDE: f32 = 472.0
+const ACT_STEP: f32 = 61.0
+
+fn Shell.draw_page(s: Shell, now: u32, mut st: stage.Stage) {
+    // It comes with the cartridge.
+    let part = std.f32.clamp(s.board.open * 1.6 - 0.6, 0.0, 1.0)
+    if part <= 0.0 { return }
+    let x = RIGHT + (1.0 - part) * 90.0
+    let slot = s.shelf[s.pick.to_u64()]
+    let _ = words_in(mut st, face.HEAD, x, 156.0, 62.0, RIGHT_WIDE, capitals(slot.shown), stage.with(PAPER).strong(part))
+    // What one must know, in one line.
+    let two = slot.people == 2
+    say(mut st, face.MONO, x, 194.0, 21.0, if two { "2 PLAYERS" } else { "1 PLAYER" }, stage.with(CYAN).strong(part))
+    let next = x + face.MONO.wide(stage.bytes(if two { "2 PLAYERS " } else { "1 PLAYER " }), 21.0)
+    if slot.version > 1 || s.in_versions() {
+        say(mut st, face.MONO, next, 194.0, 21.0, "/ VERSION", stage.with(CYAN).strong(part))
+        st.words(face.MONO, next + face.MONO.wide(stage.bytes("/ VERSION "), 21.0), 194.0, 21.0, number_of(slot.version), stage.with(CYAN).strong(part))
+    }
+    if slot.news[0] != 0 { let _ = lines_of(mut st, x, 236.0, 27.0, RIGHT_WIDE, slot.news, stage.with(PAPER).strong(part)) }
+    if s.in_versions() { return s.draw_versions(x, part, mut st) }
+    let (acts, many) = s.acts(now)
+    let both = acts[0] == Act.Together
+    let at = act_at(acts, many, s.board.act)
+    for i in 0..many {
+        let y = 296.0 + i.to_f32() * ACT_STEP
+        let on = i == at
+        let act = acts[i.to_u64()]
+        if on { draw_pick(x, y, RIGHT_WIDE, 56.0, mut st) } else { st.block(x, y, RIGHT_WIDE, 56.0, stage.with(DARK).lit(0.5).strong(part)) }
+        let ink = stage.with(if on { BLACK } else { PAPER }).strong(part)
+        st.words(face.HEAD, x + 20.0, y + 42.0, 34.0, s.act_words(act, both), ink)
+        let mark = x + RIGHT_WIDE - 34.0
+        if act == Act.Star { if s.board.stars[s.pick.to_u64()] { draw_star(mut st, mark, y + 29.0, 17.0, ink) } else { st.disc(mark, y + 28.0, 9.0, ink.edge(3.0)) } } else if on { draw_arrow(mut st, mark - 12.0, y + 28.0, ink) }
+    }
+}
+
+/// An arrow to the right.
+fn draw_arrow(mut st: stage.Stage, x: f32, y: f32, look: stage.Look) {
+    st.line(x, y, x + 24.0, y, 3.0, look)
+    st.line(x + 16.0, y - 8.0, x + 25.0, y, 3.0, look)
+    st.line(x + 16.0, y + 8.0, x + 25.0, y, 3.0, look)
+}
+
+const VERSION_ROWS: u32 = 6
+
+/// The versions, the newest at the top. What is new in the picked one stands above them.
+fn Shell.draw_versions(s: Shell, x: f32, part: f32, mut st: stage.Stage) {
+    let at = s.count - 1 - s.pick
+    let most = if s.count > VERSION_ROWS { s.count - VERSION_ROWS } else { 0 }
+    let first = std.num.min(if at > 2 { at - 2 } else { 0 }, most)
+    for i in first..std.num.min(first + VERSION_ROWS, s.count) {
+        let y = 296.0 + (i - first).to_f32() * ACT_STEP
+        let on = i == at
+        if on { draw_pick(x, y, RIGHT_WIDE, 56.0, mut st) } else { st.block(x, y, RIGHT_WIDE, 56.0, stage.with(DARK).lit(0.5).strong(part)) }
+        let ink = stage.with(if on { BLACK } else { PAPER }).strong(part)
+        say(mut st, face.HEAD, x + 20.0, y + 42.0, 34.0, "VERSION", ink)
+        st.words(face.HEAD, x + 32.0 + face.HEAD.wide(stage.bytes("VERSION"), 34.0), y + 42.0, 34.0, number_of(s.shelf[(s.count - 1 - i).to_u64()].version), ink)
+        if i == 0 { words_to(mut st, face.MONO, x + RIGHT_WIDE - 20.0, y + 36.0, 21.0, stage.bytes("NEWEST"), ink) }
+    }
+}
+
+/// Words on more than one line. Returns where the next line goes.
+fn lines_of(mut st: stage.Stage, x: f32, y: f32, size: f32, wide: f32, words: [u8], look: stage.Look) -> f32 {
+    let long: u64 = 0
+    while long < words.len() && words[long] != 0 { long += 1 }
+    let text = words[0..long]
+    let at: u64 = 0
+    let line = y
+    while at < long {
+        let end = at + fits(text[at..long], size, wide)
+        st.letters(stage.Type.Text, x, line, size, text[at..end], look)
+        at = after_line(text, end)
+        line += size * 1.2
+    }
+    line
+}

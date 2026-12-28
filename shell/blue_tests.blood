@@ -1,0 +1,114 @@
+namespace shell
+
+const PHONES: str = "02:00:00:00:00:01 88 m 526564\n02:00:00:00:00:02 74 - 4b6974\n02:00:00:00:00:04 0 m 4f6c64\n"
+
+fn at_blue() -> Shell {
+    let s = blank(1)
+    s.desk.room = Room.Settings
+    s.desk.row = BLUE_ROW
+    s.feel(0, [0; 4])
+    let _ = s.turn(0, 0)
+    let _ = press(mut s, 100, pixels.A)
+    s
+}
+fn hears(mut s: Shell, text: str) {
+    let all = [0u8; 200]
+    for i in 0..text.len() { all[i] = text.byte(i) }
+    s.tell_phones(all[0..text.len()])
+}
+fn asks_blue(s: Shell, line: str) -> bool {
+    let out = [0u8; 64]
+    let size = s.blue_question(mut out)
+    size == line.len() && is_word(out[0..size], line)
+}
+fn says(mut s: Shell, text: str) { s.tell_blue(stage.bytes(text)[0..text.len()]) }
+
+test "the row Bluetooth opens the page, B closes it, and the radio looks only while it is open" {
+    let s = at_blue()
+    assert s.desk.room == Room.Blue && s.blue_wants() == 1 && s.wifi_wants() == 0
+    let _ = press(mut s, 200, pixels.B)
+    assert s.desk.room == Room.Settings && s.blue_wants() == 0
+}
+
+test "the list has what is near, the picked one stays picked, and a strange list does no harm" {
+    let s = at_blue()
+    hears(mut s, PHONES)
+    assert s.blue.count == 3 && s.blue.phones[0].net.mark == Mark.Added && s.blue.phones[1].net.mark == Mark.New && s.blue.phones[2].net.strong == 0
+    let _ = press(mut s, 200, pixels.DOWN)
+    hears(mut s, "02:00:00:00:00:02 99 - 4b6974\n02:00:00:00:00:01 88 m 526564\n")
+    assert s.blue.pick == 0 && s.picked_phone().address[16] == 50
+    hears(mut s, "\n \nzz 1 m 41\n02:00:00:00:00 1 m 41\n02-00-00-00-00-01 1 m 41\n02:00:00:00:00:0; 1 m 41\n02:00:00:00:00:01 9 m\n02:00:00:00:00:01 9999999999 ? 41")
+    assert s.blue.count == 1 && s.blue.phones[0].net.strong == 100
+    hears(mut s, "")
+    assert s.blue.loaded && s.blue.count == 0
+    let _ = press(mut s, 300, pixels.A | pixels.X)
+    let _ = press(mut s, 400, pixels.DOWN)
+    assert s.blue.page == BluePage.List
+}
+
+test "A pairs, the question goes out one time, and only its own answer counts" {
+    let s = at_blue()
+    hears(mut s, PHONES)
+    let _ = press(mut s, 200, pixels.DOWN)
+    let _ = press(mut s, 300, pixels.A)
+    assert s.blue.page == BluePage.Waits && s.blue_wants() == 2 && asks_blue(s, "301 join 02:00:00:00:00:02\n")
+    s.blue_carried()
+    assert asks_blue(s, "")
+    says(mut s, "7 on\n")
+    says(mut s, "301 joins\n")
+    assert s.blue.page == BluePage.Waits
+    says(mut s, "301 on\n")
+    assert s.blue.page == BluePage.Said && s.blue.word == BlueWord.On
+    let _ = press(mut s, 400, pixels.A)
+    assert s.blue.page == BluePage.List
+}
+
+test "A on the one that has the sound takes it off" {
+    let s = at_blue()
+    hears(mut s, PHONES)
+    s.tell_blue_on(stage.bytes("02:00:00:00:00:01 526564\n")[0..25])
+    let _ = press(mut s, 200, pixels.A)
+    assert asks_blue(s, "201 leave 02:00:00:00:00:01\n")
+    s.blue_carried()
+    s.tell_blue_on([])
+    says(mut s, "201 left\n")
+    assert s.blue.page == BluePage.List && !s.has_sound(s.picked_phone())
+}
+
+test "X forgets only what he paired, after a question" {
+    let s = at_blue()
+    hears(mut s, PHONES)
+    s.blue.pick = 1
+    let _ = press(mut s, 200, pixels.X)
+    assert s.blue.page == BluePage.List
+    s.blue.pick = 2
+    let _ = press(mut s, 300, pixels.X)
+    let _ = press(mut s, 400, pixels.B)
+    assert s.blue.page == BluePage.List && !s.blue.waits
+    let _ = press(mut s, 500, pixels.X)
+    let _ = press(mut s, 600, pixels.A)
+    assert asks_blue(s, "601 forget 02:00:00:00:00:04\n")
+    s.blue_carried()
+    says(mut s, "601 forgot\n")
+    assert s.blue.page == BluePage.List
+}
+
+test "a radio that says nothing does not hold the page of the headphones for ever" {
+    let s = at_blue()
+    hears(mut s, PHONES)
+    let _ = press(mut s, 200, pixels.A)
+    let _ = s.turn(202 + BLUE_AT_MOST, 0)
+    assert s.blue.page == BluePage.Said && s.blue.word == BlueWord.Dead && !s.blue.waits
+}
+
+test "START connects as A does, and it never forgets one" {
+    let s = at_blue()
+    hears(mut s, PHONES)
+    s.blue.pick = 2
+    let _ = press(mut s, 200, pixels.X)
+    let _ = tap_start(mut s, 300)
+    assert s.blue.page == BluePage.Forget && !s.blue.waits
+    let _ = press(mut s, 400, pixels.B)
+    let _ = tap_start(mut s, 500)
+    assert s.blue.page == BluePage.Waits && s.blue.wish == BlueWish.Join
+}

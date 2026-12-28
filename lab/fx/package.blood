@@ -1,0 +1,6 @@
+Package {
+    name: "fx"
+    version: "0.1.0"
+    caps: [.Stdio, .Scheduler, .Env]
+    deps: [Dep { name: "stage" }]
+}

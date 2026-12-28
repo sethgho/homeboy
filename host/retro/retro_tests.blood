@@ -1,0 +1,62 @@
+namespace retro
+
+fn card(size: u64) -> Memory {
+    Memory { saves: brick.Name.new(), state: brick.Name.new(), writer: brick.Writer.new(), written: std.Vec.filled<u8>(size, 0), seen: std.Vec.filled<u8>(size, 0), machine: [], own: brick.Name.new(), own_writer: brick.Writer.new(), saving: false, behind: 0, owes_state: false, owes_saves: false, young: 0 }
+}
+
+test "a saved game goes to the card when it is whole, and a state goes with it" {
+    let m = card(4)
+    m.look([0, 0, 0, 0], false, false)
+    assert !m.owes_state && !m.owes_saves
+    m.look([1, 0, 0, 0], false, false)
+    assert !m.owes_state && !m.owes_saves
+    m.look([1, 2, 0, 0], false, false)
+    assert !m.owes_saves
+    m.look([1, 2, 0, 0], false, false)
+    assert m.owes_state && m.owes_saves
+}
+
+test "a game that works in its cartridge all the time gets to the card too" {
+    let m = card(2)
+    for i in 1u8..10 {
+        m.look([i, 0], false, false)
+        assert !m.owes_saves
+    }
+    m.look([10, 0], false, false)
+    assert m.owes_state && m.owes_saves
+}
+
+test "after a start from a state the next one waits, and the end does not" {
+    let m = card(1)
+    m.young = YOUNG
+    for _ in 1..YOUNG {
+        m.look([0], true, false)
+        assert !m.owes_state
+    }
+    m.look([0], true, false)
+    assert m.owes_state
+    let other = card(1)
+    other.young = YOUNG
+    other.look([3], false, true)
+    assert other.owes_state && other.owes_saves
+}
+
+test "the sound of a core becomes 48000 in a second, with no jump between two pictures" {
+    let t = Tap.new()
+    let made: u64 = 0
+    let last: i32 = 0
+    for picture in 0u64..60 {
+        // A line that goes up by 1 at each step, in 534 steps for a picture.
+        for i in 0u64..534 { for side in 0u64..2 { t.raw[i * 2 + side] = (picture * 534 + i).to_i16() } }
+        t.fill(534, 534.0 / 797.57)
+        for i in 0..t.has {
+            let now = t.store[i * 2].to_i32()
+            let step = now - last
+            assert step >= 0 && step <= 1
+            last = now
+        }
+        made = made + t.has
+        t.has = 0
+    }
+    assert made > 47800 && made < 47910
+}

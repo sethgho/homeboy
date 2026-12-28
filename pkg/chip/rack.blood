@@ -1,0 +1,511 @@
+/// The cartridges of the menu, drawn by the chip: one mesh for each form, and the letters of each label as small faces whose dots say how far the edge is, so they stay sharp from 52 dots wide to 450.
+/// The own dots of a cartridge are those of one 284 wide, with y up and z out of the screen. glsl/rack.frag.glsl paints the front: the label, the screws, the contacts and the grooves.
+namespace chip
+
+/// Numbers of a point: where it is, its normal, four more (the part of the plastic, or the dots of a letter), and a color.
+const POINT: u64 = 14
+const THICK: f32 = 16.0
+const BEVEL: f32 = 5.0
+const HALF_WIDE: f32 = 142.0
+const HALF_HIGH: f32 = 117.0
+
+/// The points of one form in its buffer: the plastic, from the first point, and its shadow.
+@derive(Copy)
+struct Form { list: u32, buffer: u32, body: i32, shadow_from: i32, shadow: i32 }
+
+/// The letters of one cartridge in the buffer of letters.
+@derive(Copy)
+struct Said { from: i32, many: i32 }
+
+pub struct Racks {
+    body: u32, letters: u32,
+    places: [i32; 9], letter_places: [i32; 5],
+    forms: [Form; 4],
+    face: u32,
+    letter_list: u32, letter_buffer: u32,
+    said: [Said; 48],
+    said_sum: u64,
+    /// The drawn labels: one picture for each game of the shelf, and the two portraits after them. 0 when it has not come.
+    labels: [u32; 62],
+    /// The front of glsl/rack.frag.glsl, drawn one time at the start: its parts F and M, and P.
+    front_fixed: [u32; 4], front_more: [u32; 4],
+    numbers: Vec<f32>,
+    /// For measures: 4 leaves out the plastic, 8 the letters, 16 the shadows.
+    pub leave: u32,
+    pub works: bool,
+}
+
+/// The dark of the ground of the menu, which a cartridge goes to when its light is 0.
+const GROUND: [f32; 3] = [0.106, 0.051, 0.122]
+
+pub fn open_racks() -> Racks needs { Gl, Memory, std.sys.Stdio } {
+    let r = Racks { body: 0, letters: 0, places: [-1; 9], letter_places: [-1; 5], forms: [Form { list: 0, buffer: 0, body: 0, shadow_from: 0, shadow: 0 }; 4], face: 0, letter_list: 0, letter_buffer: 0, said: [Said { from: 0, many: 0 }; 48], said_sum: 0, labels: [0; 62], front_fixed: [0; 4], front_more: [0; 4], numbers: [], leave: 0, works: false }
+    r.body = build("#define BAKE 0\n", RACK_VERT, RACK_FRAG)
+    r.letters = build("", RACK_VERT, LETTERS_FRAG)
+    if r.body == 0 || r.letters == 0 { return r }
+    let names = [c"place", c"turned", c"order", c"color", c"ground", c"light", c"shade", c"labelled", c"blur"]
+    for i in 0u64..9 { r.places[i] = Gl.place(r.body, names[i]) }
+    let letter_names = [c"place", c"turned", c"order", c"ground", c"light"]
+    for i in 0u64..5 { r.letter_places[i] = Gl.place(r.letters, letter_names[i]) }
+    Gl.use_program(r.letters)
+    Gl.set_int(Gl.place(r.letters, c"face"), 4)
+    Gl.use_program(r.body)
+    Gl.set_int(Gl.place(r.body, c"label"), 5)
+    Gl.set_int(Gl.place(r.body, c"front_fixed"), 6)
+    Gl.set_int(Gl.place(r.body, c"front_more"), 7)
+    for form in 0u32..4 {
+        let (fixed_, more) = bake_front(form)
+        if fixed_ == 0 { return r }
+        r.front_fixed[form.to_u64()] = fixed_
+        r.front_more[form.to_u64()] = more
+    }
+    for form in 0u32..4 { r.forms[form.to_u64()] = make_form(form) }
+    let dots = std.Vec.filled<u8>(face.SIZE, 0)
+    face.dots(mut dots)
+    r.face = bytes_picture(dots)
+    let (list, buffer) = points_list()
+    r.letter_list = list
+    r.letter_buffer = buffer
+    r.works = Gl.error() == 0
+    r
+}
+
+/// How many dots the pictures of the front have for one dot of a cartridge 284 wide: a cartridge in the menu is at most 450 wide.
+const FRONT_SCALE: i32 = 2
+
+/// Draws the front one time into two pictures, with all their levels. (0, 0) when the chip cannot.
+fn bake_front(form: u32) -> (u32, u32) needs { Gl, Memory, std.sys.Stdio } {
+    let program = build("#define BAKE 1\n", BAKE_VERT, RACK_FRAG)
+    if program == 0 { return (0, 0) }
+    let (wide, high) = (284 * FRONT_SCALE, 234 * FRONT_SCALE)
+    let two = [0u32; 2]
+    for i in 0u64..2 {
+        two[i] = picture(0x0de1, false, true, false)
+        Gl.how(0x0de1, 0x2801, 0x2703)
+        Gl.picture(0x0de1, 0, 0x8058, wide, high, 0, 0x1908, 0x1401, 0)
+    }
+    let frame = [0u32]
+    Gl.frames(1, mut frame)
+    Gl.bind_frame(0x8d40, frame[0])
+    Gl.frame_picture(0x8d40, 0x8ce0, 0x0de1, two[0], 0)
+    Gl.frame_picture(0x8d40, 0x8ce1, 0x0de1, two[1], 0)
+    Gl.draw_to(2, [0x8ce0, 0x8ce1])
+    let whole = Gl.frame_state(0x8d40) == 0x8cd5
+    if whole {
+        Gl.area(0, 0, wide, high)
+        Gl.off(0x0b71)
+        Gl.off(0x0be2)
+        Gl.off(0x0c11)
+        Gl.use_program(program)
+        Gl.set_int(Gl.place(program, c"form"), form.to_i32())
+        Gl.bind_list(0)
+        Gl.draw_plain(5, 0, 4)
+        for id in two {
+            Gl.bind_picture(0x0de1, id)
+            Gl.levels(0x0de1)
+        }
+    }
+    Gl.bind_frame(0x8d40, 0)
+    Gl.drop_frames(1, frame)
+    Gl.drop_program(program)
+    if !whole { say("the chip cannot draw the front of a cartridge"); return (0, 0) }
+    (two[0], two[1])
+}
+
+/// The place of a label among `labels`, or 62 for none.
+fn label_place(slot: u32) -> u64 { if slot == rack.TWO { 60 } else if slot == rack.ONE { 61 } else if slot < 60 { slot.to_u64() } else { 62 } }
+
+/// The ASTC kind with square blocks of this size, or 0. The numbers of the drawing go to the panel as they are: a kind for sRGB would make them darker.
+fn astc_kind(block: u32) -> u32 { match block { 4 => 0x93b0, 5 => 0x93b2, 6 => 0x93b4, 8 => 0x93b7, _ => 0 } }
+
+/// A label as bin/labels makes it: 8 numbers (LABEL, the color, wide, high, the block of ASTC, how many levels, 0, 0), then each level, the largest first. It takes the place of the label that the slot had. False when the numbers are not a label.
+pub fn Racks.take_label(mut r: Racks, slot: u32, words: [u32]) -> bool needs { Gl } {
+    let at = label_place(slot)
+    if at >= 62 || words.len() < 8 || words[0] != 0x4c424c48 { return false }
+    let (wide, high, block, levels) = (words[2], words[3], words[4], words[5])
+    let kind = astc_kind(block)
+    if kind == 0 || levels == 0 || levels > 12 || wide == 0 || high == 0 || wide > 2048 || high > 2048 { return false }
+    // Each level must be there whole before the chip gets any.
+    let need: u64 = 8
+    for level in 0u32..levels {
+        let (w, h) = (std.num.max(wide >> level, 1), std.num.max(high >> level, 1))
+        need += ((w + block - 1) / block).to_u64() * ((h + block - 1) / block).to_u64() * 4
+    }
+    if need > words.len() { return false }
+    let bytes = std.Vec.filled<u8>((need - 8) * 4, 0)
+    for i in 8..need {
+        let word = words[i]
+        for k in 0u64..4 { bytes[(i - 8) * 4 + k] = ((word >> (k * 8).to_u32()) & 255).to_u8() }
+    }
+    if r.labels[at] != 0 { Gl.drop_pictures(1, [r.labels[at]]) }
+    let id = picture(0x0de1, false, true, false)
+    Gl.how(0x0de1, 0x2801, 0x2703)
+    Gl.how(0x0de1, 0x813d, levels.to_i32() - 1)
+    let from: u64 = 0
+    for level in 0u32..levels {
+        let (w, h) = (std.num.max(wide >> level, 1), std.num.max(high >> level, 1))
+        let long = ((w + block - 1) / block).to_u64() * ((h + block - 1) / block).to_u64() * 16
+        Gl.squeezed(0x0de1, level.to_i32(), kind, w.to_i32(), h.to_i32(), 0, long.to_i32(), bytes[from..from + long])
+        from += long
+    }
+    r.labels[at] = id
+    true
+}
+
+/// A list of points with POINT numbers each, and its buffer.
+fn points_list() -> (u32, u32) needs { Gl } {
+    let list = [0u32]
+    Gl.lists(1, mut list)
+    Gl.bind_list(list[0])
+    let buffer = [0u32]
+    Gl.buffers(1, mut buffer)
+    Gl.bind_buffer(0x8892, buffer[0])
+    let step = (POINT * 4).to_i32()
+    for (at, many, from) in [(0u32, 3i32, 0u64), (1, 3, 12), (2, 4, 24), (3, 4, 40)] {
+        Gl.field(at, many, 0x1406, 0, step, from)
+        Gl.field_on(at)
+    }
+    Gl.bind_list(0)
+    (list[0], buffer[0])
+}
+
+fn bytes_of(numbers: [f32]) -> Vec<u8> {
+    let out = std.Vec.filled<u8>(numbers.len() * 4, 0)
+    for i in 0..numbers.len() {
+        let bits = std.f32.to_bits(numbers[i])
+        for k in 0u64..4 { out[i * 4 + k] = ((bits >> (k * 8).to_u32()) & 255).to_u8() }
+    }
+    out
+}
+
+/// The outline of a form, round, from the bottom left against the clock: the corners are bottom left, bottom right, top right and top left.
+/// A quarter of a circle round (cx, cy), against the clock from the angle `start`.
+fn arc(mut points: Vec<(f32, f32)>, cx: f32, cy: f32, r: f32, start: f32) {
+    for step in 0u32..9 {
+        let (s, c) = std.f32.sin_cos(start + step.to_f32() / 8.0 * 1.5708)
+        points.push((cx + c * r, cy + s * r))
+    }
+}
+
+/// The outline of a form, against the clock from the bottom left: SUPER has large round corners at the top and a notch in each side near the bottom; GENESIS has its top corners cut and is narrower at the bottom, with a step in each side.
+fn outline(form: u32) -> Vec<(f32, f32)> {
+    let points: Vec<(f32, f32)> = []
+    if form == rack.SUPER {
+        arc(mut points, -136.0, -102.0, 6.0, 3.14159)
+        arc(mut points, 136.0, -102.0, 6.0, 4.71239)
+        for p in [(142.0f32, -86.0f32), (135.0, -83.0), (135.0, -69.0), (142.0, -66.0)] { points.push(p) }
+        arc(mut points, 108.0, 74.0, 34.0, 0.0)
+        arc(mut points, -108.0, 74.0, 34.0, 1.5708)
+        for p in [(-142.0f32, -66.0f32), (-135.0, -69.0), (-135.0, -83.0), (-142.0, -86.0)] { points.push(p) }
+        return points
+    }
+    if form == rack.GENESIS {
+        arc(mut points, -124.0, -113.0, 4.0, 3.14159)
+        arc(mut points, 124.0, -113.0, 4.0, 4.71239)
+        for p in [(128.0f32, -90.0f32), (142.0, -80.0), (142.0, 91.0), (116.0, 117.0), (-116.0, 117.0), (-142.0, 91.0), (-142.0, -80.0), (-128.0, -90.0)] { points.push(p) }
+        return points
+    }
+    let round = if form == rack.PLAIN { [12.0f32; 4] } else { [9.0f32, 9.0, 26.0, 9.0] }
+    arc(mut points, -HALF_WIDE + round[0], -HALF_HIGH + round[0], round[0], 3.14159)
+    arc(mut points, HALF_WIDE - round[1], -HALF_HIGH + round[1], round[1], 4.71239)
+    arc(mut points, HALF_WIDE - round[2], HALF_HIGH - round[2], round[2], 0.0)
+    arc(mut points, -HALF_WIDE + round[3], HALF_HIGH - round[3], round[3], 1.5708)
+    points
+}
+
+fn cross(a: (f32, f32), b: (f32, f32), c: (f32, f32)) -> f32 { (b.0 - a.0) * (c.1 - a.1) - (b.1 - a.1) * (c.0 - a.0) }
+
+/// Faces that fill an outline against the clock, as three places in it each: ear by ear, so an outline with notches is filled right too.
+fn ears(p: Vec<(f32, f32)>) -> Vec<u64> {
+    let n = p.len()
+    let next = std.Vec.filled<u64>(n, 0)
+    let prev = std.Vec.filled<u64>(n, 0)
+    for i in 0..n { next[i] = (i + 1) % n; prev[i] = (i + n - 1) % n }
+    let out: Vec<u64> = []
+    let (left, at, tries) = (n, 0u64, 0u64)
+    while left > 3 && tries < left {
+        let (a, b, c) = (prev[at], at, next[at])
+        let ear = cross(p[a], p[b], p[c]) > 0.0001
+        if ear {
+            let j = next[c]
+            while j != a {
+                if cross(p[a], p[b], p[j]) >= 0.0 && cross(p[b], p[c], p[j]) >= 0.0 && cross(p[c], p[a], p[j]) >= 0.0 { ear = false }
+                j = next[j]
+            }
+        }
+        if ear {
+            out.push(a)
+            out.push(b)
+            out.push(c)
+            next[a] = c
+            prev[c] = a
+            left -= 1
+            tries = 0
+            at = c
+        } else {
+            tries += 1
+            at = next[at]
+        }
+    }
+    let a = at
+    out.push(prev[a])
+    out.push(a)
+    out.push(next[a])
+    out
+}
+fn push_point(mut out: Vec<f32>, p: (f32, f32, f32), n: (f32, f32, f32), part: f32) { push_tinted(mut out, p, n, part, 1.0) }
+
+/// `a` is the last number of the color: for the shadow, 1 in its middle and 0 at its edge.
+fn push_tinted(mut out: Vec<f32>, p: (f32, f32, f32), n: (f32, f32, f32), part: f32, a: f32) {
+    for v in [p.0, p.1, p.2, n.0, n.1, n.2, part, 0.0, 0.0, 0.0, 1.0, 1.0, 1.0, a] { out.push(v) }
+}
+
+/// The mesh of a form: the front, the bevel round it, the sides, and the outline flat for the shadow.
+fn make_form(form: u32) -> Form needs { Gl } {
+    let outer = outline(form)
+    let many = outer.len()
+    // Each point of the outline goes in by the bevel, along the mean of the normals of its two sides.
+    let normals: Vec<(f32, f32)> = []
+    let inner: Vec<(f32, f32)> = []
+    for i in 0..many {
+        let (a, b, c) = (outer[(i + many - 1) % many], outer[i], outer[(i + 1) % many])
+        let (n1x, n1y) = side_normal(a, b)
+        let (n2x, n2y) = side_normal(b, c)
+        let (mx, my) = (n1x + n2x, n1y + n2y)
+        let long = std.f32.max(std.f32.sqrt(mx * mx + my * my), 0.0001)
+        let (nx, ny) = (mx / long, my / long)
+        let miter = BEVEL / std.f32.max(nx * n1x + ny * n1y, 0.3)
+        normals.push((nx, ny))
+        inner.push((b.0 - nx * miter, b.1 - ny * miter))
+    }
+    let out: Vec<f32> = []
+    let up = (0.0f32, 0.0f32, 1.0f32)
+    for i in ears(inner) {
+        let a = inner[i]
+        push_point(mut out, (a.0, a.1, 0.0f32), up, 0.0)
+    }
+    for i in 0..many {
+        let j = (i + 1) % many
+        let (ni, nj) = (normals[i], normals[j])
+        let (bi, bj) = ((ni.0 * 0.7, ni.1 * 0.7, 0.71f32), (nj.0 * 0.7, nj.1 * 0.7, 0.71f32))
+        let (oi, oj, ii, ij) = ((outer[i].0, outer[i].1, -BEVEL), (outer[j].0, outer[j].1, -BEVEL), (inner[i].0, inner[i].1, 0.0f32), (inner[j].0, inner[j].1, 0.0f32))
+        push_point(mut out, oi, bi, 1.0)
+        push_point(mut out, oj, bj, 1.0)
+        push_point(mut out, ij, bj, 1.0)
+        push_point(mut out, oi, bi, 1.0)
+        push_point(mut out, ij, bj, 1.0)
+        push_point(mut out, ii, bi, 1.0)
+        let (si, sj) = ((ni.0, ni.1, 0.0f32), (nj.0, nj.1, 0.0f32))
+        let (di, dj) = ((outer[i].0, outer[i].1, -THICK), (outer[j].0, outer[j].1, -THICK))
+        push_point(mut out, di, si, 2.0)
+        push_point(mut out, dj, sj, 2.0)
+        push_point(mut out, oj, sj, 2.0)
+        push_point(mut out, di, si, 2.0)
+        push_point(mut out, oj, sj, 2.0)
+        push_point(mut out, oi, si, 2.0)
+    }
+    let body = (out.len() / POINT).to_i32()
+    // The shadow: the outline, and the same outline 12 dots smaller toward the middle, with a ring between them that goes from dark to nothing. Smaller, and not in by 12 dots along the normals: then a corner rounder than 12 would turn inside out.
+    let soft: Vec<(f32, f32)> = []
+    for i in 0..many { soft.push((outer[i].0 * (HALF_WIDE - 12.0) / HALF_WIDE, outer[i].1 * (HALF_HIGH - 12.0) / HALF_HIGH)) }
+    for i in ears(soft) {
+        let a = soft[i]
+        push_tinted(mut out, (a.0, a.1, 0.0f32), up, 3.0, 1.0)
+    }
+    for i in 0..many {
+        let j = (i + 1) % many
+        for (p, alpha) in [(soft[i], 1.0f32), (outer[i], 0.0), (outer[j], 0.0), (soft[i], 1.0), (outer[j], 0.0), (soft[j], 1.0)] { push_tinted(mut out, (p.0, p.1, 0.0f32), up, 3.0, alpha) }
+    }
+    let (list, buffer) = points_list()
+    let bytes = bytes_of(out)
+    Gl.bind_buffer(0x8892, buffer)
+    Gl.fill_buffer(0x8892, bytes.len().to_i64(), bytes, 0x88e4)
+    Form { list, buffer, body, shadow_from: body, shadow: (out.len() / POINT).to_i32() - body }
+}
+
+/// The normal of the side from a to b, outward for an outline against the clock.
+fn side_normal(a: (f32, f32), b: (f32, f32)) -> (f32, f32) {
+    let (dx, dy) = (b.0 - a.0, b.1 - a.1)
+    let long = std.f32.max(std.f32.sqrt(dx * dx + dy * dy), 0.0001)
+    (dy / long, -dx / long)
+}
+
+/// The turn, the nod and the roll, as a matrix for the chip, column by column.
+fn turned_by(c: rack.Cart, only_roll: bool) -> [f32; 9] {
+    let (sr, cr) = std.f32.sin_cos(c.roll)
+    let (st, ct) = if only_roll { (0.0f32, 1.0f32) } else { std.f32.sin_cos(c.turn) }
+    let (sn, cn) = if only_roll { (0.0f32, 1.0f32) } else { std.f32.sin_cos(c.nod) }
+    // Turn round y, then nod round x, then roll round z: M = Y * X * Z.
+    let z = [[cr, -sr, 0.0], [sr, cr, 0.0], [0.0, 0.0, 1.0]]
+    let x = [[1.0f32, 0.0, 0.0], [0.0, cn, -sn], [0.0, sn, cn]]
+    let y = [[ct, 0.0, st], [0.0f32, 1.0, 0.0], [-st, 0.0, ct]]
+    let xz = times3(x, z)
+    let m = times3(y, xz)
+    [m[0][0], m[1][0], m[2][0], m[0][1], m[1][1], m[2][1], m[0][2], m[1][2], m[2][2]]
+}
+
+fn times3(a: [[f32; 3]; 3], b: [[f32; 3]; 3]) -> [[f32; 3]; 3] {
+    let m = [[0.0f32; 3]; 3]
+    for i in 0u64..3 { for j in 0u64..3 { for k in 0u64..3 { m[i][j] += a[i][k] * b[k][j] } } }
+    m
+}
+
+fn color_of(c: rack.Cart) -> [f32; 3] {
+    let v = rack.COLORS[std.num.min(c.color, 5).to_u64()]
+    [(v & 255).to_f32() / 255.0, ((v >> 8) & 255).to_f32() / 255.0, ((v >> 16) & 255).to_f32() / 255.0]
+}
+
+/// The letters of a line on a cartridge: `font` at `size` dots high for its em, from `x` (or ending at `x` with `right`), its line at `y`, as narrow as `most` needs, slanted by `slant`.
+fn Racks.words(mut r: Racks, text: [u8], font: stage.Font, size: f32, x: f32, y: f32, z: f32, most: f32, slant: f32, right: bool, tint: [f32; 4]) {
+    let one = size / font.em
+    let wide = font.wide(text, size)
+    let squeeze = if wide > most { most / wide } else { 1.0 }
+    let pen = if right { x - wide * squeeze } else { x }
+    for ch in text {
+        if ch == 0 { break }
+        let g = font.glyphs[if ch >= 32 && ch < 127 { (ch - 32).to_u64() } else { 31 }]
+        if g.wide > 0 {
+            let (x0, x1) = (pen + g.left * one * squeeze, pen + (g.left + g.wide.to_f32()) * one * squeeze)
+            let (top, bottom) = (y - g.top * one, y - (g.top + g.high.to_f32()) * one)
+            let corners = [(x0, top, 0.0f32, 0.0f32), (x1, top, g.wide.to_f32(), 0.0), (x1, bottom, g.wide.to_f32(), g.high.to_f32()), (x0, bottom, 0.0, g.high.to_f32())]
+            for k in [0u64, 1, 2, 0, 2, 3] {
+                let (px, py, u, v) = corners[k]
+                for n in [px + (py - y) * slant, py, z, u, v, 0.0, g.from.to_f32(), g.wide.to_f32(), g.high.to_f32(), 0.0, tint[0], tint[1], tint[2], tint[3]] { r.numbers.push(n) }
+            }
+        }
+        pen += g.step * one * squeeze
+    }
+}
+
+/// The letters of all cartridges, when they changed: the name in the color of the cartridge, its number, and the word of the form molded in the plastic.
+@overflow(wrap) fn Racks.say(mut r: Racks, k: rack.Rack) needs { Gl } {
+    let sum: u64 = k.many
+    for i in 0..k.many {
+        let c = k.carts[i]
+        sum = sum * 31 + (c.color * 7 + c.form * 3 + (if c.bare { 1 } else { 0 })).to_u64() + c.number.to_u64() * 1009
+        for b in c.name { sum = sum * 131 + b.to_u64() }
+    }
+    if sum == r.said_sum && r.numbers.len() > 0 { return }
+    r.said_sum = sum
+    r.numbers = []
+    for i in 0..k.many {
+        let c = k.carts[i]
+        let from = (r.numbers.len() / POINT).to_i32()
+        let tint = color_of(c)
+        if c.form == rack.HOMEBOY {
+            let word = [72u8, 79, 77, 69, 66, 79, 89]
+            // Pressed into the plastic: a light edge below and right, the dark word over it. In the middle of the band between the label and the top, where the grooves are.
+            let w = face.HEAD.wide(word, 14.0)
+            r.words(word, face.HEAD, 14.0, -w * 0.5 + 0.4, 94.1, 0.4, 76.0, 0.0, false, [tint[0] * 1.2, tint[1] * 1.2, tint[2] * 1.2, 0.85])
+            r.words(word, face.HEAD, 14.0, -w * 0.5, 94.6, 0.5, 76.0, 0.0, false, [tint[0] * 0.66, tint[1] * 0.66, tint[2] * 0.66, 0.95])
+        }
+        if !c.bare {
+            r.words(c.name, face.NAME, 31.0, -108.0, -75.0, 0.5, 180.0, 0.0, false, [tint[0], tint[1], tint[2], 1.0])
+            let digits = [48u8 + (c.number / 10 % 10).to_u8(), 48 + (c.number % 10).to_u8()]
+            r.words(digits, face.MONO, 18.0, 107.0, -67.0, 0.5, 40.0, 0.0, true, [0.96, 0.96, 0.94, 1.0])
+        }
+        r.said[i] = Said { from, many: (r.numbers.len() / POINT).to_i32() - from }
+    }
+    let bytes = bytes_of(r.numbers)
+    Gl.bind_buffer(0x8892, r.letter_buffer)
+    Gl.fill_buffer(0x8892, std.num.max(bytes.len(), 4).to_i64(), bytes, 0x88e8)
+}
+
+/// Draws the cartridges over what is there, the farthest first: for each its shadow, its plastic, and its letters.
+/// The depth of the cartridge at place i of the rack: the marks under all cartridges lie behind them, and those over them before them (glsl/flat.vert.glsl).
+fn order_of(i: u64) -> f32 { 0.45 - i.to_f32() * 0.9 / rack.MOST.to_f32() }
+
+fn Racks.place(r: Racks, places: [i32], c: rack.Cart, order: f32) needs { Gl } {
+    Gl.set_fours(places[0], 1, [c.x, c.y, c.wide / (HALF_WIDE * 2.0), c.lift])
+    Gl.set_matrix3(places[1], 1, 0, turned_by(c, false))
+    Gl.set_one(places[2], order)
+}
+
+/// The plastic of all cartridges, with no blend and with its depth: with the inside of the marks, before all that blends.
+pub fn Racks.draw_bodies(mut r: Racks, k: rack.Rack) needs { Gl } {
+    if !r.works || k.many == 0 || (r.leave & 4) != 0 { return }
+    r.say(k)
+    Gl.on(0x0c11)
+    Gl.only(0, (768.0 - k.bottom).to_i32(), 1024, (k.bottom - k.top).to_i32())
+    Gl.off(0x0be2)
+    Gl.on(0x0b71)
+    Gl.nearer(0x0201)
+    Gl.unwritten(1)
+    Gl.use_program(r.body)
+    Gl.set_three(r.places[4], GROUND[0], GROUND[1], GROUND[2])
+    Gl.set_one(r.places[6], 0.0)
+    for i in 0..k.many {
+        let c = k.carts[i]
+        let which = std.num.min(c.form, 3).to_u64()
+        let form = r.forms[which]
+        Gl.unit(0x84c6)
+        Gl.bind_picture(0x0de1, r.front_fixed[which])
+        Gl.unit(0x84c7)
+        Gl.bind_picture(0x0de1, r.front_more[which])
+        let color = color_of(c)
+        Gl.set_three(r.places[3], color[0], color[1], color[2])
+        Gl.set_one(r.places[5], c.light)
+        let label = r.labels[std.num.min(label_place(c.slot), 61)]
+        let labelled = label != 0 && label_place(c.slot) < 62
+        Gl.set_one(r.places[7], if labelled { 1.0 } else { 0.0 })
+        if labelled {
+            Gl.unit(0x84c5)
+            Gl.bind_picture(0x0de1, label)
+        }
+        Gl.bind_list(form.list)
+        r.place(r.places, c, order_of(i))
+        Gl.draw_plain(4, 0, form.body)
+    }
+    Gl.bind_list(0)
+    Gl.off(0x0c11)
+}
+
+/// The shadows and the letters of all cartridges, with the blend: after the marks under them, and before the marks over them. A shadow lies just behind its own cartridge, so it falls on the cartridges behind that one.
+pub fn Racks.draw_over(mut r: Racks, k: rack.Rack) needs { Gl } {
+    if !r.works || k.many == 0 { return }
+    r.say(k)
+    Gl.on(0x0c11)
+    Gl.only(0, (768.0 - k.bottom).to_i32(), 1024, (k.bottom - k.top).to_i32())
+    Gl.on(0x0b71)
+    Gl.nearer(0x0201)
+    Gl.unwritten(0)
+    Gl.on(0x0be2)
+    Gl.mix(0x0302, 0x0303)
+    if (r.leave & 16) == 0 {
+        Gl.use_program(r.body)
+        Gl.set_one(r.places[6], 0.5)
+        for i in 0..k.many {
+            let c = k.carts[i]
+            if c.lift <= 0.0 { continue }
+            let form = r.forms[std.num.min(c.form, 3).to_u64()]
+            Gl.bind_list(form.list)
+            // Near the cartridge, and softer and lighter the higher it is. The soft edge goes as far out as in, so the shadow is a little larger.
+            let blur = 2.0 + c.lift * 0.3
+            Gl.set_fours(r.places[0], 1, [c.x + c.lift * 0.15, c.y + c.lift * 0.45, c.wide / (HALF_WIDE * 2.0) * (1.0 + blur / HALF_HIGH * 0.5), 0.0])
+            Gl.set_one(r.places[8], std.f32.min(blur / 12.0, 1.0))
+            Gl.set_one(r.places[6], 0.5 * std.f32.clamp(1.0 - c.lift / 300.0, 0.45, 1.0))
+            Gl.set_matrix3(r.places[1], 1, 0, turned_by(c, true))
+            Gl.set_one(r.places[2], order_of(i) + 0.009)
+            Gl.draw_plain(4, form.shadow_from, form.shadow)
+        }
+    }
+    if (r.leave & 8) == 0 {
+        Gl.use_program(r.letters)
+        Gl.set_three(r.letter_places[3], GROUND[0], GROUND[1], GROUND[2])
+        Gl.unit(0x84c4)
+        Gl.bind_picture(0x0de1, r.face)
+        Gl.bind_list(r.letter_list)
+        for i in 0..k.many {
+            let said = r.said[i]
+            if said.many == 0 { continue }
+            let c = k.carts[i]
+            r.place(r.letter_places, c, order_of(i) - 0.002)
+            Gl.set_one(r.letter_places[4], c.light)
+            Gl.draw_plain(4, said.from, said.many)
+        }
+    }
+    Gl.off(0x0be2)
+    Gl.unwritten(1)
+    Gl.bind_list(0)
+    Gl.off(0x0c11)
+}

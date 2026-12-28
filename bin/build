@@ -1,0 +1,35 @@
+#!/bin/sh
+# Builds the menu, the glass (which draws a stage) and the carts as WebAssembly for the simulator. With names (`bin/build catch`) it builds only those.
+# Each cart is built in a folder of its own (bin/own), so builders of other games do not wait and do not break it. The menu and the glass are built here, one at a time, because Blood's store refuses two builds at once.
+# A cart file is the program and then its label: bin/label. A cart with `cart_scene` is for the graphics chip, and the simulator has none.
+set -eu
+cd "$(dirname "$0")/.."
+root=$PWD
+export PATH="$HOME/.blood/bin:$PATH" BLOOD_CC="${BLOOD_CC:-clang-19}" BLOOD_WASM_LD="${BLOOD_WASM_LD:-/usr/bin/wasm-ld-19}"
+mkdir -p build/carts build/own
+bin/home
+[ $# -gt 0 ] || set -- shell glass $(ls -d samples/*/ carts/*/ 2> /dev/null | cut -d/ -f2)
+# Only the glass draws bands, so only it needs eight dots at once. Clang 19 breaks on one function of Blood's library with them.
+wasm() {
+  cpu=-mno-simd128; [ "$1" != glass ] || cpu=
+  BLOOD_CPU=$cpu blood build "$1" --target wasm32-unknown-unknown --emit cdylib -o "$root/build/$1.wasm"
+}
+make() {
+  home=$(bin/where "$1" 2> /dev/null) || { ( flock 9; wasm "$1" ) 9> build/lock; return; }
+  if grep -qs '"cart_scene"' "$home"/*.blood; then echo "$1 is for the graphics chip: bin/deep"; rm -f "build/carts/$1.cart" "build/$1.wasm"; return; fi
+  (
+    flock 9
+    own=$(bin/own "$1")
+    ( cd "$own" && wasm "$1" )
+    cp "build/$1.wasm" "build/carts/$1.cart.new"
+    bin/label "$own/carts/$1" "build/carts/$1.cart.new"
+    mv "build/carts/$1.cart.new" "build/carts/$1.cart"
+  ) 9> "build/own/$1.lock"
+}
+# Some at a time: each one takes about a core.
+many=0
+for name in "$@"; do
+  make "$name" & all="${all:-} $!"
+  many=$((many + 1)); [ $((many % 4)) != 0 ] || { for one in $all; do wait "$one"; done; all=; }
+done
+for one in ${all:-}; do wait "$one"; done

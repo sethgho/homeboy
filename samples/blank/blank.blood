@@ -1,0 +1,114 @@
+/// BLANK: what a new game is until its builder made the first version. A crate is on a table, and a player can push it and let it jump while he says in the panel what he wants.
+/// `bin/game new` copies this folder. This cart itself never goes to a handheld.
+namespace blank
+
+const AWAY: f32 = 6.0
+const FLOOR: f32 = 1.0
+/// A hammer falls on the crate each second and a half, in pictures.
+const BEAT: u32 = 90
+const WOOD: u32 = 16
+
+@repr(C) @derive(Copy)
+struct Game {
+    x: f32, speed: f32, y: f32, fall: f32, turn: f32, squash: f32, was: u32, picture: u32,
+    crate: stage.Shape, handle: stage.Shape, head: stage.Shape,
+    bits: house.Bits, sound: sound.Sound,
+}
+
+@export("cart_size") pub fn cart_size() -> u32 { std.mem.size_of<Game>().to_u32() }
+
+@export("cart_start") pub fn cart_start(mut g: Game, dice: u32) {
+    g.x = 0.0
+    g.speed = 0.0
+    g.y = 0.0
+    g.fall = 0.0
+    g.turn = 0.35
+    g.squash = 0.0
+    g.was = 0xffffffff
+    g.picture = 0
+    g.crate = stage.slab(1.5, 1.5, 1.5, 0.12, 0.05, WOOD, WOOD)
+    g.handle = stage.box(0.16, 1.7, 0.16, house.DARK)
+    g.head = stage.slab(0.95, 0.46, 0.5, 0.08, 0.04, house.RED, house.RED)
+    g.bits = house.Bits.new()
+    g.sound = sound.Sound.new()
+}
+
+@export("cart_begin") pub fn cart_begin(g: Game, mut st: stage.Stage) {
+    house.dress(mut st)
+    st.color_ink(WOOD, 0xff5a9cd8)
+    st.flat_ink(WOOD + 1, house.BLACK_COLOR)
+}
+
+/// The faces of the crate.
+@export("cart_art_size") pub fn cart_art_size() -> u32 { 2048 }
+@export("cart_art") pub fn cart_art(mut out: [u8]) {
+    house.face(mut out[0..1024], house.Mood.Glad)
+    house.face(mut out[1024..2048], house.Mood.Blinks)
+}
+
+const BASS: [u8; 32] = [36, 0, 0, 0, 43, 0, 0, 0, 41, 0, 0, 0, 43, 0, 39, 0, 36, 0, 0, 0, 43, 0, 0, 0, 34, 0, 0, 0, 41, 0, 39, 0]
+const DRUMS: [u8; 16] = [1, 0, 0, 0, 3, 0, 0, 0, 1, 0, 0, 0, 3, 0, 3, 0]
+
+/// How far the hammer is on its way: 0 is up, 1 is on the crate.
+fn Game.swing(g: Game) -> f32 {
+    let at = (g.picture % BEAT).to_f32()
+    if at > 80.0 { (at - 80.0) / 10.0 } else { std.f32.max(1.0 - at / 24.0, 0.0) }
+}
+
+@export("cart_step") pub fn cart_step(mut g: Game, pad: u32) {
+    let press = pad & (pad ^ g.was)
+    g.was = pad
+    g.picture = g.picture + 1
+    g.sound.groove(g.picture, 9, BASS, DRUMS, 26)
+    g.bits.step()
+    let to = (if pixels.down(pad, pixels.RIGHT) { 0.09 } else { 0.0 }) - (if pixels.down(pad, pixels.LEFT) { 0.09 } else { 0f32 })
+    g.speed = g.speed + (to - g.speed) * 0.15
+    g.x = std.f32.clamp(g.x + g.speed, -1.5, 1.5)
+    // It looks where it goes.
+    g.turn = g.turn + (0.35 - g.speed * 9.0 - g.turn) * 0.12
+    g.squash = g.squash * 0.86
+    let stands = g.y >= 0.0
+    if stands && pixels.down(press, pixels.A) {
+        g.fall = -0.15
+        g.sound.slide(0, sound.Shape.Square, 60, 72, 110, 30)
+    }
+    if stands && g.picture % BEAT == 0 {
+        g.squash = 0.35
+        g.sound.slide(1, sound.Shape.Noise, 80, 50, 90, 45)
+        g.sound.note(0, sound.Shape.Triangle, 62, 90, 45)
+        g.bits.burst_at(stage.vec(g.x, -0.6, AWAY), 9, 9.0, house.PAPER, house.ICE)
+    }
+    if g.fall != 0.0 || !stands {
+        g.fall = g.fall + 0.0085
+        g.y = g.y + g.fall
+        if g.y >= 0.0 {
+            g.y = 0.0
+            g.fall = 0.0
+            g.squash = 0.3
+            g.sound.slide(1, sound.Shape.Triangle, 50, 34, 110, 55)
+        }
+    }
+}
+
+@export("cart_show") pub fn cart_show(g: Game, mut st: stage.Stage) {
+    house.wall(mut st, 560.0)
+    house.sun(mut st, 512.0, 330.0, 250.0, house.ICE, house.VOLT)
+    house.table(mut st, 560.0)
+    let tall = 1.0 - g.squash
+    let at = stage.Place.at(g.x, FLOOR - 0.75 * tall + g.y, AWAY)
+    let (low, near, _) = st.spot(stage.vec(g.x, FLOOR, AWAY))
+    house.shadow(mut st, low, near, 330.0 + g.y * 60.0, 0.7)
+    let crate = at.turn(g.turn).size(1.0 + g.squash * 0.4, tall, 1.0 + g.squash * 0.4)
+    st.shape(g.crate, crate)
+    let face: u32 = if g.squash > 0.12 || g.picture % 210 < 7 { 1024 } else { 0 }
+    st.board(crate.out(stage.vec(-0.66, -0.66, -0.77)), crate.out(stage.vec(0.66, -0.66, -0.77)), crate.out(stage.vec(0.66, 0.66, -0.77)), crate.out(stage.vec(-0.66, 0.66, -0.77)), face, 5, 5, 1.0, 1.0, WOOD - 1)
+    let up = stage.Place.at(g.x + 1.9, FLOOR - 1.45, AWAY).roll(0.35 - g.swing() * 1.75)
+    st.shape(g.handle, up.part(0.0, -0.75, 0.0))
+    st.shape(g.head, up.part(0.0, -1.55, 0.0))
+    g.bits.show(mut st)
+    house.title(mut st, 106.0, 96.0, stage.bytes("BLANK"), house.BLACK, house.VOLT)
+    house.bubble(mut st, 604.0, "Press MENU and tell me what to build")
+    let _ = house.key(mut st, 430.0, "A", "Jump", true)
+}
+
+@export("cart_sound") pub fn cart_sound(mut g: Game, mut out: [i16]) { g.sound.fill(mut out) }

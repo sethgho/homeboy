@@ -1,0 +1,27 @@
+/// The two players. Their names are in names.blood, which bin/home makes for this home: nothing in git knows them.
+namespace players
+
+/// The other one of the player of handheld `me`.
+pub fn other(me: u32) -> u64 { if me % 2 == 0 { 0 } else { 1 } }
+
+/// Words with a name where `@` stands, as the letters of a stage take them: 64 at most, and the rest is 0.
+pub fn say(words: str, name: str) -> [u8; 64] {
+    let out = [0u8; 64]
+    let to: u64 = 0
+    for i in 0..words.len() {
+        if words.byte(i) != 64 {
+            if to < 64 { out[to] = words.byte(i); to += 1 }
+            continue
+        }
+        for k in 0..name.len() { if to < 64 { out[to] = name.byte(k); to += 1 } }
+    }
+    out
+}
+
+test "a name stands where the words have a place for it" {
+    let out = say("@ has it, and @ too", "Sam")
+    let must = "Sam has it, and Sam too"
+    for i in 0..64 { assert out[i] == if i < must.len() { must.byte(i) } else { 0u8 } }
+    let long = say("0123456789012345678901234567890123456789012345678901234567890@", "Samuel")
+    assert long[61] == 83 && long[63] == 109
+}

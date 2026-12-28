@@ -1,0 +1,6 @@
+Package {
+    name: "bake"
+    version: "0.1.0"
+    caps: [.Stdio, .Scheduler, .Env, .Fs]
+    deps: [Dep { name: "stage" }]
+}

@@ -1,0 +1,253 @@
+#!/usr/bin/env python3
+"""bin/pack CART: makes carts/CART/art.blood from the picture files in carts/CART/art, as carts/CART/art/art.toml says.
+
+    icon = "OWL"          # may be left out: these sprites make carts/CART/icon.png. This line goes above the first [[
+    icon_frame = 0        # may be left out
+
+    [[scenery]]           # goes round, for pixels.scenery
+    name = "FAR"          # makes FAR and FAR_COLORS
+    file = "raw/far.png"
+    size = [512, 192]     # dots on the handheld
+    colors = 32           # 2 to 255
+    join = "fade"         # how the right end meets the left end: "fade", "mirror" or "none"
+
+    [[shapes]]            # one color on a see-through ground, goes round: near trees, a fence. For pixels.scenery
+    name = "NEAR"
+    file = "raw/near.png"
+    size = [512, 64]
+    draw_high = 96        # may be left out: the drawing is made this high, and only its top is used
+    dark = 50             # what is darker than this, from 0 to 255, is the shape
+    ground = 50           # may be left out: from this line down all is shape
+    color = "0a1018"
+    join = "mirror"
+
+    [[sprites]]           # frames, for pixels.sprite. Color 0 is see-through
+    name = "OWL"
+    file = "raw/owl.png"  # the frames side by side, on white or on a see-through ground
+    frames = 2
+    size = [32, 32]       # dots of one frame
+    colors = 15
+
+    [[drawings]]          # for a game on the engine: st.drawing(OWL, frame, x, y, size, stage.with(OWL_INK)), or st.board for the world
+    name = "OWL"
+    file = "raw/owl.png"
+    frames = 2            # side by side in the file. May be left out
+    size = [96, 96]       # dots of one frame. For st.board each side is 8, 16, 32, 64, 128 ...
+    colors = 24           # 2 to 62
+    pin = "feet"          # may be left out: the frames keep the places that they have in the file, on one standing line. See below
+    whole = true          # may be left out: the picture has no ground to take away, as a sky: [512, 384] with size 2.0 fills the screen
+
+Without a pin each frame goes to the middle of its box, so a figure with more poses jumps. With pin = "feet" the file is a row where all poses stand on one line, with the feet in the middle of the frame. An image model can make such a row, and its first frame is the standing pose. Then art.blood has one more number, OWL_FEET: how many dots the line is below the middle of the box, the same for each frame. So a figure stands at x and y with st.drawing(OWL, frame, x, y - OWL_FEET * size, size, ...).
+OWL_SCALE says how many dots of the file one dot of the frame has. A figure in two rows keeps its height when each row is drawn at a size that goes with this number: size * WALK_SCALE / OWL_SCALE for the second one.
+
+All art of one cart has 4194304 dots at most, and one of the scenery, shapes or sprites has 262144.
+
+With drawings, art.blood has two functions for the game to call: `art_dots(mut out)` in cart_art, with `ART_SIZE` in cart_art_size, and `art_inks(mut st)` in cart_begin after house.dress. All drawings together have 152 colors at most: they get the inks from 100 to 251.
+
+It also makes a picture of the result in build/art/CART.png, to look at."""
+import sys, tomllib
+from collections import deque
+from pathlib import Path
+from PIL import Image
+
+ROOT = Path(__file__).resolve().parent.parent
+
+
+def cut_out(picture: Image.Image) -> Image.Image:
+    """What is not background: see-through in the file, or near white and joined to the edge."""
+    if picture.mode == "RGBA" and picture.getchannel("A").getextrema()[0] < 128:
+        return picture.getchannel("A").point(lambda a: 255 if a > 127 else 0)
+    rgb = picture.convert("RGB")
+    wide, high = rgb.size
+    dots = rgb.load()
+    mask = Image.new("L", rgb.size, 255)
+    left = mask.load()
+    todo = deque((x, y) for x in range(wide) for y in range(high) if x in (0, wide - 1) or y in (0, high - 1))
+    while todo:
+        x, y = todo.popleft()
+        if not (0 <= x < wide and 0 <= y < high) or left[x, y] == 0 or min(dots[x, y]) <= 215:
+            continue
+        left[x, y] = 0
+        todo.extend(((x + 1, y), (x - 1, y), (x, y + 1), (x, y - 1)))
+    return mask
+
+
+def blood_colors(flat: list[int], count: int) -> list[int]:
+    flat = flat + [0] * (count * 3 - len(flat))
+    return [0xFF000000 | flat[i * 3 + 2] << 16 | flat[i * 3 + 1] << 8 | flat[i * 3] for i in range(count)]
+
+
+def joined(it: dict, high: int) -> Image.Image:
+    """The drawing in its size, with a right end that meets its left end."""
+    wide = it["size"][0]
+    source = Image.open(it["path"]).convert("RGB")
+    join = it.get("join", "none")
+    if join == "mirror":
+        half = source.resize((wide // 2, high), Image.LANCZOS)
+        done = Image.new("RGB", (wide, high))
+        done.paste(half, (0, 0))
+        done.paste(half.transpose(Image.Transpose.FLIP_LEFT_RIGHT), (wide // 2, 0))
+    elif join == "fade":
+        fade = wide // 8
+        long = source.resize((wide + fade, high), Image.LANCZOS)
+        done = long.crop((0, 0, wide, high))
+        for x in range(fade):
+            done.paste(Image.blend(long.crop((wide + x, 0, wide + x + 1, high)), long.crop((x, 0, x + 1, high)), x / fade), (x, 0))
+    else:
+        done = source.resize((wide, high), Image.LANCZOS)
+    return done
+
+
+def scenery(it: dict) -> tuple[list[int], list[int], Image.Image]:
+    few = joined(it, it["size"][1]).quantize(it["colors"], method=Image.Quantize.MEDIANCUT, dither=Image.Dither.NONE)
+    return list(few.tobytes()), blood_colors(few.getpalette(), it["colors"]), few.convert("RGB")
+
+
+def shapes(it: dict) -> tuple[list[int], list[int], Image.Image]:
+    wide, high = it["size"]
+    gray = joined(it, it.get("draw_high", high)).convert("L").crop((0, 0, wide, high))
+    ground = it.get("ground", high)
+    flat = [1 if dot < it["dark"] or i // wide >= ground else 0 for i, dot in enumerate(gray.tobytes())]
+    color = tuple(bytes.fromhex(it["color"]))
+    look = Image.new("RGB", (wide, high), (255, 0, 255))
+    look.paste(color, (0, 0), Image.frombytes("L", (wide, high), bytes(dot * 255 for dot in flat)))
+    return flat, blood_colors([0, 0, 0, *color], 2), look
+
+
+def pinned(boxes: list[tuple[int, int, int, int]], each: int, size: list[int]) -> tuple[float, float, float, float]:
+    """The one part of each frame that goes into the box, so that no pose moves: left, top, scale, and how far the feet of the first frame are below the middle of the box."""
+    wide, high = size
+    side = max(max(each / 2 - b[0], b[2] - each / 2) for b in boxes)
+    top, bottom = min(b[1] for b in boxes), max(b[3] for b in boxes)
+    scale = max(2 * side / wide, (bottom - top) / high)
+    return each / 2 - wide * scale / 2, bottom - high * scale, scale, (boxes[0][3] - bottom) / scale + high / 2
+
+
+def sprites(it: dict) -> tuple[list[int], list[int], Image.Image]:
+    """All frames get the same scale, and each one is in the middle of its box, or where it has its pin."""
+    wide, high = it["size"]
+    count = it.get("frames", 1)
+    source = Image.open(it["path"]).convert("RGBA")
+    mask = cut_out(source)
+    each = source.width // count
+    boxes = [mask.crop((i * each, 0, (i + 1) * each, source.height)).getbbox() for i in range(count)]
+    if None in boxes:
+        sys.exit(f"{it['name']}: a frame is empty")
+    pin = it.get("pin")
+    if pin not in (None, "feet"):
+        sys.exit(f'{it["name"]}: pin is "feet", or left out')
+    scale = max(max((b[2] - b[0]) / wide, (b[3] - b[1]) / high) for b in boxes)
+    if pin:
+        left, top, scale, it["feet"] = pinned(boxes, each, it["size"])
+        it["scale"] = scale
+    all_colors = Image.new("RGB", (wide * count, high))
+    all_mask = Image.new("L", (wide * count, high))
+    for i, box in enumerate(boxes):
+        x = i * each + (box[0] + box[2]) / 2 - wide * scale / 2
+        y = (box[1] + box[3]) / 2 - high * scale / 2
+        if pin:
+            x, y = i * each + left, top
+        area = tuple(round(v) for v in (x, y, x + wide * scale, y + high * scale))
+        # The neighbour frame must not come into this one.
+        alone = Image.new("L", source.size)
+        alone.paste(mask.crop((i * each, 0, (i + 1) * each, source.height)), (i * each, 0))
+        all_colors.paste(source.convert("RGB").crop(area).resize((wide, high), Image.BOX), (i * wide, 0))
+        all_mask.paste(alone.crop(area).resize((wide, high), Image.BOX), (i * wide, 0))
+    few = all_colors.quantize(it["colors"], method=Image.Quantize.MEDIANCUT, dither=Image.Dither.NONE)
+    dots, seen = few.load(), all_mask.load()
+    flat = [dots[i * wide + x, y] + 1 if seen[i * wide + x, y] > 127 else 0 for i in range(count) for y in range(high) for x in range(wide)]
+    look = Image.new("RGB", all_colors.size, (255, 0, 255))
+    look.paste(few.convert("RGB"), (0, 0), all_mask.point(lambda a: 255 if a > 127 else 0))
+    return flat, blood_colors([0, 0, 0] + few.getpalette()[: it["colors"] * 3], it["colors"] + 1), look
+
+
+FIRST_INK, LAST_INK = 100, 251
+# The compiler of Blood stops at a constant of about 450000 numbers, and does not say why. Many small ones are no problem.
+PIECE = 1 << 18
+# So much was tried.
+MOST_DOTS = 1 << 22
+
+
+def whole(it: dict) -> tuple[list[int], list[int], Image.Image]:
+    few = joined(it, it["size"][1]).quantize(it["colors"], method=Image.Quantize.MEDIANCUT, dither=Image.Dither.NONE)
+    return [dot + 1 for dot in few.tobytes()], blood_colors([0, 0, 0] + few.getpalette()[: it["colors"] * 3], it["colors"] + 1), few.convert("RGB")
+
+
+def for_stage(drawings: list[tuple[dict, list[int], list[int]]]) -> list[str]:
+    """One art for all drawings, one after the other, and the inks that they need. A light of 1.0 is the true color, and less light is darker."""
+    out, copies, inks, at, ink = [], [], [], 0, FIRST_INK
+    for it, dots, colors in drawings:
+        (wide, high), name = it["size"], it["name"]
+        for part, first in enumerate(range(0, len(dots), PIECE)):
+            some, called = dots[first : first + PIECE], f"{name}_DOTS{part or ''}"
+            out.append(f"const {called}: [u8; {len(some)}] = [{', '.join(map(str, some))}]")
+            copies.append(f"    for i in 0u64..{len(some)} {{ out[{at + first} + i] = {called}[i] }}")
+        out += [f"pub const {name}: stage.Drawing = stage.Drawing {{ from: {at}, wide: {wide}, high: {high}, frames: {len(dots) // (wide * high)} }}",
+                f"pub const {name}_INK: u32 = {ink - 1}"]
+        if "feet" in it:
+            out.append(f"pub const {name}_FEET: f32 = {it['feet']:.2f}")
+            out.append(f"pub const {name}_SCALE: f32 = {it['scale']:.4f}")
+        inks += [f"    st.ink({ink + i}, stage.mix(0x{c:08x}, 0xff181410, 6, 8), stage.mix(0x{c:08x}, 0xff181410, 2, 8), 0x{c:08x})" for i, c in enumerate(colors[1:])]
+        at += len(dots)
+        ink += len(colors) - 1
+    if ink > LAST_INK + 1:
+        sys.exit(f"the drawings have {ink - FIRST_INK} colors together, and {LAST_INK - FIRST_INK + 1} is the most")
+    return out + [f"pub const ART_SIZE: u32 = {at}", "pub fn art_dots(mut out: [u8]) {", *copies, "}", "pub fn art_inks(mut st: stage.Stage) {", *inks, "}"]
+
+
+def icon(it: dict, frame: int) -> Image.Image:
+    """One frame, drawn again from the picture file at 32 by 32 dots, on a see-through ground."""
+    flat, _, look = sprites({**it, "size": [32, 32], "colors": 15, "pin": None})
+    done = look.crop((frame * 32, 0, frame * 32 + 32, 32)).convert("RGBA")
+    done.putalpha(Image.frombytes("L", (32, 32), bytes(255 if dot else 0 for dot in flat[frame * 1024 : (frame + 1) * 1024])))
+    return done
+
+
+def main() -> None:
+    if len(sys.argv) != 2:
+        sys.exit(__doc__)
+    cart = next((ROOT / all / sys.argv[1] for all in ("carts", "samples") if (ROOT / all / sys.argv[1]).is_dir()), ROOT / "carts" / sys.argv[1])
+    plan = tomllib.loads((cart / "art/art.toml").read_text())
+    out = ["/// Made by bin/pack from art/art.toml. Do not change it by hand.", f"namespace {sys.argv[1]}", ""]
+    looks = []
+    for kind, make in (("scenery", scenery), ("shapes", shapes), ("sprites", sprites)):
+        for it in plan.get(kind, []):
+            if not 2 <= it.get("colors", 2) <= 255:
+                sys.exit(f"{it['name']}: 2 to 255 colors")
+            dots, colors, look = make({**it, "path": cart / "art" / it["file"]})
+            if len(dots) > PIECE:
+                sys.exit(f"{it['name']} has {len(dots)} dots, and {PIECE} is the most for one of these: drawings can be larger")
+            out.append(f"pub const {it['name']}: [u8; {len(dots)}] = [{', '.join(map(str, dots))}]")
+            out.append(f"pub const {it['name']}_COLORS: [u32; {len(colors)}] = [{', '.join(f'0x{c:08x}' for c in colors)}]")
+            looks.append(look)
+            print(f"{it['name']}: {len(dots)} bytes")
+    drawings, all_dots = [], sum(w * h * it.get("frames", 1) for kind in ("scenery", "shapes", "sprites", "drawings") for it in plan.get(kind, []) for w, h in [it["size"]])
+    if all_dots > MOST_DOTS:
+        sys.exit(f"all art together has {all_dots} dots, and {MOST_DOTS} is the most: make some frames smaller, or take some away")
+    for it in plan.get("drawings", []):
+        if not 2 <= it.get("colors", 0) <= 62:
+            sys.exit(f"{it['name']}: 2 to 62 colors")
+        it = {**it, "path": cart / "art" / it["file"]}
+        dots, colors, look = (whole if it.get("whole") else sprites)(it)
+        drawings.append((it, dots, colors))
+        looks.append(look)
+        print(f"{it['name']}: {len(dots)} bytes")
+    if drawings:
+        out += for_stage(drawings)
+    if "icon" in plan:
+        frame = plan.get("icon_frame", 0)
+        it = next((it for it in plan.get("sprites", []) + plan.get("drawings", []) if it["name"] == plan["icon"]), None)
+        if it is None or not 0 <= frame < it.get("frames", 1):
+            sys.exit("icon: no sprites with this name, or no such frame")
+        icon({**it, "path": cart / "art" / it["file"]}, frame).save(cart / "icon.png")
+    (cart / "art.blood").write_text("\n".join(out) + "\n")
+    sheet = Image.new("RGB", (max(l.width for l in looks), sum(l.height + 4 for l in looks)), (255, 0, 255))
+    y = 0
+    for look in looks:
+        sheet.paste(look, (0, y))
+        y += look.height + 4
+    (ROOT / "build/art").mkdir(parents=True, exist_ok=True)
+    sheet.resize((sheet.width * 2, sheet.height * 2), Image.NEAREST).save(ROOT / f"build/art/{sys.argv[1]}.png")
+
+
+main()

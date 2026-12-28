@@ -1,0 +1,84 @@
+/// A hand from outside, for tests: it writes into the input device of the real buttons, so every program sees a press as one from a thumb. And it reads the screen.
+namespace brick
+
+@derive(Copy)
+pub struct Hand { file: i32 }
+
+pub fn Hand.open() -> Hand needs { Kernel } { Hand { file: find_buttons(READ_WRITE) } }
+pub fn Hand.works(h: Hand) -> bool { h.file >= 0 }
+
+/// `which` has one bit for each of BUTTONS, in their order.
+pub fn Hand.press(h: Hand, which: u32, on: bool) -> bool needs { Kernel } {
+    let events = [0u8; 576]
+    let count: u64 = 0
+    for i in 0..MANY {
+        if (which >> i.to_u32()) & 1 == 0 { continue }
+        let b = BUTTONS[i]
+        put_event(mut events, count, b.kind, b.code, if on { b.down } else { 0 })
+        count = count + 1
+    }
+    // The end of what happens at one time.
+    put_event(mut events, count, 0, 0, 0)
+    let size = (count + 1) * EVENT
+    Kernel.write(h.file, events[0..size]) == size.to_i64()
+}
+
+/// A tap, for what only the stock key program can do: the volume, and the brightness with `with_start`.
+pub fn Hand.tap(h: Hand, name: str, with_start: bool) needs { Kernel } {
+    if !h.works() { return }
+    let which: u32 = 0
+    let start: u32 = 0
+    for i in 0..MANY {
+        if BUTTONS[i].name == name { which = 1u32 << i.to_u32() }
+        if BUTTONS[i].bit == START { start = 1u32 << i.to_u32() }
+    }
+    if with_start { let _ = h.press(start, true) }
+    let _ = h.press(which, true)
+    let _ = h.press(which, false)
+    if with_start { let _ = h.press(start, false) }
+}
+
+fn put_event(mut out: [u8], number: u64, kind: u16, code: u16, value: i32) {
+    let at = number * EVENT + 16
+    let v = if value < 0 { 0x100000000 + value.to_i64() } else { value.to_i64() }
+    out[at] = (kind & 255).to_u8()
+    out[at + 1] = (kind >> 8).to_u8()
+    out[at + 2] = (code & 255).to_u8()
+    out[at + 3] = (code >> 8).to_u8()
+    for i in 0..4 { out[at + 4 + i] = ((v >> (i * 8).to_i64()) & 255).to_u8() }
+}
+
+/// The next event, as the number of its button in BUTTONS and its value. The number MANY is one that we do not know.
+pub fn Hand.hear(h: Hand) -> Option<(u64, i32)> needs { Kernel } {
+    let e = [0u8; 24]
+    loop {
+        if Kernel.read(h.file, mut e) != 24 { return .None }
+        let kind = e[16].to_u16() | (e[17].to_u16() << 8)
+        let code = e[18].to_u16() | (e[19].to_u16() << 8)
+        let value = whole(e, 20)
+        if kind == 0 { continue }
+        for i in 0..MANY { if BUTTONS[i].kind == kind && BUTTONS[i].code == code && (value == 0 || value == BUTTONS[i].down) { return .Some((i, value)) } }
+        return .Some((MANY, value))
+    }
+}
+
+/// One line of what the panel shows now.
+pub fn Screen.read_line(mut s: Screen, y: u32, mut out: [i32]) needs { Kernel } {
+    if y == 0 { let _ = Kernel.ask_screen(s.file, 0x4600, mut s.shape) }
+    let _ = Kernel.look(mut out, s.memory + (s.shape.y + y).to_u64() * LINE, LINE)
+}
+
+/// Every second line of one picture: 384 lines of 1024 dots. The panel shows a page for one beat, and after that the program draws on it again. All lines take 25 ms, and half of them come before the next beat. So this begins when a new page comes, and three cores read. Returns how long that took.
+pub fn Screen.read_half(mut s: Screen, mut out: [i32]) -> i64 needs { Kernel, std.tasks.Tasks } {
+    let _ = Kernel.ask_screen(s.file, 0x4600, mut s.shape)
+    let old = s.shape.y
+    let from = now_us()
+    // A picture that stands still has no new page.
+    while s.shape.y == old && now_us() - from < 100000 { let _ = Kernel.ask_screen(s.file, 0x4600, mut s.shape) }
+    let begun = now_us()
+    let page = s.memory + s.shape.y.to_u64() * LINE
+    std.tasks.par_for_chunks_mut(mut out, 32768) { number, part =>
+        for y in 0..32 { let _ = Kernel.look(mut part[y * 1024..y * 1024 + 1024], page + (number * 32 + y) * 2 * LINE, LINE) }
+    }
+    now_us() - begun
+}

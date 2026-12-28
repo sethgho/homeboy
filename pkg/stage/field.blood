@@ -1,0 +1,371 @@
+/// Fields: what fills a large part of the screen by a rule for each dot, and not with things. Plasma, blobs, a floor to the horizon and a lattice that is found with rays.
+/// They lie behind all else, in the order in which they come. At most four in a picture.
+namespace stage
+
+const FIELDS: u32 = 4
+const PLASMA: u32 = 0
+const BLOBS: u32 = 1
+const FLOOR: u32 = 2
+const LATTICE: u32 = 3
+
+@repr(C) @derive(Copy)
+struct Field { kind: u32, top: i32, bottom: i32, ink: u32, many: u32, art: u32, wide_bits: u32, high_bits: u32, numbers: [f32; 96], sum: u32 }
+
+const NO_FIELD: Field = Field { kind: 0, top: 0, bottom: 0, ink: 0, many: 0, art: 0, wide_bits: 0, high_bits: 0, numbers: [0.0; 96], sum: 0 }
+
+fn Stage.put_field(mut s: Stage, f: Field) {
+    if s.field_count >= FIELDS || f.top >= f.bottom { return }
+    let sum = f.kind ^ (f.ink << 8) ^ (f.many << 16) ^ (f.art * 31) ^ (f.top.to_u32() << 3) ^ (f.bottom.to_u32() << 13)
+    for n in f.numbers { sum = add(sum, n) }
+    s.fields[s.field_count.to_u64()] = Field { sum, ..f }
+    s.field_count = s.field_count + 1
+}
+
+fn line_of(y: f32) -> i32 { std.f32.clamp(y, 0.0, 768.0).to_i32() }
+
+@inline(never) fn Stage.draw_field(s: Stage, f: Field, top: i32, art: [u8], mut px: [u32]) {
+    match f.kind {
+        PLASMA => s.draw_plasma(f, top, mut px),
+        BLOBS => s.draw_blobs(f, top, mut px),
+        FLOOR => s.draw_floor(f, top, art, mut px),
+        _ => s.draw_lattice(f, top, mut px),
+    }
+}
+
+/// A sine for eight numbers, with a full turn at 1. It is a little rounder than the real one, and nobody sees that. The numbers must be more than -512.
+@inline(always) fn wave(turn: simd<f32, 8>) -> simd<f32, 8> {
+    let up = turn + std.simd.f32x8.splat(512.5)
+    let part = up - std.simd.i32x8.to_f32(std.simd.f32x8.to_i32(up)) - std.simd.f32x8.splat(0.5)
+    std.simd.f32x8.splat(8.0) * part - std.simd.f32x8.splat(16.0) * part * std.simd.f32x8.abs(part)
+}
+
+// ---------------------------------------------------------------- Plasma
+
+/// Four waves over each other, from the line `top` to `bottom`. Their sum walks through the tones of `many` inks from `ink` on, again and again: `many` is 1, 2, 4, 8 or 16, and the last tone should go into the first one.
+/// `t` moves the waves, `turn` moves the colors through them (1 is all the way round), `size` is how large a wave is in dots, and `rounds` is how often the colors come in one wave.
+pub fn Stage.plasma(mut s: Stage, top: f32, bottom: f32, t: f32, turn: f32, size: f32, rounds: f32, ink: u32, many: u32) {
+    let f = Field { kind: PLASMA, top: line_of(top), bottom: line_of(bottom), ink, many, ..NO_FIELD }
+    let one = 1.0 / std.f32.max(size, 40.0)
+    f.numbers[0] = one
+    f.numbers[1] = t * 0.11 % 1.0
+    f.numbers[2] = t * 0.073 % 1.0
+    f.numbers[3] = t * 0.051 % 1.0
+    f.numbers[4] = t * 0.137 % 1.0
+    f.numbers[5] = 512.0 + std.f32.sin(t * 0.31) * 420.0
+    f.numbers[6] = 384.0 + std.f32.cos(t * 0.23) * 330.0
+    f.numbers[7] = rounds * (many * 16).to_f32() * 0.25
+    f.numbers[8] = (turn % 1.0 + 1.0) * (many * 16).to_f32() + 64.0 * (many * 16).to_f32()
+    s.put_field(f)
+}
+
+@overflow(wrap) fn Stage.draw_plasma(s: Stage, f: Field, top: i32, mut px: [u32]) {
+    // The waves are smooth, so one value for each corner of 8 by 8 dots is enough.
+    let above = plasma_line(f, top.to_f32())
+    let below = plasma_line(f, (top + 8).to_f32())
+    let grain = std.simd.f32x8.splat(s.grain)
+    let mask = std.simd.i32x8.splat((f.many * 16 - 1).to_i32())
+    let base = std.simd.i32x8.splat((f.ink * 16).to_i32())
+    let steps = std.simd.i32x8.to_f32(std.simd.i32x8.from_array(LANES_I)) * std.simd.f32x8.splat(0.125)
+    for y in std.num.max(f.top, top)..std.num.min(f.bottom, top + 8) {
+        let row = (y - top).to_u64()
+        let down = row.to_f32() * 0.125
+        let spots = grain * std.simd.f32x8.load_slice(SPOTS, row * 8)
+        let left = above[0] + (below[0] - above[0]) * down
+        for group in 0..WIDE / 8 {
+            let right = above[group + 1] + (below[group + 1] - above[group + 1]) * down
+            let value = std.simd.f32x8.splat(left) + std.simd.f32x8.splat(right - left) * steps + spots
+            std.simd.u32x8.store_slice(s.colors((std.simd.f32x8.to_i32(value) & mask) + base), mut px, row * WIDE + group * 8)
+            left = right
+        }
+    }
+}
+
+/// The value at each eighth dot of a line, and at its end.
+fn plasma_line(f: Field, y: f32) -> [f32; 136] {
+    let out = [0f32; 136]
+    let n = f.numbers
+    let one = std.simd.f32x8.splat(n[0])
+    let across = wave(std.simd.f32x8.splat(y * n[0] * 0.83 - n[2]))
+    let dy = std.simd.f32x8.splat((y - n[6]) * (y - n[6]))
+    for group in 0..17 {
+        let x = std.simd.i32x8.to_f32((std.simd.i32x8.splat((group * 8).to_i32()) + std.simd.i32x8.from_array(LANES_I)) << 3)
+        let far = x - std.simd.f32x8.splat(n[5])
+        let ring = std.simd.f32x8.sqrt(far * far + dy)
+        let sum = wave(x * one + std.simd.f32x8.splat(n[1])) + across + wave((x + std.simd.f32x8.splat(y)) * one * std.simd.f32x8.splat(0.61) + std.simd.f32x8.splat(n[3])) + wave(ring * one * std.simd.f32x8.splat(1.3) - std.simd.f32x8.splat(n[4]))
+        std.simd.f32x8.store_slice(sum * std.simd.f32x8.splat(n[7]) + std.simd.f32x8.splat(n[8]), mut out, group * 8)
+    }
+    out
+}
+
+// ---------------------------------------------------------------- Blobs
+
+/// A drop: where its middle is on the screen, and how far it reaches.
+@repr(C) @derive(Copy)
+pub struct Blob { pub x: f32, pub y: f32, pub radius: f32 }
+
+/// Drops of something liquid that flow into each other when they come near. At most 30. The ink gives the tones, and `shine` how bright the spot of the sun on them is, from 0 to 1.
+/// The edge that one sees is at about 0.7 of the radius of a drop that is alone.
+pub fn Stage.blobs(mut s: Stage, all: [Blob], ink: u32, shine: f32) {
+    let f = Field { kind: BLOBS, top: 768, bottom: 0, ink, many: 0, ..NO_FIELD }
+    f.numbers[0] = s.sun.x
+    f.numbers[1] = s.sun.y
+    f.numbers[2] = -s.sun.z
+    f.numbers[3] = shine
+    for b in all {
+        if f.many >= 30 || b.radius < 1.0 { continue }
+        let i = (6 + f.many * 3).to_u64()
+        f.numbers[i] = b.x
+        f.numbers[i + 1] = b.y
+        f.numbers[i + 2] = 1.0 / b.radius
+        f.top = std.num.min(f.top, line_of(b.y - b.radius))
+        f.bottom = std.num.max(f.bottom, line_of(b.y + b.radius + 1.0))
+        f.many = f.many + 1
+    }
+    s.put_field(f)
+}
+
+@overflow(wrap) fn Stage.draw_blobs(s: Stage, f: Field, top: i32, mut px: [u32]) {
+    let ink = std.simd.i32x8.splat((f.ink & 255).to_i32() * 16)
+    let grain = std.simd.f32x8.splat(s.grain)
+    let (zero, one) = (std.simd.f32x8.splat(0.0), std.simd.f32x8.splat(1.0))
+    let n = f.numbers
+    let sums = [0f32; 1024]
+    let (along, down) = ([0f32; 1024], [0f32; 1024])
+    for y in std.num.max(f.top, top)..std.num.min(f.bottom, top + 8) {
+        let (from, to) = (128u64, 0u64)
+        for i in 0..f.many.to_u64() {
+            let (x, over) = (n[6 + i * 3], n[8 + i * 3])
+            let dy = (y.to_f32() + 0.5 - n[7 + i * 3]) * over
+            let left = 1.0 - dy * dy
+            if left <= 0.0 { continue }
+            let half = std.f32.sqrt(left) / over
+            let first = (std.f32.clamp(x - half, 0.0, 1023.0) / 8.0).to_u64()
+            let last = (std.f32.clamp(x + half, 0.0, 1023.0) / 8.0).to_u64() + 1
+            from = std.num.min(from, first)
+            to = std.num.max(to, last)
+            for group in first..last {
+                let at = group * 8
+                let dx = (std.simd.i32x8.to_f32(std.simd.i32x8.splat(at.to_i32()) + std.simd.i32x8.from_array(LANES_I)) + std.simd.f32x8.splat(0.5 - x)) * std.simd.f32x8.splat(over)
+                let w = std.simd.f32x8.max(std.simd.f32x8.splat(left) - dx * dx, zero)
+                std.simd.f32x8.store_slice(std.simd.f32x8.load_slice(sums, at) + w * w, mut sums, at)
+                std.simd.f32x8.store_slice(std.simd.f32x8.load_slice(along, at) + w * dx, mut along, at)
+                std.simd.f32x8.store_slice(std.simd.f32x8.load_slice(down, at) + w * std.simd.f32x8.splat(dy), mut down, at)
+            }
+        }
+        let row = (y - top).to_u64() * WIDE
+        let spots = grain * std.simd.f32x8.load_slice(SPOTS, (y & 7).to_u64() * 8)
+        for group in from..to {
+            let at = group * 8
+            let above = std.simd.f32x8.load_slice(sums, at) - std.simd.f32x8.splat(0.25)
+            let (nx, ny) = (std.simd.f32x8.load_slice(along, at), std.simd.f32x8.load_slice(down, at))
+            // Empty for the next line.
+            std.simd.f32x8.store_slice(zero, mut sums, at)
+            std.simd.f32x8.store_slice(zero, mut along, at)
+            std.simd.f32x8.store_slice(zero, mut down, at)
+            let part = std.simd.f32x8.to_u32(std.simd.f32x8.clamp(above * std.simd.f32x8.splat(36.0), 0.0, 1.0) * std.simd.f32x8.splat(256.0))
+            if std.simd.u32x8.reduce_max(part) == 0 { continue }
+            // The way that the skin looks at this dot.
+            let nz = std.simd.f32x8.max(above, zero) * std.simd.f32x8.splat(1.1)
+            let long = std.simd.f32x8.sqrt(nx * nx + ny * ny + nz * nz + std.simd.f32x8.splat(0.0001))
+            let face = std.simd.f32x8.max((nx * std.simd.f32x8.splat(n[0]) + ny * std.simd.f32x8.splat(n[1]) + nz * std.simd.f32x8.splat(n[2])) / long, zero)
+            let rim = one - std.simd.f32x8.min(nz / long, one)
+            let two = face * face
+            let spot = two * two * two
+            let light = std.simd.f32x8.splat(1.0) + face * std.simd.f32x8.splat(6.0) + spot * spot * std.simd.f32x8.splat(11.0 * n[3]) + rim * rim * std.simd.f32x8.splat(5.0)
+            let color = s.colors(tones(light + spots) | ink)
+            std.simd.u32x8.store_slice(lay(std.simd.u32x8.load_slice(px, row + at), color, part, false), mut px, row + at)
+        }
+    }
+}
+
+// ---------------------------------------------------------------- Floor
+
+/// A floor, or a ceiling, that goes to the horizon, with a drawing that comes again and again. This is mode 7, as consoles had it.
+@repr(C) @derive(Copy)
+pub struct Floor {
+    /// Where the eye is over the floor, how high it is, and the way it looks: 0 is along `z`.
+    pub x: f32, pub z: f32, pub high: f32, pub turn: f32,
+    /// The line of the horizon. A floor goes from there down, and a ceiling up.
+    pub horizon: f32, pub ceiling: bool,
+    /// 0 is a floor that goes to the horizon. Else the eye hangs above it, and this is how flat it lies: 1 is seen from straight above. The place of the eye is then at the line `horizon`, and `high` still says how far away it is.
+    pub flat: f32,
+    /// How far one can see. The floor is dark there.
+    pub far: f32,
+    /// The drawing: where it begins in the art, its size as with a board, and how many of its dots are 1 long.
+    pub art: u32, pub wide_bits: u32, pub high_bits: u32, pub fine: f32,
+    /// This number is added to the inks of the drawing.
+    pub ink: u32, pub light: f32,
+}
+
+/// The floor uses the zoom of the stage, so solid things stand on it when the eye of the stage has the same place.
+pub fn Stage.floor(mut s: Stage, w: Floor) {
+    let f = Field { kind: FLOOR, top: if w.ceiling || w.flat > 0.0 { 0 } else { line_of(w.horizon + 1.0) }, bottom: if w.ceiling { line_of(w.horizon) } else { 768 }, ink: w.ink, many: 0, art: w.art, wide_bits: w.wide_bits, high_bits: w.high_bits, ..NO_FIELD }
+    let (sin, cos) = std.f32.sin_cos(w.turn)
+    let (wide, high) = ((1u32 << w.wide_bits).to_f32(), (1u32 << w.high_bits).to_f32())
+    // Always more than 0, so that a cut to whole numbers goes one way.
+    f.numbers[0] = (w.x * w.fine) % wide + wide
+    f.numbers[1] = (w.z * w.fine) % high + high
+    f.numbers[2] = sin * w.fine
+    f.numbers[3] = cos * w.fine
+    f.numbers[4] = w.high * s.zoom
+    f.numbers[5] = w.horizon
+    f.numbers[6] = s.zoom
+    f.numbers[7] = std.f32.max(w.far, 0.1)
+    f.numbers[8] = w.light
+    f.numbers[9] = w.flat
+    s.put_field(f)
+}
+
+@overflow(wrap) fn Stage.draw_floor(s: Stage, f: Field, top: i32, art: [u8], mut px: [u32]) {
+    let from = f.art.to_u64()
+    let size = 1u64 << (f.wide_bits + f.high_bits).to_u64()
+    if from + size > art.len() { return }
+    let sheet = art[from..from + size]
+    let n = f.numbers
+    let u_mask = std.simd.i32x8.splat((1i32 << f.wide_bits.to_i32()) - 1)
+    let v_mask = std.simd.i32x8.splat((1i32 << f.high_bits.to_i32()) - 1)
+    for y in std.num.max(f.top, top)..std.num.min(f.bottom, top + 8) {
+        let below = y.to_f32() + 0.5 - n[5]
+        let hangs = n[9] > 0.0
+        // How far away the line is, and how far along the way of the eye.
+        let far = if hangs { n[4] / n[6] } else { n[4] / std.f32.max(std.f32.abs(below), 0.5) }
+        let along = if hangs { -below * far / (n[6] * n[9]) } else { far }
+        let light = std.f32.clamp(1.0 - far / n[7], 0.0, 1.0) * n[8] * 15.0
+        let tone = tones(std.simd.f32x8.splat(light) + std.simd.f32x8.splat(s.grain) * std.simd.f32x8.load_slice(SPOTS, (y & 7).to_u64() * 8))
+        // The place of the first dot, and the way from one dot to the next one, in 65536 parts of a dot of the drawing.
+        let across = far / n[6]
+        let (u_step, v_step) = (n[3] * across, -n[2] * across)
+        let (u0, v0) = (n[0] + n[2] * along - 511.5 * u_step, n[1] + n[3] * along - 511.5 * v_step)
+        let (u, v) = (parts(u0), parts(v0))
+        let (du, dv) = ((u_step * 65536.0).to_i32(), (v_step * 65536.0).to_i32())
+        let lanes = std.simd.i32x8.from_array(LANES_I)
+        let us = std.simd.i32x8.splat(u) + lanes * std.simd.i32x8.splat(du)
+        let vs = std.simd.i32x8.splat(v) + lanes * std.simd.i32x8.splat(dv)
+        let (u_next, v_next) = (std.simd.i32x8.splat(du * 8), std.simd.i32x8.splat(dv * 8))
+        let row = (y - top).to_u64() * WIDE
+        for group in 0..WIDE / 8 {
+            let at = std.simd.i32x8.to_array((((vs >> 16) & v_mask) << f.wide_bits.to_i32()) | ((us >> 16) & u_mask))
+            let bytes = std.simd.i32x8.from_array([
+                sheet[at[0].to_u64()].to_i32(), sheet[at[1].to_u64()].to_i32(), sheet[at[2].to_u64()].to_i32(), sheet[at[3].to_u64()].to_i32(),
+                sheet[at[4].to_u64()].to_i32(), sheet[at[5].to_u64()].to_i32(), sheet[at[6].to_u64()].to_i32(), sheet[at[7].to_u64()].to_i32(),
+            ])
+            std.simd.u32x8.store_slice(s.dots(bytes, f.ink, tone), mut px, row + group * 8)
+            us = us + u_next
+            vs = vs + v_next
+        }
+    }
+}
+
+/// 65536 parts of a number. Only the low bits count, because the drawing comes again.
+fn parts(value: f32) -> i32 {
+    let around = value - std.f32.floor(value / 4096.0) * 4096.0
+    (around * 65536.0).to_i32()
+}
+
+// ---------------------------------------------------------------- Lattice
+
+/// A ball out of a net of holes, with a light in it, in the place `at` of the screen. No triangle is in it: a ray looks for the skin from each second dot (ray marching).
+/// `turn` and `nod` turn it, `fine` is how many holes it has (4 to 12), `open` how thin the net is from 0 to 1, `heart` how large the light in it is from 0 to 1. The net has the ink `ink`, and the light the ink after it.
+pub fn Stage.lattice(mut s: Stage, x: f32, y: f32, radius: f32, turn: f32, nod: f32, fine: f32, open: f32, heart: f32, ink: u32) {
+    if radius < 4.0 { return }
+    let f = Field { kind: LATTICE, top: line_of(y - radius), bottom: line_of(y + radius + 1.0), ink, ..NO_FIELD }
+    let at = Place.at(0.0, 0.0, 0.0).nod(nod).turn(turn)
+    let numbers = [x, y, radius, at.right.x, at.right.y, at.right.z, at.down.x, at.down.y, at.down.z, at.away.x, at.away.y, at.away.z, fine * 0.15915494, std.f32.clamp(1.0 - open, 0.0, 1.0) * 1.1, heart, s.sun.x, s.sun.y, s.sun.z]
+    for i in 0..18 { f.numbers[i] = numbers[i] }
+    s.put_field(f)
+}
+
+/// How many steps a ray takes at most.
+const MARCH: u32 = 18
+
+@overflow(wrap) fn Stage.draw_lattice(s: Stage, f: Field, top: i32, mut px: [u32]) {
+    let n = f.numbers
+    let over = 1.0 / n[2]
+    let half = std.simd.f32x8.splat(0.5)
+    let (zero, one) = (std.simd.f32x8.splat(0.0), std.simd.f32x8.splat(1.0))
+    let fine = std.simd.f32x8.splat(n[12])
+    let quarter = std.simd.f32x8.splat(0.25)
+    let thick = std.simd.f32x8.splat(n[13])
+    // How far a step may go for each unit of the net: less than its real steepness allows.
+    let pace = std.simd.f32x8.splat(0.115 / n[12])
+    let (ax, ay, az) = (std.simd.f32x8.splat(n[9]), std.simd.f32x8.splat(n[10]), std.simd.f32x8.splat(n[11]))
+    let ink = std.simd.i32x8.splat((f.ink & 255).to_i32() * 16)
+    let heart = std.simd.f32x8.splat(n[14] * n[14])
+    // The sun as the ball sees it.
+    let sun = [n[3] * n[15] + n[6] * n[16] + n[9] * n[17], n[4] * n[15] + n[7] * n[16] + n[10] * n[17], n[5] * n[15] + n[8] * n[16] + n[11] * n[17]]
+    for pair in 0u64..4 {
+        let y = top + (pair * 2).to_i32()
+        if y + 1 < f.top || y >= f.bottom { continue }
+        let sy = (y.to_f32() + 1.0 - n[1]) * over
+        let left = 1.0 - sy * sy
+        if left <= 0.0 { continue }
+        let reach = std.f32.sqrt(left) * n[2]
+        let first = (std.f32.clamp(n[0] - reach, 0.0, 1023.0) / 16.0).to_u64()
+        let last = (std.f32.clamp(n[0] + reach, 0.0, 1023.0) / 16.0).to_u64() + 1
+        for group in first..last {
+            let sx = ((std.simd.i32x8.to_f32((std.simd.i32x8.splat((group * 8).to_i32()) + std.simd.i32x8.from_array(LANES_I)) << 1)) + std.simd.f32x8.splat(1.0 - n[0])) * std.simd.f32x8.splat(over)
+            let flat = sx * sx + std.simd.f32x8.splat(sy * sy)
+            let inside = flat < one
+            if std.simd.boolx8.bitmask(inside) == 0 { continue }
+            let deep = std.simd.f32x8.sqrt(std.simd.f32x8.max(one - flat, zero))
+            // Where the ray goes in, and where it ends: at the heart, or at the other side.
+            let hits = flat < heart
+            let end = std.simd.f32x8.select(hits, -std.simd.f32x8.sqrt(std.simd.f32x8.max(heart - flat, zero)), deep)
+            let ox = sx * std.simd.f32x8.splat(n[3]) + std.simd.f32x8.splat(sy * n[6])
+            let oy = sx * std.simd.f32x8.splat(n[4]) + std.simd.f32x8.splat(sy * n[7])
+            let oz = sx * std.simd.f32x8.splat(n[5]) + std.simd.f32x8.splat(sy * n[8])
+            let t = -deep
+            let found = inside & (one < zero)
+            let going = inside
+            let (s1, c1, s2, c2, s3, c3) = (zero, zero, zero, zero, zero, zero)
+            let net = zero
+            for step in 0..MARCH {
+                let (a, b, c) = ((ox + ax * t) * fine, (oy + ay * t) * fine, (oz + az * t) * fine)
+                s1 = wave(a)
+                c1 = wave(a + quarter)
+                s2 = wave(b)
+                c2 = wave(b + quarter)
+                s3 = wave(c)
+                c3 = wave(c + quarter)
+                net = s1 * c2 + s2 * c3 + s3 * c1
+                let far = (std.simd.f32x8.abs(net) - thick) * pace
+                let near = far < std.simd.f32x8.splat(0.004)
+                found = found | (going & near)
+                going = going & (far >= std.simd.f32x8.splat(0.004)) & (t < end)
+                if std.simd.boolx8.bitmask(going) == 0 { break }
+                t = std.simd.f32x8.select(going, t + std.simd.f32x8.max(far, std.simd.f32x8.splat(0.012)), t)
+            }
+            // The net gives its own direction: how it changes along each axis. The outside of the ball is smooth.
+            let side = std.simd.f32x8.select(net > zero, one, -one)
+            let skin = (t + deep) < std.simd.f32x8.splat(0.01)
+            let (px3, py3, pz3) = (ox + ax * t, oy + ay * t, oz + az * t)
+            let nx = std.simd.f32x8.select(skin, px3, side * (c1 * c2 - s3 * s1) * std.simd.f32x8.splat(0.7))
+            let ny = std.simd.f32x8.select(skin, py3, side * (c2 * c3 - s1 * s2) * std.simd.f32x8.splat(0.7))
+            let nz = std.simd.f32x8.select(skin, pz3, side * (c3 * c1 - s2 * s3) * std.simd.f32x8.splat(0.7))
+            let light = std.simd.f32x8.max(nx * std.simd.f32x8.splat(sun[0]) + ny * std.simd.f32x8.splat(sun[1]) + nz * std.simd.f32x8.splat(sun[2]), zero)
+            // Near the heart its light is on the net, from the inside.
+            let r2 = px3 * px3 + py3 * py3 + pz3 * pz3
+            let warm = std.simd.f32x8.max(one - r2 * std.simd.f32x8.splat(1.35), zero)
+            let from_heart = warm > std.simd.f32x8.splat(0.32)
+            let net_tone = (one - (t + one) * half * std.simd.f32x8.splat(0.75)) * (std.simd.f32x8.splat(2.0) + light * std.simd.f32x8.splat(13.0))
+            let warm_tone = warm * std.simd.f32x8.splat(13.0)
+            let heart_tone = std.simd.f32x8.splat(16.0) - flat / std.simd.f32x8.splat(std.f32.max(n[14] * n[14], 0.0001)) * std.simd.f32x8.splat(7.0)
+            // A dark hole where a ray goes through all of the ball.
+            let tone_f = std.simd.f32x8.select(found, std.simd.f32x8.select(from_heart, warm_tone, net_tone), std.simd.f32x8.select(hits, heart_tone, zero))
+            let place = std.simd.i32x8.select(found, std.simd.i32x8.select(from_heart, ink + std.simd.i32x8.splat(16), ink), std.simd.i32x8.select(hits, ink + std.simd.i32x8.splat(16), ink))
+            let (tone_a, place_a, in_a) = (std.simd.f32x8.to_array(tone_f), std.simd.i32x8.to_array(place), std.simd.boolx8.bitmask(inside))
+            for line in 0u64..2 {
+                if y + line.to_i32() < f.top { continue }
+                let row = (pair * 2 + line) * WIDE + group * 16
+                let spots = (pair * 2 + line) * 8
+                for i in 0u64..8 {
+                    if (in_a >> i.to_u32()) & 1 == 0 { continue }
+                    for dot in i * 2..i * 2 + 2 {
+                        let tone = std.f32.clamp(tone_a[i] + s.grain * SPOTS[spots + (dot & 7)] + 0.5, 0.0, 15.0).to_i32()
+                        px[row + dot] = s.inks[((place_a[i] + tone) & 4095).to_u64()]
+                    }
+                }
+            }
+        }
+    }
+}

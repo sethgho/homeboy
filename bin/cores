@@ -1,0 +1,53 @@
+#!/bin/sh
+# Builds the machines for old games as libraries for the handheld, into .toolchain/cores: NES, Super Nintendo, Genesis with Master System and Game Gear, and Game Boy with Color and Advance.
+# They are the libretro cores of other people, in C, each at one fixed commit. Their source is not in our repository. host/retro is the Blood program around them.
+# It installs nothing, and does nothing when all are there. Take a library away to build it again.
+set -eu
+cd "$(dirname "$0")/.."
+root=$PWD/.toolchain
+out=$root/cores
+mkdir -p "$out"
+work=$(mktemp -d "$out/work.XXXXXX")
+trap 'rm -rf "$work"' EXIT
+missing() { [ ! -e "$out/$1.a" ]; }
+missing fceumm || missing snes9x2005 || missing gpgx || missing mgba || exit 0
+ar=$root/usr/lib/llvm-19/bin/llvm-ar
+if [ ! -e "$root/usr/bin/make" ]; then (cd "$work" && apt-get download make > /dev/null && dpkg-deb -x make_*.deb "$root"); fi
+export PATH="$root/usr/bin:$PATH"
+include=$(dirname "$(find "$root/usr/include" -name stdio.h | head -1)")
+# cc NAME [FLAG...]: the compiler for the handheld.
+cc() {
+  file=$work/cc-$1; shift
+  printf '#!/bin/sh\nexec clang-19 --target=aarch64-linux-musl -mcpu=cortex-a53 -nostdinc -isystem %s -isystem %s -w -ffunction-sections -fdata-sections %s "$@"\n' "$include" "$(clang-19 -print-resource-dir)/include" "$*" > "$file"
+  chmod +x "$file"; echo "$file"
+}
+# source NAME REPOSITORY COMMIT
+source() {
+  mkdir "$work/$1"; cd "$work/$1"
+  git init -q; git fetch -q --depth 1 "https://github.com/libretro/$2" "$3"; git checkout -q FETCH_HEAD
+}
+pack() { find "$work/$1" -name '*.o' | sort | xargs "$ar" rcs "$out/$1.a.new"; mv "$out/$1.a.new" "$out/$1.a"; echo "$1 is built"; }
+# with_make NAME REPOSITORY COMMIT FLAG [ARGUMENT OF make...]
+with_make() {
+  missing "$1" || return 0
+  name=$1 compiler=$(cc "$1" "$4"); source "$1" "$2" "$3"; shift 4
+  # The step that links a shared library does nothing: we want the objects.
+  make "$@" platform=unix CC="$compiler" AR="$ar" LD=true -j4 > "$work/$name.log" 2>&1 || { tail -20 "$work/$name.log" >&2; return 1; }
+  pack "$name"
+}
+# mGBA wants cmake, so we name its parts.
+game_boy() {
+  missing mgba || return 0
+  compiler=$(cc mgba -O3 -std=gnu11 -D__LIBRETRO__ -D_GNU_SOURCE -DHAVE_NO_LANGEXTRA -DCOLOR_16_BIT -DCOLOR_5_6_5 -DDISABLE_THREADING -DMGBA_STANDALONE -DENABLE_VFS -DENABLE_VFS_FD -DENABLE_DIRECTORIES -DMINIMAL_CORE=2 -DM_CORE_GB -DM_CORE_GBA -DM_PI=3.14159265358979323846 -DHAVE_STRDUP -DHAVE_STRNDUP -DHAVE_LOCALE -DHAVE_LOCALTIME_R -DHAVE_STRTOF_L -Iinclude -Isrc -Isrc/third-party/inih)
+  source mgba mgba 0756cfb071bf1031b60777cfa02efa360a015c32
+  sed 's/${GIT_REV}/0/; s/${[A-Z_]*}/mgba/' src/core/version.c.in > src/core/version.c
+  ls src/arm/*.c src/core/*.c src/gb/*.c src/gb/*/*.c src/gba/*.c src/gba/*/*.c src/sm83/*.c src/util/*.c src/util/vfs/*.c src/platform/libretro/*.c src/third-party/inih/*.c |
+    grep -vE '/(debugger|test|extra)/|/core/(scripting|library|mem-search|rewind|input|thread)\.c|util/(audio-resampler|interpolator|gui|png-io|sfo|geometry|elf-read)\.c|vfs-(zip|lzma|devlist|file)\.c|scripting|/gui' |
+    xargs -P 4 -I{} "$compiler" -c {} -o {}.o
+  pack mgba
+}
+(with_make fceumm libretro-fceumm c670bbff806866eb12e34ff7cc8760bf03a86409 -DHAVE_NO_LANGEXTRA -f Makefile.libretro) & a=$!
+(with_make snes9x2005 snes9x2005 a79dfe9047e7fec58808aefe48ad2bf499c7af11 "") & b=$!
+(with_make gpgx Genesis-Plus-GX 51348f65738b0c75f4b8b4488fbc67645e3769af -DHAVE_NO_LANGEXTRA -f Makefile.libretro HAVE_CHD=0 HAVE_CDROM=0) & c=$!
+(game_boy) & d=$!
+for one in $a $b $c $d; do wait "$one"; done

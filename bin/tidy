@@ -1,0 +1,24 @@
+#!/bin/sh
+# Frees what a build can make again, because the compiler throws nothing away. In five days it filled the disk four times.
+# bin/own calls it, so each build of a cart does, and it works one time in half an hour. A store of a cart goes when nobody built that cart for two hours: the next build takes some seconds longer.
+# bin/tidy now: all stores of this folder go, also the one of `blood test`. bin/test calls it at its end in a worktree, where the next test is often the last one.
+set -u
+cd "$(dirname "$0")/.."
+export PATH="$HOME/.blood/bin:$PATH"
+idle=120
+mkdir -p build/own
+if [ "${1:-}" = now ]; then idle=0
+elif [ -n "$(find build/tidied -mmin -30 2> /dev/null)" ]; then exit 0; fi
+: > build/tidied
+for store in build/own/*/.blood; do
+  [ -d "$store" ] || continue
+  name=$(basename "$(dirname "$store")")
+  [ "$idle" = 0 ] || [ -z "$(find "$store" -type f -mmin "-$idle" | head -n 1)" ] || continue
+  # A build of this cart has its lock, and then the store stays.
+  flock -n "build/own/$name.lock" rm -rf "$store" || true
+done
+[ "$idle" != 0 ] || rm -rf .blood
+# What a test left that somebody ran alone, or that was cut off.
+find /tmp -maxdepth 1 -user "$(id -un)" -mmin +180 -regextype posix-extended -regex '/tmp/(ht|guard|crib|talk|hands|menus|ears|builders|blue|visit|deploy|health|store|waits|wifi)-[A-Za-z0-9]{6}' -exec rm -rf {} + 2> /dev/null
+# This one is for all folders together. The compiler takes its own lock for it.
+blood cache prune --max-gb 1 > /dev/null 2>&1 || true

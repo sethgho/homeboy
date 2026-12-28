@@ -1,0 +1,24 @@
+#!/bin/sh
+# Makes a card for a handheld with no cable: `bin/card <folder>`, where the folder is an empty card (exFAT or FAT32) in a card reader of this machine. Then the card goes into the handheld, and it starts with our menu, on the home Wi-Fi.
+# For a card that is lost or broken. The card has the keys on it, so it is only for our two handhelds. It is good for each of them.
+set -eu
+cd "$(dirname "$0")/.."
+card=${1:-}
+[ -d "$card" ] || { echo "bin/card, and the folder of the card"; exit 2; }
+[ ! -e "$card/homeboy" ] || { echo "there is a homeboy on this card already"; exit 1; }
+state=${CRIB_HOME:-$HOME/.local/state/homeboy-crib}
+# The two handhelds have one key for what they send each other. The crib has it from `bin/crib link`.
+for name in key link-key wifi; do [ -s "$state/$name" ] || { echo "the crib has no $name"; exit 1; }; done
+umask 077
+work=$(mktemp -d); trap 'rm -rf "$work"' EXIT
+tar xzf build/handheld.tgz -C "$work"
+sha256sum build/handheld.tgz | cut -c1-64 > "$work/handheld/version"
+home=$card/homeboy
+mkdir -p "$home/shelf" "$home/older" "$home/kept" "$home/ears" "$card/System/starts"
+cp build/handheld/carts/*.run "$home/shelf/"
+cp -r "$work/handheld" "$home/programs"
+cp "$work/handheld/starter.sh" "$card/System/starts/homeboy.sh"
+cp "$state/link-key" "$home/key"; cp "$state/key" "$home/crib-key"; cp "$state/wifi" "$home/wifi"
+[ ! -s .toolchain/ears/hear ] || cp .toolchain/ears/* "$home/ears/"
+sync
+echo "the card is ready. The older versions of games come at the first visit, and the best scores begin again"

@@ -1,0 +1,192 @@
+/// What is in one picture of a game in three dimensions that the graphics chip draws. It is only a list. A game fills it in for each picture, and the host draws it, so a game never calls the chip.
+/// Places are those of `stage`: `x` to the right, `y` down, `z` away, and 1 is a metre. The sets, the bodies and the clips are numbers that the workshop gives (`pack.blood` of the cart).
+/// What it may cost is in docs/three-d-on-the-chip.md.
+namespace scene
+
+pub const UPRIGHT: u32 = 256
+pub const SETS: u64 = 128
+pub const BODIES: u64 = 8
+pub const SPARKS: u64 = 2
+pub const PUFFS: u64 = 256
+
+/// A thing that does not bend, or a whole room. `light` is how bright a part of it is that shines by itself, and 1 is as the workshop made it.
+/// With `held` it is in the hand of a body: 1 is the first body of this picture, and `at` begins at its grip then. With UPRIGHT more it does not turn with the hand, as a lantern that hangs from it.
+@repr(C) @derive(Copy) pub struct Set { pub number: u32, pub at: stage.Place, pub light: f32, pub held: u32 }
+
+/// How much a body does of one clip, and how many seconds it is into it.
+@repr(C) @derive(Copy) pub struct Move { pub clip: u32, pub time: f32, pub much: f32 }
+pub const STILL: Move = Move { clip: 0, time: 0.0, much: 0.0 }
+
+/// A figure. It does up to four clips at one time, each as much as it says: the host makes the whole of it 1.
+/// The same clips and times give the same pose, so the pose is no part of the rules. `jaw` is how far its mouth is open, up to 1, and `light` is some light of its own on it: 0 is right for nearly all.
+@repr(C) @derive(Copy) pub struct Body { pub number: u32, pub at: stage.Place, pub moves: [Move; 4], pub jaw: f32, pub light: f32 }
+/// A body that is part of the way from one clip to another.
+pub fn Body.two(number: u32, at: stage.Place, one: Move, two: Move) -> Body { Body { number, at, moves: [one, two, STILL, STILL], jaw: 0.0, light: 0.0 } }
+
+/// A small light with no shadow that is there for a while: a fire, or a shot. It is out at `far` metres, and walls do not stop it.
+@repr(C) @derive(Copy) pub struct Spark { pub at: stage.Vec3, pub far: f32, pub color: stage.Vec3 }
+
+/// A soft spot in the air that always looks at the eye: a flame, a drop of rain, a spark, some blood. It goes from `at` to `to`, and is round when both are the same. `color` is what it adds as the screen shows it, up to 1, and `cover` is how much it hides of what is behind it.
+@repr(C) @derive(Copy) pub struct Puff { pub at: stage.Vec3, pub to: stage.Vec3, pub wide: f32, pub color: stage.Vec3, pub cover: f32 }
+
+/// One flat piece of a house that the game makes itself: walls, floors, ceilings and what is made of boards. It begins at `at` and goes along two sides, and one sees it from where `along` goes to the right and `up` goes up.
+/// `left` and `top` say where it begins in the drawing of its surface, and `wide` and `high` how much of it is there. `cell` is the piece of the house that it belongs to: the faces of one cell come one after the other. `light` makes it brighter or darker, and with `casts` 1 it stops the light of the lamp.
+@repr(C) @derive(Copy) pub struct Face { pub at: stage.Vec3, pub along: stage.Vec3, pub up: stage.Vec3, pub left: f32, pub top: f32, pub wide: f32, pub high: f32, pub surface: u32, pub cell: u32, pub light: f32, pub casts: u32 }
+
+/// The light that stands still at one point of the house, seen from above. `x`, `y` and `high` say from where most of it comes: how far to the east and to the south, and how high above the floor. `open` is how much of it gets into the corner here, up to 1.
+@repr(C) @derive(Copy) pub struct Point { pub color: stage.Vec3, pub x: f32, pub y: f32, pub high: f32, pub open: f32 }
+
+/// What `cart_build` made: how many faces, how many points of light from west to east and from north to south, and how many metres lie between two of them. The first point is half of that from the corner, which is at 0, 0. `across` is how many cells the house has from west to east; a cell is a metre.
+@repr(C) @derive(Copy) pub struct Plan { pub faces: u32, pub wide: u32, pub deep: u32, pub step: f32, pub across: u32 }
+pub const FACES: u64 = 16383
+pub const POINTS: u64 = 65536
+pub const CELLS: u64 = 4096
+
+/// The one lamp that moves and throws a shadow, up to 7 metres. `full` and `none` are the cosines where its cone begins to fade and where it is out. The cone is at most 68 degrees from its middle to where it is out (`none` 0.37). `dust` is how much of its light hangs in the air, and 1 is a dusty cellar. With `held` it is in the hand of a body, as a set is.
+@repr(C) @derive(Copy) pub struct Lamp { pub on: bool, pub at: stage.Vec3, pub to: stage.Vec3, pub color: stage.Vec3, pub full: f32, pub none: f32, pub dust: f32, pub held: u32 }
+
+/// The two paces: 60 pictures in a second, or 30 that have more in them. The number is how many beats of the panel a picture has, and how many steps of the rules belong to it. So the rules run 60 times a second at both.
+/// A game says it one time and stays there.
+pub const SIXTY: u32 = 1
+pub const THIRTY: u32 = 2
+
+@repr(C) @derive(Copy)
+pub struct Scene {
+    pub pace: u32,
+    pub eye: stage.Place,
+    /// The eye sees 30 metres. `zoom` is half of what it sees from top to bottom, one metre away. 0.52 is a room, and 0.7 is wide.
+    pub zoom: f32,
+    pub lamp: Lamp,
+    pub sets: [Set; 128], pub many_sets: u32,
+    pub bodies: [Body; 8], pub many_bodies: u32,
+    pub sparks: [Spark; 2], pub many_sparks: u32,
+    pub puffs: [Puff; 256], pub many_puffs: u32,
+    /// The number of the house that the game made itself, or 0. When it is another one, the host asks `cart_build` for it. `seen` has one bit for each cell that one sees.
+    pub house: u32, pub seen: [u32; 128],
+    /// In a house, one's own eyes find a little in the dark: the light that they have near by, and how far it goes.
+    pub sight: stage.Vec3, pub sight_far: f32,
+    /// So many dots above and below stay black, as in a film, and the chip draws nothing there.
+    pub bars: u32,
+    /// How many dots a house gets, from 0.5 to 1: 0.8 is 819 by 614, and the chip makes it as large as the panel. The dots of the panel are so small that one hardly sees it, and it is a third less work. The flat things in front stay sharp.
+    pub fine: f32,
+    /// 0, or how many dots of the panel each dot of the picture has on a side, with hard edges and few colors: 3 is 341 by 256, as on the machines with 32 bits. Then `fine` does not count. The flat things in front stay sharp.
+    pub chunk: u32,
+    /// An impact frame, as in a drawn fight: 1 makes all that is light `stark_ink` and all else black, and 2 the other way round. 0 is none. Only a house has it. The chip shows at most three in a second, and leaves the rest out: see `Flashes`.
+    pub stark: u32, pub stark_ink: stage.Vec3,
+    /// How much of a house is lost in black, up to 1.
+    pub fade: f32,
+    /// How many things did not fit since the start. The right number is 0.
+    pub lost: u32,
+}
+
+const NOWHERE: stage.Vec3 = stage.Vec3 { x: 0.0, y: 0.0, z: 0.0 }
+const NO_LAMP: Lamp = Lamp { on: false, at: NOWHERE, to: NOWHERE, color: NOWHERE, full: 0.0, none: 0.0, dust: 0.0, held: 0 }
+
+pub fn Scene.new() -> Scene {
+    let at = stage.Place.at(0.0, 0.0, 0.0)
+    Scene {
+        pace: SIXTY, eye: at, zoom: 0.52, lamp: NO_LAMP, lost: 0, many_sets: 0, many_bodies: 0, many_sparks: 0, many_puffs: 0,
+        sets: [Set { number: 0, at, light: 1.0, held: 0 }; 128], bodies: [Body.two(0, at, STILL, STILL); 8],
+        sparks: [Spark { at: NOWHERE, far: 0.0, color: NOWHERE }; 2], puffs: [Puff { at: NOWHERE, to: NOWHERE, wide: 0.0, color: NOWHERE, cover: 0.0 }; 256],
+        house: 0, seen: [0; 128], sight: NOWHERE, sight_far: 1.0, bars: 0, fine: 1.0, chunk: 0, stark: 0, stark_ink: stage.Vec3 { x: 1.0, y: 1.0, z: 1.0 }, fade: 0.0,
+    }
+}
+
+/// The host does this before each picture. The pace stays.
+pub fn Scene.clear(mut s: Scene) {
+    s.many_sets = 0
+    s.many_bodies = 0
+    s.many_sparks = 0
+    s.many_puffs = 0
+    s.seen = [0; 128]
+    s.lamp = NO_LAMP
+}
+
+/// The game sees this cell of its house.
+pub fn Scene.see(mut s: Scene, cell: u32) { let k = (cell / 32).to_u64(); if k < 128 { s.seen[k] = s.seen[k] | (1u32 << (cell % 32)) } }
+pub fn Scene.sees(s: Scene, cell: u32) -> bool { let k = (cell / 32).to_u64(); k < 128 && s.seen[k] & (1u32 << (cell % 32)) != 0 }
+
+pub fn Scene.put(mut s: Scene, number: u32, at: stage.Place) { s.put_set(Set { number, at, light: 1.0, held: 0 }) }
+pub fn Scene.put_set(mut s: Scene, set: Set) {
+    if s.many_sets.to_u64() == SETS { s.lost = s.lost + 1; return }
+    s.sets[s.many_sets.to_u64()] = set
+    s.many_sets = s.many_sets + 1
+}
+
+pub fn Scene.put_spark(mut s: Scene, spark: Spark) {
+    if s.many_sparks.to_u64() == SPARKS { s.lost = s.lost + 1; return }
+    s.sparks[s.many_sparks.to_u64()] = spark
+    s.many_sparks = s.many_sparks + 1
+}
+
+pub fn Scene.puff(mut s: Scene, puff: Puff) {
+    if s.many_puffs.to_u64() == PUFFS { s.lost = s.lost + 1; return }
+    s.puffs[s.many_puffs.to_u64()] = puff
+    s.many_puffs = s.many_puffs + 1
+}
+
+pub fn Scene.put_body(mut s: Scene, body: Body) {
+    if s.many_bodies.to_u64() == BODIES { s.lost = s.lost + 1; return }
+    s.bodies[s.many_bodies.to_u64()] = body
+    s.many_bodies = s.many_bodies + 1
+}
+
+const WIDEST: f32 = 0.37
+/// Longer than any game, and short enough for a whole number.
+const LONGEST: f32 = 1000000.0
+
+/// Makes every number one that the chip can use, whatever a game wrote. The host does this before it draws.
+pub fn Scene.close(mut s: Scene) {
+    s.many_sets = std.num.min(s.many_sets, SETS.to_u32())
+    s.many_bodies = std.num.min(s.many_bodies, BODIES.to_u32())
+    for i in 0..s.many_bodies.to_u64() {
+        let sum: f32 = 0.0
+        for k in 0..4 {
+            let m = s.bodies[i].moves[k]
+            m = Move { clip: m.clip, time: moment(m.time), much: if m.much > 0.0 { std.f32.min(m.much, 1000.0) } else { 0.0 } }
+            s.bodies[i].moves[k] = m
+            sum = sum + m.much
+        }
+        if sum < 0.0001 { s.bodies[i].moves[0].much = 1.0 } else { for k in 0..4 { s.bodies[i].moves[k].much = s.bodies[i].moves[k].much / sum } }
+        s.bodies[i].jaw = std.f32.clamp(s.bodies[i].jaw, 0.0, 1.0)
+    }
+    s.many_sparks = std.num.min(s.many_sparks, SPARKS.to_u32())
+    s.many_puffs = std.num.min(s.many_puffs, PUFFS.to_u32())
+    for i in 0..s.many_sparks.to_u64() { s.sparks[i].far = std.f32.max(s.sparks[i].far, 0.1) }
+    s.fade = std.f32.clamp(s.fade, 0.0, 1.0)
+    s.bars = std.num.min(s.bars, 300)
+    s.fine = std.f32.clamp(s.fine, 0.5, 1.0)
+    s.chunk = std.num.min(s.chunk, 8)
+    s.stark = if s.stark > 2 { 0 } else { s.stark }
+    s.sight_far = std.f32.max(s.sight_far, 0.1)
+    let down = stage.vec(0.0, 1.0, 0.0)
+    if !s.lamp.on { s.lamp = Lamp { on: false, at: NOWHERE, to: down, color: NOWHERE, full: 1.0, none: 0.5, dust: 0.0, held: 0 }; return }
+    if !(s.lamp.to.dot(s.lamp.to) > 0.0001) { s.lamp.to = down }
+    // The chip divides by what lies between the two.
+    s.lamp.none = std.f32.clamp(s.lamp.none, WIDEST, 0.998)
+    s.lamp.full = std.f32.clamp(s.lamp.full, s.lamp.none + 0.001, 1.0)
+}
+
+fn moment(time: f32) -> f32 { if time > 0.0 { std.f32.min(time, LONGEST) } else { 0.0 } }
+
+/// Any number that a game writes becomes one of the two.
+pub fn Scene.beats(s: Scene) -> u32 { if s.pace == THIRTY { THIRTY } else { SIXTY } }
+
+/// Lets at most three impact frames come in a second, whatever a game asks for. More flashes of the whole screen than that can give a person a seizure, and many do not know it of themselves.
+@derive(Copy)
+pub struct Flashes { now: u32, was: u32, last: [u32; 3] }
+
+const A_SECOND: u32 = 60
+
+pub fn new_flashes() -> Flashes { Flashes { now: A_SECOND, was: 0, last: [0; 3] } }
+
+/// What the chip shows of `stark` in a picture that stands for `beats` beats of the panel. From 1 to 2 is a flash too.
+pub fn Flashes.pass(mut f: Flashes, stark: u32, beats: u32) -> u32 {
+    f.now += beats
+    let shows = stark
+    if stark != 0 && stark != f.was {
+        if f.now - f.last[0] < A_SECOND { shows = 0 } else { f.last = [f.last[1], f.last[2], f.now] }
+    }
+    f.was = shows
+    shows
+}

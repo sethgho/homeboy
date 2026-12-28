@@ -1,0 +1,10 @@
+.blood/
+# The games of a home: a repository of its own.
+/carts/
+# The names of the players of a home: bin/home.
+/pkg/players/names.blood
+node_modules/
+build/
+shots/
+.toolchain/
+__pycache__/

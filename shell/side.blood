@@ -1,0 +1,318 @@
+/// The panel at the side. MENU opens it from everywhere: the game stands still behind it, and the talks are in it, the one of the game and the one with Homeboy. HOME opens it with the letters ready.
+namespace shell
+
+/// The rows at the left.
+@repr(C, u32) @derive(Copy, Eq)
+enum Choice { Game, Newer, Update, Save, Load, Again, Homeboy, Settings, Leave, Delete }
+
+@repr(C) @derive(Copy)
+struct Side {
+    row: Choice,
+    /// From 0 for away to 1 for open.
+    slid: f32,
+    /// The player writes: the letters are up.
+    writes: bool,
+    /// The game behind the panel: the one that stands still, or the picked one of the shelf. Zeros when there is none.
+    title: [u8; 16],
+    game: bool,
+    /// The host draws what is behind.
+    picture: bool,
+    /// The version on the shelf when that is newer than the one that stands still, or 0.
+    newer: u32,
+    /// What is new in it, for the bar.
+    newer_news: [u8; 60],
+    /// A new version of the system waits, and what is new in it. Zeros when there is none that a player must know.
+    update: [u8; 60],
+    /// A new version of the system waits, also one that says nothing of itself. It goes in when he leaves the shelf alone.
+    waits: bool,
+    touched_at: u32,
+    /// The new version goes in now, or it is here: what the shelf says of it, and since when.
+    turn: Turn,
+    turn_at: u32,
+    /// What the player can do with a save of his own in an old game.
+    saves: Saves,
+    /// A was pressed on a row that takes something away: the one that loads, the one that starts over, or the one that deletes. It wants A one time more.
+    sure: bool,
+    sure_at: u32,
+}
+
+@repr(C, u32) @derive(Copy, Eq)
+enum Turn { Rests, Works, Done }
+
+/// So long nobody pressed anything on the shelf, and then a new version goes in. It takes some seconds.
+const LEFT_ALONE: u32 = 10000
+/// A version that did not go in is tried again after this.
+const WORKS_AT_MOST: u32 = 60000
+const SAY_DONE: u32 = 15000
+/// An A that comes sooner than this after the first one is of the same thumb, and says no yes.
+const READS_IT: u32 = 600
+
+/// `No`: the game keeps things by itself. `Can`: he can save. `Has`: there is also a save that he can load.
+@repr(C, u32) @derive(Copy, Eq)
+pub enum Saves { No, Can, Has }
+
+fn new_side() -> Side { Side { row: Choice.Homeboy, slid: 0.0, writes: false, title: [0; 16], game: false, picture: false, newer: 0, newer_news: [0; 60], update: [0; 60], waits: false, touched_at: 0, turn: Turn.Rests, turn_at: 0, saves: Saves.No, sure: false, sure_at: 0 } }
+
+/// The game behind the panel must end.
+pub const LEAVE: u32 = 11
+/// The game behind the panel must end, and the version of the shelf begins.
+pub const PLAY_NEWER: u32 = 14
+/// The old game behind the panel goes on, and it makes a save of now or goes back to the last one.
+pub const SAVE_NOW: u32 = 15
+pub const LOAD_SAVE: u32 = 16
+/// The machine of the old game goes off and on.
+pub const START_OVER: u32 = 19
+/// The picked game goes off the shelf. The host keeps its file, so that Homeboy or a friend can bring it back.
+pub const DELETE: u32 = 17
+/// The new version of the system goes in now. A game behind the panel must end first.
+pub const UPDATE: u32 = 18
+
+/// Opens the panel over a game. The host then has the screen until `at_rest`.
+pub fn Shell.open_side(mut s: Shell, now: u32, title: [u8; 16], writes: bool) {
+    // After an old version the games are in the row again.
+    s.leave_versions(now)
+    s.side.title = title
+    s.side.game = true
+    s.side.newer = 0
+    s.side.saves = Saves.No
+    s.open_panel(now, title[0] != 0, writes)
+    // The button is still down, and that press must not close the panel again.
+    s.desk.raw_was = 0xffffffff
+    s.desk.start_was = true
+    s.desk.over = false
+}
+
+/// Over the shelf it is the talk with Homeboy, or the one of the picked game when that has news.
+fn Shell.open_over_shelf(mut s: Shell, now: u32, writes: bool) {
+    s.side.title = s.slot_title(s.pick)
+    s.side.game = false
+    s.open_panel(now, s.count > 0 && s.has_news(s.pick), writes)
+    if s.side.row == Choice.Homeboy && s.has_update() && !s.has_news(HOMEBOY_NEWS) && !writes { s.pick_row(Choice.Update, 0.0) }
+}
+
+fn Shell.open_panel(mut s: Shell, now: u32, game: bool, writes: bool) {
+    s.go_to(now, Room.Side)
+    s.pick_row(if game { Choice.Game } else { Choice.Homeboy }, 0.0)
+    s.talk.ear = Ear.Rests
+    s.talk.back = 0.0
+    s.side.writes = false
+    s.side.sure = false
+    if writes { s.open_letters() }
+    s.side.slid = 0.0
+}
+
+/// The host saw which version of the game is on the shelf, and it is newer than the one behind the panel.
+pub fn Shell.tell_newer(mut s: Shell, label: [u8]) {
+    let slot = plain_slot([0; 16], 0, 0)
+    if !slot.look(label) { return }
+    s.side.newer = slot.version
+    s.side.newer_news = slot.news
+}
+
+/// If a new version of the system waits on the card. `news` says what is new in it, and nothing takes the sign away.
+pub fn Shell.tell_update(mut s: Shell, waits: bool, news: [u8]) {
+    s.side.waits = waits
+    // It still says what came.
+    if s.side.turn == Turn.Done { return }
+    for i in 0..60 { s.side.update[i] = if i < news.len() && i < 59 { news[i] } else { 0 } }
+}
+
+/// This version of the system runs for the first time, and this is new in it.
+pub fn Shell.was_updated(mut s: Shell, now: u32, news: [u8]) {
+    s.side.turn = Turn.Rests
+    s.tell_update(false, news)
+    s.side.turn = Turn.Done
+    s.side.turn_at = now
+}
+
+/// Nobody uses the shelf, so a new version can go in.
+fn Shell.lets_update(s: Shell, now: u32) -> bool { s.side.waits && s.side.turn != Turn.Works && s.at_rest() && s.phase() == 0 && ago(now, s.side.touched_at) >= LEFT_ALONE }
+
+/// The new version goes in, by itself or because he chose it.
+fn Shell.step_update(mut s: Shell, now: u32, pad: u32, todo: u32) -> u32 {
+    if pad != 0 || s.desk.raw & pixels.START != 0 || s.side.touched_at == 0 { s.side.touched_at = now | 1 }
+    let long = ago(now, s.side.turn_at)
+    if s.side.turn == Turn.Done && long >= SAY_DONE {
+        s.side.turn = Turn.Rests
+        s.side.update = [0; 60]
+    }
+    if s.side.turn == Turn.Works && long >= WORKS_AT_MOST {
+        s.side.turn = Turn.Rests
+        s.side.touched_at = now | 1
+    }
+    if todo != UPDATE && !(todo == REST && s.lets_update(now)) { return todo }
+    s.side.turn = Turn.Works
+    s.side.turn_at = now
+    UPDATE
+}
+
+fn Shell.has_update(s: Shell) -> bool { s.side.turn == Turn.Rests && s.side.update[0] != 0 }
+
+/// The host says it after `open_side`, for an old game.
+pub fn Shell.tell_saves(mut s: Shell, saves: Saves) { s.side.saves = saves }
+
+/// The rows that there are now, and how many.
+fn Shell.rows(s: Shell) -> ([Choice; 10], u64) {
+    let out = [Choice.Leave; 10]
+    let count: u64 = 0
+    for row in [Choice.Game, Choice.Newer, Choice.Update, Choice.Save, Choice.Load, Choice.Again, Choice.Homeboy, Choice.Settings, Choice.Leave, Choice.Delete] {
+        let there = match row {
+            Choice.Game => s.side.title[0] != 0,
+            Choice.Newer => s.side.game && s.side.newer != 0,
+            Choice.Update => s.has_update(),
+            Choice.Save | Choice.Again => s.side.game && s.side.saves != Saves.No,
+            Choice.Load => s.side.game && s.side.saves == Saves.Has,
+            Choice.Leave => s.side.game,
+            Choice.Delete => !s.side.game && s.side.title[0] != 0,
+            _ => true,
+        }
+        if there {
+            out[count] = row
+            count = count + 1
+        }
+    }
+    (out, count)
+}
+
+/// The paper shows the talk of the row. The other rows leave it as it is.
+fn Shell.pick_row(mut s: Shell, row: Choice, way: f32) {
+    s.side.row = row
+    s.side.sure = false
+    if row == Choice.Game { s.turn_to(talk_of(s.side.title), way) }
+    if row == Choice.Homeboy { s.turn_to(HOMEBOY, way) }
+}
+
+/// The picture behind the panel is there, and the host draws it.
+pub fn Shell.has_picture(mut s: Shell) { s.side.picture = true }
+
+/// True while the panel is on the screen, also on its way out.
+pub fn Shell.shows_side(s: Shell) -> bool { !s.link.busy() && (s.desk.room == Room.Side || (s.desk.room == Room.Shelf && s.side.slid > 0.0)) }
+
+/// True when no page is open over the shelf or the game.
+pub fn Shell.at_rest(s: Shell) -> bool { s.desk.room == Room.Shelf && s.side.slid == 0.0 }
+
+fn Shell.glide_side(mut s: Shell, now: u32) {
+    let settings = s.desk.room == Room.Settings || s.desk.room == Room.Buttons || s.desk.room == Room.Wifi || s.desk.room == Room.Blue || s.desk.room == Room.News
+    // The settings can come from the panel, which then stays under them, or from the shelf.
+    let open = s.desk.room == Room.Side || (settings && s.side.slid > 0.0)
+    s.side.slid = if s.link.busy() { 0.0 } else { follow(s.side.slid, if open { 1.0 } else { 0.0 }, 0.3) }
+    if s.side.slid < 0.02 && !open {
+        s.side.slid = 0.0
+        s.side.game = false
+        s.side.picture = false
+    }
+    s.talk.rise = follow(s.talk.rise, 0.0, 0.24)
+    s.talk.dots = follow(s.talk.dots, if s.thinks(now) { 1.0 } else { 0.0 }, 0.3)
+}
+
+/// `start` is true when START went up after a press of its own.
+fn Shell.step_side(mut s: Shell, now: u32, pad: u32, press: u32, start: bool) -> u32 {
+    s.talk.news = s.talk.news & ~s.on_paper()
+    let fresh = s.desk.raw & ~s.desk.raw_was
+    s.desk.raw_was = s.desk.raw
+    if fresh & (pixels.MENU | pixels.HOME) != 0 {
+        s.go_to(now, Room.Shelf)
+        return REST
+    }
+    let lean = s.desk.sticks[3]
+    if lean != 0 { s.talk.back = std.f32.clamp(s.talk.back - lean.to_f32() * 0.14, 0.0, std.f32.max(s.talk.high - 560.0, 0.0)) }
+    // What he wrote is still there when he comes back.
+    if pixels.down(press, pixels.SELECT) && s.talk.ear == Ear.Rests {
+        s.go_to(now, Room.Settings)
+        return REST
+    }
+    if s.side.writes { return s.step_talk(now, pad, press, fresh) }
+    if pixels.down(press, pixels.B) {
+        s.go_to(now, Room.Shelf)
+        return REST
+    }
+    let way = s.again(now, pad, press, pixels.DOWN, pixels.UP)
+    if way != 0 {
+        let (rows, count) = s.rows()
+        let at: u64 = 0
+        for i in 0..count { if rows[i] == s.side.row { at = i } }
+        // UP from the first row goes to the last one, but never onto the one that deletes.
+        if way < 0 && at == 0 && rows[count - 1] == Choice.Delete { return REST }
+        s.pick_row(rows[(at + (if way > 0 { 1 } else { count - 1 })) % count], way.to_f32())
+        s.sound.note(0, sound.Shape.Triangle, if way > 0 { 79 } else { 76 }, 45, 35)
+    }
+    let yes = pixels.down(press, pixels.A)
+    if start || (yes && (s.side.row == Choice.Game || s.side.row == Choice.Homeboy)) {
+        s.open_letters()
+        s.sound.note(0, sound.Shape.Triangle, 72, 60, 40)
+        return REST
+    }
+    if !yes { return REST }
+    if (s.side.row == Choice.Load || s.side.row == Choice.Again || s.side.row == Choice.Delete) && (!s.side.sure || ago(now, s.side.sure_at) < READS_IT) {
+        if s.side.sure { return REST }
+        s.side.sure = true
+        s.side.sure_at = now
+        s.sound.note(0, sound.Shape.Triangle, 72, 60, 40)
+        return REST
+    }
+    s.go_to(now, if s.side.row == Choice.Settings { Room.Settings } else { Room.Shelf })
+    match s.side.row { Choice.Leave => LEAVE, Choice.Newer => PLAY_NEWER, Choice.Update => UPDATE, Choice.Save => SAVE_NOW, Choice.Load => LOAD_SAVE, Choice.Again => START_OVER, Choice.Delete => DELETE | (s.pick << 8), _ => REST }
+}
+
+/// The left edge of the paper with the talk.
+const EDGE: f32 = 372.0
+
+fn Shell.draw_side(s: Shell, now: u32, t: f32, mut st: stage.Stage) {
+    let away = 1.0 - s.side.slid
+    st.block(0.0, 0.0, 1024.0, 768.0, stage.with(BLACK).strong(0.78 * s.side.slid))
+    s.draw_rows(-420.0 * away, mut st)
+    // The paper, with an edge in the ink of this handheld.
+    let x = 700.0 * away
+    st.block(x + EDGE, 0.0, 700.0, 768.0, stage.with(MINE))
+    st.block(x + EDGE + 4.0, 0.0, 700.0, 768.0, stage.with(SHEET).lit(0.5))
+    s.draw_talk(now, t, x, mut st)
+    // The bar with the keys is over the paper.
+    let y = 60.0 * away
+    draw_bar(y, mut st)
+    if s.side.writes { return s.draw_writing_keys(KEYS_AT + y, mut st) }
+    let words = match s.side.row { Choice.Game | Choice.Homeboy => "WRITE", Choice.Settings => "OPEN", Choice.Newer => "PLAY IT", Choice.Update => "UPDATE", Choice.Save => "SAVE", Choice.Load => "LOAD", Choice.Again => "START OVER", Choice.Leave => "LEAVE", Choice.Delete => "DELETE" }
+    let next = key_at(mut st, 28.0, KEYS_AT + y, "A", words, true)
+    let after = key_at(mut st, next, KEYS_AT + y, "B", if s.side.game { "PLAY ON" } else { "BACK" }, true)
+    // Why he should: what is new in it.
+    if s.side.row == Choice.Newer || s.side.row == Choice.Update {
+        let why = capitals(if s.side.row == Choice.Newer { s.side.newer_news } else { s.side.update })
+        let size = std.f32.min(20.0, (996.0 - after) / std.f32.max(face.MONO.wide(why, 1.0), 0.1))
+        words_to(mut st, face.MONO, 996.0, KEYS_AT + 7.0 + y, size, why, stage.with(BLACK))
+    } else { let _ = icon_key(mut st, after, KEYS_AT + y, 15, "SETTINGS") }
+}
+
+/// What one can do, over the dark picture of the game.
+fn Shell.draw_rows(s: Shell, x: f32, mut st: stage.Stage) {
+    st.block(x, 0.0, EDGE, 768.0, stage.with(BLACK).strong(0.92))
+    say(mut st, face.MARK, x + 28.0, 65.0, 60.0, if s.side.game { "PAUSED" } else { "MENU" }, stage.with(PAPER))
+    let (rows, count) = s.rows()
+    // Up to six rows have all the room that they like, and more of them come closer.
+    let step = std.f32.min(84.0, 580.0 / count.to_f32())
+    let high = step - 10.0
+    for i in 0..count {
+        let y = 116.0 + i.to_f32() * step
+        let row = rows[i]
+        let on = row == s.side.row
+        // What is new has a ground also when it is not picked.
+        let fresh = row == Choice.Newer || row == Choice.Update
+        if on || fresh { st.block(x + 14.0, y, 336.0, high, stage.with(if on { YELLOW } else { MINE })) }
+        let ink = stage.with(if on || fresh { BLACK } else { PAPER })
+        let news = !on && match row { Choice.Game => s.game_has_news(), Choice.Homeboy => s.has_news(HOMEBOY_NEWS), _ => false }
+        if news { draw_new(mut st, x + 288.0, y + high * 0.5, 1.0) }
+        let words = capitals(stage.bytes(match row { Choice.Game => "", Choice.Newer => "Play version ", Choice.Update => "Update now", Choice.Save => "Save here", Choice.Load => if s.side.sure { "Sure? Press A" } else { "Load my save" }, Choice.Again => if s.side.sure { "Sure? Press A" } else { "Start over" }, Choice.Homeboy => "Homeboy", Choice.Settings => "Settings", Choice.Leave => "Leave the game", Choice.Delete => if s.side.sure { "Sure? Press A" } else { "Delete game" } }))
+        if row == Choice.Game {
+            let name = capitals(s.shown(s.side.title))
+            for k in 0..16 { words[k] = name[k] }
+        }
+        if row == Choice.Newer {
+            let number = number_of(s.side.newer)
+            for k in 0..4 { words[13 + k] = number[k] }
+        }
+        let _ = words_in(mut st, face.HEAD, x + 28.0, y + high * 0.5 + 15.0, 40.0, if news { 248.0 } else { 306.0 }, words, ink)
+    }
+}
+
+fn Shell.game_has_news(s: Shell) -> bool {
+    let i = s.find(s.side.title)
+    i != 99 && s.has_news(i)
+}

@@ -1,0 +1,441 @@
+/// Runs one cart that the graphics chip draws. The cart is a library that the linker puts beside this program: bin/deep.
+///     deep PACK play [SECONDS] [KEPT]   on the handheld, until MENU, and at most so long: 600 when it says nothing. KEPT is the file of what the cart keeps
+///     GAME.run KEPT             the same, as the menu starts it: the pack is in the file of the game, and there is no end but MENU or the menu
+///     deep PACK film STEP...    with no panel and no clock, as bin/play does it for the other carts. The steps:
+///         A   LEFT:500   LEFT+A:300   wait:500   sticks:80,0,-30,0   dice:7
+///         shot:FILE     the picture, as PPM
+///         pause         the sign of the pause comes, and goes the next time
+///         time:60       draws 60 pictures and says how long the chip needs for one, and how long the longest of them took
+///         try:1,20,30,0 four numbers for `cart_try` of the cart, which puts somebody somewhere to look at it. Only a film calls it
+///         listen:FILE   from here on what one hears, as `cart_hear` says it, 48000 times in a second in two channels of 16 bits, with no header. FILE is written at the end
+/// A cart for two (`cart_pair`) draws with `cart_view`, and plays over the radio when the menu says so: pair.blood.
+/// PACK has the surfaces, the sets, the clips and the light: art/make.py of the cart.
+namespace deep
+
+shareable extern service Cart {
+    fn size() -> u32 = "cart_size";
+    fn start(@ptr mut game: [u64], dice: u32) = "cart_start";
+    fn sticks(@ptr mut game: [u64], left_x: i32, left_y: i32, right_x: i32, right_y: i32) = "cart_sticks";
+    fn step(@ptr mut game: [u64], pad: u32) = "cart_step";
+    /// The flat things in front, as in all other carts: `docs/engine.md`.
+    fn art_size() -> u32 = "cart_art_size";
+    fn art(mut out: [u8]) = "cart_art";
+    fn begin(@ptr mut game: [u64], mut st: stage.Stage) = "cart_begin";
+    fn show(@ptr game: [u64], mut st: stage.Stage) = "cart_show";
+    fn sound(@ptr mut game: [u64], mut out: [i16]) = "cart_sound";
+    fn load(@ptr mut game: [u64], kept: [u8]) = "cart_load";
+    fn keep(@ptr game: [u64], mut kept: [u8]) = "cart_keep";
+    fn scene(@ptr game: [u64], mut s: scene.Scene) = "cart_scene";
+    /// A house that the game makes itself: scene.Scene.house.
+    fn build(@ptr game: [u64], mut plan: scene.Plan, mut faces: [scene.Face], mut points: [scene.Point]) = "cart_build";
+    /// For a film only.
+    fn attempt(@ptr mut game: [u64], what: i32, a: i32, b: i32, c: i32) = "cart_try";
+    /// A cart for two has these in the place of `sticks`, `step`, `scene`, `show` and `sound`, as in host/duo. bin/deep makes `cart_two` 1 when it has `cart_pair`.
+    fn two() -> u32 = "cart_two";
+    fn moving() -> u32 = "cart_moving";
+    fn seats(@ptr mut game: [u64], people: u32) = "cart_seats";
+    fn aims() -> u32 = "cart_aims";
+    fn pair(@ptr mut game: [u64], one: u32, two: u32) = "cart_pair";
+    fn view(@ptr game: [u64], me: u32, mut s: scene.Scene) = "cart_view";
+    fn look(@ptr game: [u64], me: u32, mut st: stage.Stage) = "cart_look";
+    fn news(@ptr game: [u64]) -> u32 = "cart_news";
+    fn ring(mut s: sound.Sound, picture: u32, news: u32) = "cart_ring";
+    fn mix(mut s: sound.Sound, mut out: [i16]) = "cart_mix";
+    /// A game for the new sound says what it hears in each picture: the sounds that begin, the sounds that go round, the room. `news` is 0 in a picture that has no new steps.
+    fn hear(@ptr game: [u64], me: u32, mut h: sound.Hearing, picture: u32, news: u32) = "cart_hear";
+    fn hears() -> u32 = "cart_hears";
+    fn fault() -> i32 = "cart_last_trap_code";
+}
+
+/// bin/deep gives this in the place of a function that a cart does not have.
+@export("cart_none") pub fn none() {}
+/// As `cart_none`, for a function that gives a number.
+@export("cart_zero") pub fn zero() -> u32 { 0 }
+@export("cart_one") pub fn one() -> u32 { 1 }
+/// The other end of `brick.Page`.
+@export("brick_put") pub fn put(px: [u32], mut page: [u32]) { brick.put(px, mut page) }
+
+/// A picture is late when it comes this much after its beat.
+const SPARE: i64 = 3400
+/// The first pictures do not count: the driver still makes its own things.
+const WARM: u32 = 30
+/// A tap in a film, in steps of the rules: 80 ms.
+const TAP: u64 = 5
+const WORDS: [(str, u32); 15] = [("UP", 1), ("DOWN", 2), ("LEFT", 4), ("RIGHT", 8), ("A", 16), ("B", 32), ("X", 64), ("Y", 128), ("L1", 0x400), ("R1", 0x800), ("L2", 0x1000), ("R2", 0x2000), ("L3", 0x4000), ("R3", 0x8000), ("SELECT", 0x10000)]
+
+fn say(text: str) needs { std.sys.Stdio } { try { std.sys.Stdio.write_out("$text\n")? } catch { _ => {} } }
+fn ms(us: i64) -> str {
+    let part = us % 1000 / 10
+    "${us / 1000}.${if part < 10 { "0" } else { "" }}$part"
+}
+
+fn new_game() -> Vec<u64> needs { Cart } { std.Vec.filled<u64>(Cart.size().to_u64() / 8 + 1, 0) }
+
+fn faulty() -> bool needs { Cart, std.sys.Stdio } {
+    let f = Cart.fault()
+    if f != 0 { say("the game has a fault: $f") }
+    f != 0
+}
+
+/// The place for a house that the game makes itself. Without one it stays empty.
+struct Yard { plan: scene.Plan, faces: Vec<scene.Face>, points: Vec<scene.Point> }
+fn Yard.new() -> Yard { Yard { plan: scene.Plan { faces: 0, wide: 0, deep: 0, step: 1.0, across: 1 }, faces: [], points: [] } }
+
+/// When the scene is in another house than the last one, the game makes it and the chip gets it. False when the cart has a fault.
+fn Yard.keep_up(mut y: Yard, game: Vec<u64>, s: scene.Scene, mut c: chip.Chip) -> bool needs { chip.Gl, Cart, std.sys.Stdio } {
+    if s.house == 0 || s.house == c.has_house() { return true }
+    if y.faces.is_empty() {
+        let v = stage.vec(0.0, 0.0, 0.0)
+        y.faces = std.Vec.filled<scene.Face>(scene.FACES, scene.Face { at: v, along: v, up: v, left: 0.0, top: 0.0, wide: 0.0, high: 0.0, surface: 0, cell: 0, light: 0.0, casts: 0 })
+        y.points = std.Vec.filled<scene.Point>(scene.POINTS, scene.Point { color: v, x: 0.0, y: 0.0, high: 0.0, open: 0.0 })
+    }
+    let from = brick.now_us()
+    Cart.build(game, mut y.plan, mut y.faces, mut y.points)
+    if faulty() { return false }
+    let made = brick.now_us()
+    if y.plan.wide.to_u64() * y.plan.deep.to_u64() > scene.POINTS || y.plan.wide == 0 || y.plan.deep == 0 { say("the plan of the house is not right"); return false }
+    c.build_house(s.house, y.plan, y.faces, y.points)
+    say("a house of ${y.plan.faces} faces: ${ms(made - from)} ms to make it, and ${ms(brick.now_us() - made)} for the chip")
+    true
+}
+
+/// On the panel. The rules make 60 steps a second at both paces, so a game goes as fast at 30 as at 60.
+fn play(move pack: Vec<u8>, seconds: u64, name: brick.Name) needs { brick.Kernel, chip.Egl, chip.Gl, chip.Memory, Cart, std.sys.Env, std.sys.Stdio } {
+    let p = brick.Player.for_chip(name)
+    if !p.pad.works() { return say("no buttons") }
+    let d = chip.Driver.open(true, chip.looks_for(pack), 1024, 768)
+    if !d.works() { return }
+    let ears = Ears.open(pack)
+    let hears = Cart.hears() != 0
+    let c = chip.Chip.open(pack, false, 4)
+    if !c.works() { d.close(); return }
+    c.in_time = true
+    let game = new_game()
+    let art = std.Vec.filled<u8>(Cart.art_size().to_u64(), 0)
+    Cart.art(mut art)
+    let made = [0i16; 2048]
+    let s = scene.Scene.new()
+    let yard = Yard.new()
+    let st = stage.empty()
+    st.begin()
+    Cart.start(mut game, brick.now_ms() | 1)
+    // Each call into the cart forgets the fault of the one before it, so we ask after each.
+    let broken = faulty()
+    let kept = p.load()
+    Cart.load(mut game, kept)
+    broken = faulty() || broken
+    Cart.begin(mut game, mut st)
+    broken = faulty() || broken
+    Cart.scene(game, mut s)
+    broken = faulty() || broken
+    let pace = s.beats()
+    d.pace(pace.to_i32())
+    p.begin()
+    let (all, late, count, new) = (0u32, 0u32, 0u32, 0u32)
+    // For `cart_hear`: the news of all steps of this picture.
+    let heard: u32 = 0
+    let end = brick.now_us() + seconds.to_i64() * 1000000
+    let (last, second, most, work, worst) = (brick.now_us(), brick.now_us(), 0i64, 0i64, 0i64)
+    let why = "MENU"
+    loop {
+        let from = brick.now_us()
+        let held = p.buttons()
+        if p.calls.stopped { why = "a signal"; break }
+        if seconds > 0 && from > end { why = "the time was over"; break }
+        // Under the menu, the menu itself hears MENU and stops us.
+        if held & brick.MENU != 0 && seconds > 0 { break }
+        if p.calls.rested { new = 0 }
+        let still = p.stands_still()
+        if !still {
+            let at = p.pad.leans()
+            Cart.sticks(mut game, at[0], at[1], at[2], at[3])
+            broken = faulty() || broken
+            heard = 0
+            for _ in 0..pace {
+                if !broken {
+                    Cart.step(mut game, held & ~brick.MENU)
+                    broken = faulty()
+                    if hears { heard = heard | Cart.news(game) }
+                }
+            }
+        }
+        s.clear()
+        Cart.scene(game, mut s)
+        broken = faulty() || broken
+        if s.beats() != pace {
+            pace = s.beats()
+            d.pace(pace.to_i32())
+            new = 0
+            say("now ${60 / pace} pictures in a second")
+        }
+        p.speaker.for_beats(pace)
+        if hears {
+            ears.picture(game, 0, ears.picture_number + 1, heard, s.eye, still, true, mut p.speaker, p.calls.rested)
+            broken = faulty() || broken
+        } else {
+            let wants = std.num.min(p.speaker.wants(p.calls.rested), 2048)
+            if wants > 0 {
+                if still { made = [0; 2048] } else { Cart.sound(mut game, mut made[0..wants]); broken = faulty() || broken }
+                p.speaker.play(made[0..wants])
+            }
+        }
+        st.clear()
+        Cart.show(game, mut st)
+        broken = faulty() || broken
+        if !broken { broken = !yard.keep_up(game, s, mut c) }
+        // What it kept the last time stays.
+        if broken { why = "a fault"; break }
+        if p.time_to_keep() {
+            Cart.keep(game, mut kept)
+            if faulty() { broken = true; why = "a fault"; break }
+            p.keep(kept, false)
+        }
+        p.add_signs(mut st)
+        c.draw(mut s, st, art)
+        let ready = brick.now_us()
+        work += ready - from
+        if !d.show() { why = "no picture went out"; break }
+        let done = brick.now_us()
+        p.went_out(mut st, ready, done, pace)
+        let took = done - last
+        last = done
+        count += 1
+        new += 1
+        most = std.num.max(most, took)
+        if new > WARM && !still {
+            all += 1
+            worst = std.num.max(worst, took)
+            if took > pace.to_i64() * brick.BEAT + SPARE { late += 1 }
+        }
+        if done - second >= 1000000 {
+            say("$count pictures in ${ms(done - second)} ms, the longest ${ms(most)}, ${ms(work / count.to_i64())} for the rules and to tell the chip")
+            second = done; count = 0; most = 0; work = 0
+        }
+    }
+    d.close()
+    if !broken {
+        Cart.keep(game, mut kept)
+        if !faulty() { p.keep(kept, true) }
+    }
+    say("it ended by: $why. $all pictures, $late late, the longest ${ms(worst)}, ${s.lost} things did not fit, ${c.unknown()} not in the pack, ${p.speaker.gaps} gaps in the sound${if hears { ", ${ears.told()}" } else { "" }}")
+    p.close()
+}
+
+/// A text in its parts, without the sign between them.
+fn parts(text: str, sign: u8) -> Vec<str> {
+    let out: Vec<str> = []
+    let one = ""
+    for i in 0..text.len() {
+        if text.byte(i) == sign { out.push(one); one = "" } else { std.text.push_scalar(mut one, text.byte(i).to_u32()) }
+    }
+    out.push(one)
+    out
+}
+
+/// The buttons in `LEFT+A`. Nothing when a word is not a button.
+fn buttons(word: str) -> Option<u32> {
+    let pad: u32 = 0
+    for one in parts(word, 43) {
+        let bit: u32 = 0
+        for (name, b) in WORDS { if one == name { bit = b } }
+        if bit == 0 { return .None }
+        pad = pad | bit
+    }
+    .Some(pad)
+}
+
+/// Milliseconds as steps of the rules.
+fn steps(text: str, other: u64) -> u64 { if text.is_empty() { other } else { (std.num.parse_u64(text) ?? 0) * 60 / 1000 } }
+
+/// All that a cart says of one picture. Each is false when the cart has a fault.
+fn picture_of(game: Vec<u64>, two: bool, still: bool, mut s: scene.Scene, mut st: stage.Stage) -> bool needs { Cart, std.sys.Stdio } { scene_of(game, two, mut s) && flat_of(game, two, still, mut st) }
+fn scene_of(game: Vec<u64>, two: bool, mut s: scene.Scene) -> bool needs { Cart, std.sys.Stdio } {
+    s.clear()
+    if two { Cart.view(game, 0, mut s) } else { Cart.scene(game, mut s) }
+    !faulty()
+}
+fn flat_of(game: Vec<u64>, two: bool, still: bool, mut st: stage.Stage) -> bool needs { Cart, std.sys.Stdio } {
+    st.clear()
+    if two { Cart.look(game, 0, mut st) } else { Cart.show(game, mut st) }
+    if faulty() { return false }
+    if still { brick.STANDS.draw(mut st) }
+    st.close()
+    true
+}
+
+fn one_step(mut game: Vec<u64>, two: bool, pad: u32) needs { Cart } { if two { Cart.pair(mut game, pad, 0) } else { Cart.step(mut game, pad) } }
+
+/// One step of the rules in a film, and what one hears in it when the film listens.
+fn film_step(mut game: Vec<u64>, two: bool, pad: u32, mut ears: Ears, mut s: scene.Scene, mut heard: Vec<i16>, listens: bool) needs { Cart, std.sys.Stdio } {
+    one_step(mut game, two, pad)
+    if !listens || faulty() { return }
+    if !scene_of(game, two, mut s) { return }
+    let begun = brick.now_us()
+    ears.h.clear()
+    ears.h.ear = ear_of(s.eye)
+    ears.picture_number = ears.picture_number + 1
+    Cart.hear(game, 0, mut ears.h, ears.picture_number, Cart.news(game))
+    ears.mixer.hear(ears.h)
+    let out = [0i16; 1600]
+    ears.mixer.fill(mut out)
+    let spent = brick.now_us() - begun
+    ears.spent_us = ears.spent_us + spent
+    ears.most_us = std.num.max(ears.most_us, spent)
+    ears.most_playing = std.num.max(ears.most_playing, ears.mixer.playing())
+    for v in out { heard.push(v) }
+}
+
+fn film(move pack: Vec<u8>, a: [str]) needs { chip.Egl, chip.Gl, chip.Memory, Cart, std.sys.Stdio, std.sys.Fs } {
+    let ears = Ears.open(pack)
+    let (heard, listen_to): (Vec<i16>, str) = ([], "")
+    let d = chip.Driver.open(false, chip.looks_for(pack), 1024, 768)
+    // Mesa has no hidden surface with more than one look, and no hidden surface that one can read.
+    let own = !d.works()
+    if own { d = chip.Driver.open(false, 0, 1024, 768) }
+    if !d.works() { return }
+    let c = chip.Chip.open(pack, own || !d.is_handheld(), 4)
+    if !c.works() { return }
+    let game = new_game()
+    let s = scene.Scene.new()
+    let art = std.Vec.filled<u8>(Cart.art_size().to_u64(), 0)
+    Cart.art(mut art)
+    let st = stage.empty()
+    st.begin()
+    let (still, two, yard) = (false, Cart.two() != 0, Yard.new())
+    // The right stick is in the pad of a game for two.
+    let aim: u32 = 0
+    Cart.start(mut game, 1)
+    if two { Cart.seats(mut game, 1) }
+    Cart.begin(mut game, mut st)
+    for i in 0..a.len() {
+        let halves = parts(a[i], 58)
+        let word = halves[0].clone()
+        let rest = if halves.len() > 1 { halves[1].clone() } else { "" }
+        let many: u64 = 0
+        let pad: u32 = 0
+        match word {
+            "wait" => { many = steps(rest, 0) }
+            "dice" => { Cart.start(mut game, (std.num.parse_u64(rest) ?? 1).to_u32()); if two { Cart.seats(mut game, 1) } }
+            "try" => {
+                let at: Vec<i32> = []
+                for one in parts(rest, 44) { at.push((std.num.parse_i64(one) ?? 0).to_i32()) }
+                if at.len() != 4 { return say("not four numbers: $rest") }
+                Cart.attempt(mut game, at[0], at[1], at[2], at[3])
+                if faulty() { return }
+            }
+            "sticks" => {
+                let at: Vec<i32> = []
+                for one in parts(rest, 44) { at.push((std.num.parse_i64(one) ?? 0).to_i32()) }
+                if at.len() != 4 { return say("not four numbers: $rest") }
+                if two { aim = pixels.with_aim(0, at[2], at[3]) } else { Cart.sticks(mut game, at[0], at[1], at[2], at[3]) }
+            }
+            "pause" => { still = !still }
+            "listen" => { listen_to = rest.clone() }
+            "shot" => {
+                if !picture_of(game, two, still, mut s, mut st) { return }
+                if !yard.keep_up(game, s, mut c) { return }
+                c.draw(mut s, st, art)
+                let out = std.bytes.of_str("P6\n1024 768\n255\n")
+                for dot in c.take() { for by in [0u32, 8, 16] { out.push(((dot >> by) & 255).to_u8()) } }
+                try { std.sys.Fs.write(rest, out)? } catch { _ => { return say("cannot write $rest") } }
+            }
+            "time" => {
+                let (from, most) = (0i64, std.num.parse_u64(rest) ?? 60)
+                // The scene, the flat things, the rules, and the calls to the chip.
+                let sums = [0i64; 4]
+                let longest: i64 = 0
+                c.in_time = true
+                for k in 0..most + 6 {
+                    if k == 6 { chip.finish(); from = brick.now_us(); sums = [0; 4] }
+                    let begun = brick.now_us()
+                    if !scene_of(game, two, mut s) { return }
+                    let seen = brick.now_us()
+                    if !flat_of(game, two, still, mut st) { return }
+                    let laid = brick.now_us()
+                    if !yard.keep_up(game, s, mut c) { return }
+                    for _ in 0..s.beats() { one_step(mut game, two, aim); if faulty() { return } }
+                    let stepped = brick.now_us()
+                    c.draw(mut s, st, art)
+                    c.look_at_one_dot()
+                    longest = std.num.max(longest, brick.now_us() - begun)
+                    sums[0] += seen - begun; sums[1] += laid - seen; sums[2] += stepped - laid; sums[3] += brick.now_us() - stepped
+                }
+                chip.finish()
+                c.in_time = false
+                let n = most.to_i64()
+                say("${60 / s.beats().to_i32()} in a second: ${ms((brick.now_us() - from) / n)} ms for a picture, the longest ${ms(longest)}. The scene ${ms(sums[0] / n)}, the flat things ${ms(sums[1] / n)}, the rules ${ms(sums[2] / n)}, to tell the chip ${ms(sums[3] / n)}")
+            }
+            _ => {
+                match buttons(word) { .Some(p) => { pad = p }, .None => { return say("not a step: ${a[i]}") } }
+                many = steps(rest, TAP)
+            }
+        }
+        let listens = listen_to.len() > 0
+        for _ in 0..many { film_step(mut game, two, pad | aim, mut ears, mut s, mut heard, listens); if faulty() { return } }
+        // The button goes up again.
+        if pad != 0 { film_step(mut game, two, aim, mut ears, mut s, mut heard, listens) }
+        if faulty() { return }
+    }
+    if listen_to.len() > 0 {
+        let out: Vec<u8> = std.Vec.with_capacity<u8>(heard.len() * 2)
+        for v in heard {
+            let bits = (v.to_i32() + 65536).to_u32()
+            out.push((bits & 255).to_u8())
+            out.push(((bits >> 8) & 255).to_u8())
+        }
+        try { std.sys.Fs.write(listen_to, out)? } catch { _ => { say("cannot write $listen_to") } }
+        say("${heard.len() / 2 / 48000} seconds heard, ${ears.mixer.pushed} sounds pushed away, ${ears.h.lost} lost, at most ${ears.most_playing} at the same time. The sound took ${ms(ears.spent_us / std.num.max(ears.picture_number, 1).to_i64())} ms for a picture, the longest ${ms(ears.most_us)}")
+    }
+    let e = chip.error()
+    if e != 0 || s.lost != 0 || c.unknown() != 0 { say("the driver says $e, ${s.lost} things did not fit, and ${c.unknown()} were not in the pack") }
+    d.close()
+}
+
+/// `bin/deep CART run` puts the pack behind the program: the pack, its size (8 bytes), this mark (8), and then the label: 664 bytes, and 24 more in front of it when the game has a new name.
+const MARK: str = "HBSCENE1"
+
+/// The pack in our own file. Empty when there is none.
+fn own_pack() -> Vec<u8> needs { brick.Kernel } {
+    let own = brick.Name.new()
+    own.text("/proc/self/exe")
+    let none: Vec<u8> = []
+    let end = [0u8; 704]
+    if brick.read_tail(own, mut end) != 704 { return none }
+    for label in [664u64, 688] {
+        let at = 704 - label - 16
+        let same = true
+        for i in 0..8 { if end[at + 8 + i] != MARK.byte(i) { same = false } }
+        if !same { continue }
+        let size: u64 = 0
+        for i in 0u64..8 { size = (size << 8) | end[at + 7 - i].to_u64() }
+        if size == 0 || size > 0x3000000 { return none }
+        let pack = std.Vec.filled<u8>(size + 16 + label, 0)
+        if brick.read_tail(own, mut pack) != size + 16 + label { return none }
+        pack.truncate(size)
+        return pack
+    }
+    none
+}
+
+pub fn main() needs { std.sys.Stdio, std.sys.Env, std.sys.Fs } {
+    let a = std.os.args()
+    provide { brick.Kernel, chip.Egl, chip.Gl, chip.Memory, Cart } {
+        let nothing = [0u32; 1]
+        put([], mut nothing)
+        none()
+        let _ = zero() + one()
+        let own = own_pack()
+        if own.len() > 0 && (a.len() == 0 || a[0] != "film") {
+            let name = brick.Name.new()
+            if a.len() > 0 { name.text(a[0]) }
+            return if Cart.two() != 0 { play_two(own, 0, name) } else { play(own, 0, name) }
+        }
+        if own.len() > 0 { return film(own, a.view_of()[1..]) }
+        if a.len() < 2 { return say("deep PACK play [SECONDS] [KEPT] | film STEP...") }
+        let pack: Vec<u8> = []
+        try { pack = std.sys.Fs.read(a[0])? } catch { _ => { return say("no file ${a[0]}") } }
+        let kept = brick.Name.new()
+        if a.len() > 3 { kept.text(a[3]) }
+        if a[1] == "play" && Cart.two() != 0 { play_two(pack, std.num.min(if a.len() > 2 { std.num.parse_u64(a[2]) ?? 600 } else { 600 }, 7200), kept) } else if a[1] == "play" { play(pack, std.num.min(if a.len() > 2 { std.num.parse_u64(a[2]) ?? 600 } else { 600 }, 7200), kept) } else { film(pack, a.view_of()[2..]) }
+    }
+}

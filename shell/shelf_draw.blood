@@ -1,0 +1,156 @@
+/// How the shelf looks: the tabs, the title, the frame of the grid, the rows of the list and the keys. The cartridges are `Shell.rack`, and the host draws them; with no graphics chip `flat.blood` draws them here.
+namespace shell
+
+/// True when a page covers the whole shelf.
+fn Shell.hides_shelf(s: Shell) -> bool {
+    let page = s.desk.room == Room.Settings || s.desk.room == Room.Buttons || s.desk.room == Room.Wifi || s.desk.room == Room.Blue || s.desk.room == Room.News || s.leaves_over()
+    (page && !s.link.busy()) || (s.shows_side() && s.side.picture)
+}
+
+fn Shell.draw_shelf(mut s: Shell, now: u32, t: f32, near: bool, mut st: stage.Stage) {
+    let open = std.f32.max(s.board.open, s.away)
+    draw_dots_on(mut st, TOP, BAR)
+    // What is behind the cartridges.
+    if s.count > 0 {
+        let (row, many) = s.row_of(s.board.tab)
+        let there = place_in(row, many, s.game()) != NOBODY && s.drops == 0
+        let shelf = (1.0 - open) * (1.0 - open)
+        if there && s.board.mix > 0.02 { st.block(28.0 + s.slid(), s.board.line_y - 29.0, 968.0, 58.0, stage.with(YELLOW).strong(s.board.mix * shelf)) }
+        if there && s.board.mix < 0.98 { st.block(s.board.frame_x - 151.0 + s.slid(), s.board.frame_y - 131.0, 304.0, 254.0, stage.with(YELLOW).round(19.0).edge(5.0).strong((1.0 - s.board.mix) * shelf)) }
+        s.draw_title(many, shelf, mut st)
+        s.draw_list_words(row, many, shelf, mut st)
+    }
+    st.split()
+    if !s.solid { s.draw_flat_carts(mut st) }
+    if s.on_page() || s.board.open > 0.02 { s.draw_page(now, mut st) }
+    draw_bar(0.0, mut st)
+    if s.link.busy() { s.draw_give(mut st) }
+    s.draw_top(near, mut st)
+    s.draw_tabs(mut st)
+    if !s.link.busy() {
+        s.draw_keys(now, near, mut st)
+        s.draw_notice(t, mut st)
+        s.draw_seek(now, t, mut st)
+    }
+    s.draw_dark(now, mut st)
+}
+
+/// The tabs. When there are more than fit, the ones round the picked one are there.
+fn Shell.draw_tabs(s: Shell, mut st: stage.Stage) {
+    let size: f32 = 32.0
+    let first: u64 = 0
+    let tab = s.board.tab.to_u64()
+    loop {
+        let wide: f32 = 0.0
+        for i in first..tab + 1 { if s.many(i.to_u32()) > 0 { wide += face.HEAD.wide(stage.bytes(TAB_NAMES[i]), size) + 36.0 } }
+        if wide <= 530.0 || first >= tab { break }
+        first += 1
+    }
+    let x: f32 = 266.0
+    for i in first..SYSTEMS {
+        if s.many(i.to_u32()) == 0 && !(s.count == 0 && i == 0) { continue }
+        let wide = face.HEAD.wide(stage.bytes(TAB_NAMES[i]), size) + 36.0
+        if x + wide > 800.0 { break }
+        if i == tab { st.block(x, 15.0, wide, 52.0, stage.with(YELLOW)) }
+        say(mut st, face.HEAD, x + 18.0, 53.0, size, TAB_NAMES[i], stage.with(if i == tab { BLACK } else { PAPER }))
+        x += wide
+    }
+}
+
+/// What the tab shows, and at the right what X does. It goes up with the games.
+fn Shell.draw_title(s: Shell, many: u32, strong: f32, mut st: stage.Stage) {
+    let y = 143.0 - s.board.scroll
+    if y < TOP { return }
+    let look = stage.with(PAPER).strong(strong)
+    let seeks = s.board.seek.count > 0
+    let words = if seeks { stage.bytes("FOUND") } else if s.board.only_stars { stage.bytes("FAVORITES") } else { stage.bytes("CARTRIDGES") }
+    st.words(face.HEAD, 33.0, y, 47.0, words, look)
+    let after = 33.0 + face.HEAD.wide(words, 47.0) + 18.0
+    st.words(face.MONO, after, y, 21.0, two_digits(many), stage.with(CYAN).strong(strong))
+    if seeks {
+        let _ = words_in(mut st, face.MONO, after + 46.0, y, 21.0, 420.0, s.board.seek.words, look)
+    } else if s.has_notice() { return } else { words_to(mut st, face.MONO, 992.0, y - 11.0, 21.0, stage.bytes(if s.board.only_stars { "X / ALL GAMES" } else { "X / FAVORITES" }), stage.with(CYAN).strong(strong)) }
+    if s.board.only_stars && many == 0 {
+        words_mid(mut st, face.HEAD, 512.0, 390.0, 56.0, stage.bytes("NO FAVORITES YET"), look)
+        st.write_mid(stage.Type.Text, 512.0, 440.0, 30.0, "Open a game with A, and mark it there", look)
+    }
+}
+
+/// The names of the list, beside the small cartridges.
+fn Shell.draw_list_words(s: Shell, row: [u8; 60], many: u32, strong: f32, mut st: stage.Stage) {
+    let part = std.f32.clamp(s.board.mix * 2.0 - 1.0, 0.0, 1.0) * strong
+    if part <= 0.0 { return }
+    let slid = s.slid()
+    for i in 0..many {
+        let slot = row[i.to_u64()].to_u32()
+        let y = 187.0 + i.to_f32() * LIST_STEP - s.board.scroll
+        if y < 60.0 || y > BAR + 30.0 { continue }
+        let picked = slot == s.pick
+        let game = s.shelf[slot.to_u64()]
+        let ink = stage.with(if picked { BLACK } else { PAPER }).strong(part)
+        let x = 122.0 + slid
+        let name = capitals(game.shown)
+        let _ = words_in(mut st, face.HEAD, x, y + 13.0, 36.0, 560.0, name, ink)
+        // From the right: its number, who can play, and what he must know.
+        words_to(mut st, face.MONO, 980.0 + slid, y + 8.0, 21.0, two_digits(s.number_in(slot)), ink)
+        let left: f32 = 916.0 + slid
+        if game.people == 2 {
+            words_to(mut st, face.MONO, left, y + 8.0, 21.0, stage.bytes("2P"), if picked { ink } else { stage.with(CYAN).strong(part) })
+            left -= 48.0
+        }
+        if s.board.stars[slot.to_u64()] {
+            draw_star(mut st, left - 12.0, y, 12.0, if picked { ink } else { stage.with(YELLOW).strong(part) })
+            left -= 44.0
+        }
+        if s.has_news(slot) { draw_new(mut st, left - 52.0, y, part) }
+    }
+}
+
+/// A sign on a game that somebody wrote about.
+fn draw_new(mut st: stage.Stage, x: f32, y: f32, strong: f32) {
+    st.block(x, y - 14.0, 52.0, 28.0, stage.with(PINK).strong(strong))
+    words_mid(mut st, face.MONO, x + 26.0, y + 7.0, 19.0, stage.bytes("NEW"), stage.with(BLACK).strong(strong))
+}
+
+/// The keys at the bottom.
+fn Shell.draw_keys(s: Shell, now: u32, near: bool, mut st: stage.Stage) {
+    if s.count == 0 {
+        let _ = icon_key(mut st, 28.0, KEYS_AT, 15, "SETTINGS")
+        return
+    }
+    if s.in_versions() {
+        let next = go_key(mut st, 28.0, KEYS_AT, "PLAY")
+        let _ = key(mut st, next, "B", "BACK", true)
+        return
+    }
+    if s.on_page() {
+        let next = key(mut st, 28.0, "L", "", true)
+        let after = key(mut st, next, "R", "NEXT", true)
+        let star = key(mut st, after, "X", "FAVORITE", true)
+        let _ = icon_key(mut st, star, KEYS_AT, 16, "PLAY")
+    } else {
+        let next = key(mut st, 28.0, "L", "", true)
+        let after = key(mut st, next, "R", "TAB", true)
+        let says = key(mut st, after, "R2", "SAY IT", s.desk.facts.ears)
+        let view = key(mut st, says, "Y", if s.board.list { "GRID" } else { "LIST" }, true)
+        let _ = icon_key(mut st, view, KEYS_AT, 16, "PLAY")
+    }
+    let word = if s.on_page() { "SELECT" } else { "OPEN" }
+    let x = 996.0 - room_of("A", word)
+    let _ = key(mut st, x, "A", word, true)
+    if s.on_page() || s.board.seek.count > 0 || s.board.only_stars {
+        let back = if s.on_page() { "BACK" } else { "ALL" }
+        let _ = key(mut st, x - 26.0 - room_of("B", back), "B", back, true)
+    } else {
+        // The two that open from everywhere.
+        let _ = icon_key(mut st, x - 148.0, KEYS_AT, 14, "HOMEBOY")
+        let _ = icon_key(mut st, x - 194.0, KEYS_AT, 15, "")
+    }
+}
+
+/// The picked game starts: it gets dark.
+fn Shell.draw_dark(s: Shell, now: u32, mut st: stage.Stage) {
+    if s.drops == 0 { return }
+    let part = std.f32.clamp((ago(now, s.drops).to_f32() - 140.0) / 230.0, 0.0, 1.0)
+    if part > 0.0 { st.block(0.0, 0.0, 1024.0, 768.0, stage.with(BLACK).strong(part)) }
+}

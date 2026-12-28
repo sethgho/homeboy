@@ -1,0 +1,47 @@
+#!/bin/sh
+# lab/paint/bench CART [arm]: builds lab/paint with the cart, for this machine or for the handheld, and runs it here for 10 s. Prints where the program is.
+# With `arm` it only builds: build/paint/CART-arm, for a run on a handheld. PICTURE=1 writes a strip of the pictures to build/paint/CART.ppm.
+set -eu
+cd "$(dirname "$0")/../.."
+here=$PWD name=$1 arch=${2:-here}
+export PATH="$HOME/.blood/bin:$PATH"
+mkdir -p build/paint
+# The lock of the cart, as bin/build takes it: bin/own and the builds must not run at the same time as another build of this cart.
+mkdir -p build/own
+lib=$here/build/paint/$name-$arch tools=$here/.toolchain/usr/lib/llvm-19/bin
+(
+  flock 9
+  own=$(bin/own "$name")
+  rsync -a --delete lab/paint/ "$own/lab/paint/"
+  target= cc=$here/build/paint/cc-$name-$arch
+  if [ "$arch" = arm ]; then
+    root=$here/.toolchain gcc=$here/.toolchain/usr/lib/gcc/aarch64-linux-gnu/12
+    export BLOOD_CPU=generic BLOOD_MUSL_SYSROOT="$root" BLOOD_LLVM_BIN="$tools"
+    target="--target aarch64-unknown-linux-musl"
+    link="--ld-path=/usr/bin/ld.lld-19 --gcc-install-dir=$gcc -Wno-unused-command-line-argument"
+    tune=-mtune=cortex-a53
+  else link= tune=; fi
+  printf '#!/bin/sh\ncase " $* " in *" -c "*|*" --version "*) exec clang-19 %s "$@" ;; esac\nexec clang-19 %s "$@" %s\n' "$tune" "$link" '$PAINT_LINK' > "$cc"
+  chmod +x "$cc"
+  cd "$own"
+  BLOOD_CC=$cc PAINT_LINK= blood build "$name" --release --emit staticlib --rt-prefix cart $target -o "$lib.a" > /dev/null
+  nm=nm; [ "$arch" != arm ] || nm=$tools/llvm-nm
+  has=$($nm "$lib.a" | sed -n 's/.* T //p')
+  # A cart that draws on a stage has cart_show, or cart_look for a game for two. A cart for the graphics chip has cart_scene or cart_view: its stage is only the signs over the picture.
+  ! echo "$has" | grep -qx -e cart_scene -e cart_view || { echo "$name draws on the graphics chip, so lab/paint cannot time it" >&2; exit 1; }
+  echo "$has" | grep -qx -e cart_show -e cart_look || { echo "$name draws on no stage, so lab/paint cannot time it" >&2; exit 1; }
+  missing=
+  for f in size art_size art start begin sticks step show sound load keep moving seats pair look; do
+    echo "$has" | grep -qx "cart_$f" || missing="$missing -Wl,--defsym=cart_$f=$([ $f = art_size -o $f = moving ] && echo cart_zero || echo cart_none)"
+  done
+  BLOOD_CC=$cc PAINT_LINK="$lib.a $missing -lm" blood build paintlab.main --release $target -o "$lib" > /dev/null
+) 9> "build/own/$name.lock"
+if [ "$arch" = arm ]; then
+  cp "$lib" "$lib.full"
+  "$tools/llvm-strip" "$lib"
+elif [ -n "${PICTURE:-}" ]; then
+  "$lib" picture > "$here/build/paint/$name.ppm"
+else
+  "$lib"
+fi
+echo "$lib"

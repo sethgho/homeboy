@@ -1,0 +1,59 @@
+/// What the workshop made for a game, in one file: surfaces, sets, bodies, clips and the light that stands still. It never changes while the game runs.
+/// `ROOM`, the number of parts, and for each part a name of 16 letters, where it begins, how long it is, and four numbers of its own.
+namespace chip
+
+@derive(Copy) struct Part { from: u64, size: u64, a: u32, b: u32, c: u32, d: u32 }
+struct Pack { bytes: Vec<u8> }
+
+fn u32_at(b: [u8], at: u64) -> u32 { b[at].to_u32() | (b[at + 1].to_u32() << 8) | (b[at + 2].to_u32() << 16) | (b[at + 3].to_u32() << 24) }
+fn f32_at(b: [u8], at: u64) -> f32 { std.f32.from_bits(u32_at(b, at)) }
+
+const NO_PART: Part = Part { from: 0, size: 0, a: 0, b: 0, c: 0, d: 0 }
+
+/// If all the parts lie inside of the file.
+fn Pack.whole(p: Pack) -> bool { all_inside(p.bytes.view_of()) }
+fn all_inside(b: [u8]) -> bool {
+    if b.len() < 8 || b[0] != 82 || b[1] != 79 || b[2] != 79 || b[3] != 77 { return false }
+    let many = u32_at(b, 4).to_u64()
+    if many > 1000 || b.len() < 8 + many * 40 { return false }
+    for i in 0..many { if u32_at(b, 8 + i * 40 + 16).to_u64() + u32_at(b, 8 + i * 40 + 20).to_u64() > b.len() { return false } }
+    true
+}
+
+fn Pack.part(p: Pack, name: str) -> Part { find(p.bytes.view_of(), name) }
+
+fn find(b: [u8], name: str) -> Part {
+    for i in 0u64..u32_at(b, 4).to_u64() {
+        let at = 8 + i * 40
+        let same = name.len() == 16 || b[at + name.len()] == 0
+        for k in 0..name.len() { if b[at + k] != name.byte(k) { same = false } }
+        if same { return Part { from: u32_at(b, at + 16).to_u64(), size: u32_at(b, at + 20).to_u64(), a: u32_at(b, at + 24), b: u32_at(b, at + 28), c: u32_at(b, at + 32), d: u32_at(b, at + 36) } }
+    }
+    NO_PART
+}
+
+/// A part copied out of the bytes of a pack, before the chip takes them: the sounds, for the mixer of the host. Nothing when the file is broken.
+pub fn part_of(b: [u8], name: str) -> Vec<u8> {
+    let out: Vec<u8> = []
+    if b.len() < 8 || u32_at(b, 4).to_u64() > 1000 || b.len() < 8 + u32_at(b, 4).to_u64() * 40 { return out }
+    let part = find(b, name)
+    if part.size == 0 || part.from + part.size > b.len() { return out }
+    out = std.Vec.with_capacity<u8>(part.size)
+    for i in part.from..part.from + part.size { out.push(b[i]) }
+    out
+}
+
+fn Pack.view(p: Pack, part: Part) -> [u8] { p.bytes.view_of()[part.from..part.from + part.size] }
+
+/// The name in 16 letters at a place.
+fn Pack.name(p: Pack, at: u64) -> str {
+    let out: Vec<u8> = []
+    for i in 0u64..16 { if p.bytes[at + i] != 0 { out.push(p.bytes[at + i]) } }
+    std.text.from_utf8(out) ?? ""
+}
+
+fn Pack.floats(p: Pack, part: Part) -> Vec<f32> {
+    let out: Vec<f32> = []
+    for i in 0..part.size / 4 { out.push(f32_at(p.bytes.view_of(), part.from + i * 4)) }
+    out
+}

@@ -1,0 +1,289 @@
+/// The engine for games in two and three dimensions, dot for dot on the whole screen of the handheld.
+/// A game says in each picture what is on the stage. The host then draws the picture in 96 bands of 8 lines, on more cores at the same time, because a band only reads the stage.
+/// A band is that low on purpose. The band and its depths fit in the memory that is next to a core. Bands of 32 lines took half as long again.
+namespace stage
+
+pub const WIDE: u64 = 1024
+pub const HIGH: u64 = 768
+/// How many lines a band has.
+pub const BAND: u64 = 8
+pub const BANDS: u64 = 96
+/// How many dots `Stage.band` draws.
+pub const BAND_DOTS: u64 = 8192
+
+const TRIANGLES: u32 = 4096
+const MARKS: u32 = 2048
+/// How many times a triangle or a mark can be in the list of a band, together.
+const PLACES: u64 = 32768
+const CORNERS: u64 = 1024
+/// From dark to light.
+const TONES: u64 = 16
+
+/// Where a side of a triangle crosses a line: at `x + slope * line`. `side` is -1 for a left side, 1 for a right one and 0 for a flat one.
+@repr(C) @derive(Copy)
+struct Side { x: f32, slope: f32, side: i32 }
+
+/// A value that changes evenly over the screen.
+@repr(C) @derive(Copy)
+struct Plane { base: f32, across: f32, down: f32 }
+
+@repr(C) @derive(Copy)
+struct Triangle {
+    top: i32, bottom: i32,
+    sides: [Side; 3],
+    /// One divided by the distance. This is even on the screen, and the distance itself is not.
+    near: Plane,
+    light: Plane,
+    /// The place in the drawing, each divided by the distance.
+    u: Plane, v: Plane,
+    ink: u32,
+    /// Where the drawing begins in the art, plus 1. 0 is a triangle of one ink.
+    art: u32,
+    /// The size of the drawing is a power of two: this many bits.
+    wide_bits: u32, high_bits: u32,
+    /// The same numbers above give the same sum.
+    sum: u32,
+    /// How far away its farthest corner is, in 256 steps.
+    far: u32,
+}
+
+/// A corner as the camera sees it: `x` to the right, `y` down, `z` away.
+@repr(C) @derive(Copy)
+struct Corner { x: f32, y: f32, z: f32, light: f32, u: f32, v: f32 }
+
+/// The numbers of the things in each band, in the order in which they came.
+@repr(C) @derive(Copy)
+struct Lists { first: [u32; 97], numbers: [u16; 32768] }
+
+@repr(C) @derive(Copy)
+pub struct Stage {
+    pub eye: Place,
+    /// How strong the eye enlarges: half of the width of the screen divided by this is the tangent of half of the angle.
+    pub zoom: f32,
+    /// Where the light comes from, one long.
+    pub sun: Vec3,
+    /// The light where no sun comes, 0 to 1.
+    pub shade: f32,
+    /// How far one can see. Things get the darkest tone of their ink there. 0 is no fog.
+    pub fog: f32,
+    /// How rough the dots of the print are, from 0 for smooth to 4 for a poster.
+    pub grain: f32,
+    /// The color where nothing is.
+    pub paper: u32,
+    /// Change this number when the art is not the same any more. A game whose art never changes can forget it.
+    pub art_turn: u32,
+    /// What the pictures of the last second took, in millionths of a second, and how fast the processor ran, in MHz. Both are 0 when the host does not know it.
+    pub took: u32,
+    pub speed: u32,
+    /// The sum of all that changes each dot: the inks, the paper and the grain.
+    dress: u64,
+    /// Sixteen tones for each ink, one after the other.
+    inks: [u32; 4096],
+    corners: [Corner; 1024],
+    world: [Vec3; 1024],
+    triangles: [Triangle; 4096],
+    /// How many triangles are on the stage now.
+    pub count: u32,
+    marks: [Mark; 2048],
+    pub mark_count: u32,
+    /// The marks before this one are behind all solid things, and the others are in front of them.
+    front: u32,
+    /// The marks before this one are behind what the host draws itself, and the others are in front of it: `Stage.split`.
+    pub split_at: u32,
+    triangle_lists: Lists,
+    mark_lists: Lists,
+    fields: [Field; 4],
+    field_count: u32,
+    sparks: Sparks,
+    ground: Ground,
+}
+
+/// Call this one time, at the start.
+pub fn Stage.begin(mut s: Stage) {
+    s.eye = Place.at(0.0, 0.0, 0.0)
+    s.zoom = 900.0
+    s.sun = Vec3 { x: 0.45, y: -0.8, z: -0.4 }.one_long()
+    s.shade = 0.25
+    s.fog = 0.0
+    s.grain = 1.0
+    s.paper = 0xffd2e8f2
+    s.art_turn = 0
+    s.took = 0
+    s.speed = 0
+    s.clear()
+    for i in 0u32..256 { s.ink(i, 0xff181410, 0xffd0c088, 0xffd2e8f2) }
+}
+
+/// Call this first in each picture. The eye, the light and the inks stay.
+pub fn Stage.clear(mut s: Stage) {
+    s.count = 0
+    s.mark_count = 0
+    s.front = 0
+    s.split_at = 0
+    s.field_count = 0
+    s.sparks.count = 0
+    s.ground.on = false
+}
+
+/// Here comes what the host draws itself, such as the cartridges of the menu: what was put until now is behind it.
+pub fn Stage.split(mut s: Stage) { s.split_at = s.mark_count }
+
+/// Call this last in each picture, and then draw the bands.
+pub fn Stage.close(mut s: Stage) {
+    // With no solid thing, all marks are in front.
+    if s.count == 0 && !s.ground.on { s.front = 0 }
+    s.sparks.close()
+    let first = [0u32; 97]
+    for i in 0..s.count.to_u64() { tally(mut first, s.triangles[i].top, s.triangles[i].bottom) }
+    add_up(mut first)
+    let order = [0u16; 4096]
+    s.near_first(mut order)
+    for i in 0..s.count.to_u64() {
+        let t = order[i].to_u64()
+        s.triangle_lists.put(mut first, t, s.triangles[t].top, s.triangles[t].bottom)
+    }
+    s.triangle_lists.first = first
+    let mark_first = [0u32; 97]
+    for i in 0..s.mark_count.to_u64() { tally(mut mark_first, s.marks[i].top, s.marks[i].bottom) }
+    add_up(mut mark_first)
+    for i in 0..s.mark_count.to_u64() { s.mark_lists.put(mut mark_first, i, s.marks[i].top, s.marks[i].bottom) }
+    s.mark_lists.first = mark_first
+    s.dress = fold(sum_of(s.inks), s.paper.to_u64() | (std.f32.to_bits(s.grain).to_u64() << 32))
+    s.dress = fold(s.dress, s.art_turn.to_u64())
+}
+
+/// The numbers of the triangles, near ones first: what is behind them then costs almost nothing.
+fn Stage.near_first(s: Stage, mut order: [u16; 4096]) {
+    let next = [0u32; 257]
+    for i in 0..s.count.to_u64() {
+        let step = s.triangles[i].far.to_u64() + 1
+        next[step] = next[step] + 1
+    }
+    for i in 1..257 { next[i] = next[i] + next[i - 1] }
+    for i in 0..s.count.to_u64() {
+        let step = s.triangles[i].far.to_u64()
+        order[next[step].to_u64()] = i.to_u16()
+        next[step] = next[step] + 1
+    }
+}
+
+/// Puts one more number into a sum.
+@inline(always) @overflow(wrap) fn fold(sum: u64, n: u64) -> u64 {
+    let next = (sum ^ n) * 0x9e3779b97f4a7c15
+    next ^ (next >> 29)
+}
+
+/// The sum of many numbers, eight at the same time.
+@overflow(wrap) pub fn sum_of(numbers: [u32]) -> u64 {
+    let sums = std.simd.u32x8.from_array([1, 2, 3, 4, 5, 6, 7, 8])
+    let times = std.simd.u32x8.splat(16777619)
+    for i in 0..numbers.len() / 8 {
+        let next = (sums ^ std.simd.u32x8.load_slice(numbers, i * 8)) * times
+        sums = next ^ (next >> 15)
+    }
+    let all = std.simd.u32x8.to_array(sums)
+    let sum: u64 = 0
+    for s in all { sum = fold(sum, s.to_u64()) }
+    sum
+}
+
+/// What a band looks like, as one number. A host that has the band of the last time with the same number does not have to draw it. It is never 0.
+pub fn Stage.band_sum(s: Stage, number: u64) -> u64 {
+    let sum = s.dress
+    let top = (number * BAND).to_i32()
+    for i in 0..s.field_count.to_u64() {
+        if s.fields[i].top < top + 8 && s.fields[i].bottom > top { sum = fold(sum, s.fields[i].sum.to_u64() | 0x400000000) }
+    }
+    if s.sparks.count > 0 { sum = fold(sum, s.sparks.sums[number].to_u64() | ((if number == 0 { 0 } else { s.sparks.sums[number - 1] }).to_u64() << 32)) }
+    if s.ground.on && s.ground.from < top + 8 { sum = fold(sum, s.ground.sum.to_u64() | 0x800000000) }
+    let (from, to) = s.mark_lists.range(number)
+    for i in from..to {
+        let m = s.mark_lists.numbers[i].to_u64()
+        sum = fold(sum, s.marks[m].sum.to_u64() | (if m < s.front.to_u64() { 0x100000000 } else { 0 }))
+    }
+    let (first, last) = s.triangle_lists.range(number)
+    for i in first..last { sum = fold(sum, s.triangles[s.triangle_lists.numbers[i].to_u64()].sum.to_u64() | 0x200000000) }
+    sum | 1
+}
+
+/// True when there is nothing in a band, only paper.
+pub fn Stage.is_bare(s: Stage, number: u64) -> bool {
+    let top = (number * BAND).to_i32()
+    if s.sparks.count > 0 || (s.ground.on && s.ground.from < top + 8) { return false }
+    for i in 0..s.field_count.to_u64() { if s.fields[i].top < top + 8 && s.fields[i].bottom > top { return false } }
+    let (from, to) = s.mark_lists.range(number)
+    let (first, last) = s.triangle_lists.range(number)
+    from >= to && first >= last
+}
+
+fn tally(mut first: [u32; 97], top: i32, bottom: i32) {
+    for band in (top / 8).to_u64()..((bottom + 7) / 8).to_u64() { first[band] = first[band] + 1 }
+}
+
+/// From how many there are in each band to where the list of each band ends.
+fn add_up(mut first: [u32; 97]) {
+    let sum: u32 = 0
+    for i in 0..97 {
+        let here = first[i]
+        first[i] = sum
+        sum = sum + here
+    }
+}
+
+/// `at` has where the next number of each band goes. At the end that is where the list of the next band begins.
+fn Lists.put(mut l: Lists, mut at: [u32; 97], number: u64, top: i32, bottom: i32) {
+    for band in (top / 8).to_u64()..((bottom + 7) / 8).to_u64() {
+        let to = at[band].to_u64()
+        if to < PLACES { l.numbers[to] = number.to_u16() }
+        at[band] = at[band] + 1
+    }
+}
+
+/// After `put`, `first` has the end of each list, so a list begins where the one before it ends.
+fn Lists.range(l: Lists, band: u64) -> (u64, u64) {
+    let from = if band == 0 { 0u64 } else { l.first[band - 1].to_u64() }
+    (std.num.min(from, PLACES), std.num.min(l.first[band].to_u64(), PLACES))
+}
+
+fn mix_byte(a: u32, b: u32, part: u32, parts: u32, shift: u32) -> u32 {
+    let from = (a >> shift) & 255
+    let to = (b >> shift) & 255
+    ((from * (parts - part) + to * part + parts / 2) / parts) << shift
+}
+
+/// A color between two, at `part` of `parts`.
+pub fn mix(a: u32, b: u32, part: u32, parts: u32) -> u32 {
+    0xff000000 | mix_byte(a, b, part, parts, 0) | mix_byte(a, b, part, parts, 8) | mix_byte(a, b, part, parts, 16)
+}
+
+/// Gives an ink its sixteen tones: in the dark, in the middle and in the light. A color is 0xffBBGGRR. There are 256 inks, and the system has the last three of them for its signs.
+pub fn Stage.ink(mut s: Stage, ink: u32, dark: u32, middle: u32, light: u32) {
+    for i in 0..TONES {
+        let t = i.to_u32()
+        s.inks[(ink % 256).to_u64() * TONES + i] = if t < 8 { mix(dark, middle, t, 8) } else { mix(middle, light, t - 8, 7) }
+    }
+}
+
+/// Gives one of the sixteen tones of an ink a color of its own.
+pub fn Stage.inks_at(mut s: Stage, ink: u32, tone: u64, color: u32) { s.inks[(ink % 256).to_u64() * TONES + tone % TONES] = color }
+
+/// The tones of one color: darker in the dark, and lighter in the light.
+pub fn Stage.color_ink(mut s: Stage, ink: u32, color: u32) { s.ink(ink, mix(color, 0xff181410, 5, 8), color, mix(color, 0xffffffff, 3, 8)) }
+
+/// An ink that is the same in each light, for letters and signs.
+pub fn Stage.flat_ink(mut s: Stage, ink: u32, color: u32) { s.ink(ink, color, color, color) }
+
+/// A stage with nothing on it, for a host that has no memory of its own to give.
+pub fn empty() -> Stage {
+    let nothing = vec(0.0, 0.0, 0.0)
+    let no = Plane { base: 0.0, across: 0.0, down: 0.0 }
+    let side = Side { x: 0.0, slope: 0.0, side: 0 }
+    let lists = Lists { first: [0; 97], numbers: [0; 32768] }
+    Stage {
+        eye: Place.at(0.0, 0.0, 0.0), zoom: 1.0, sun: nothing, shade: 0.0, fog: 0.0, grain: 0.0, paper: 0, art_turn: 0, took: 0, speed: 0, dress: 0,
+        inks: [0; 4096], corners: [Corner { x: 0.0, y: 0.0, z: 0.0, light: 0.0, u: 0.0, v: 0.0 }; 1024], world: [nothing; 1024],
+        triangles: [Triangle { top: 0, bottom: 0, sides: [side; 3], near: no, light: no, u: no, v: no, ink: 0, art: 0, wide_bits: 0, high_bits: 0, sum: 0, far: 0 }; 4096], count: 0,
+        marks: [NO_MARK; 2048], mark_count: 0, front: 0, split_at: 0,
+        triangle_lists: lists, mark_lists: lists, fields: [NO_FIELD; 4], field_count: 0, sparks: NO_SPARKS, ground: NO_GROUND,
+    }
+}

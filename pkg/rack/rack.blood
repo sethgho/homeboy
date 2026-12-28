@@ -1,0 +1,64 @@
+/// The cartridges of the menu: which ones are on the screen, and where. The shell says it in each picture, and the host draws them: with the graphics chip as solid things, or with the stage as flat ones.
+/// It is only a list. All places are dots of the screen, 1024 by 768, with `y` down.
+namespace rack
+
+/// More than two screens of the smallest ones.
+pub const MOST: u64 = 48
+
+/// The plastic of a cartridge and the ground of its picture. The menu has the same six for all that has a color.
+pub const CYAN: u32 = 0
+pub const PINK: u32 = 1
+pub const YELLOW: u32 = 2
+pub const LILAC: u32 = 3
+pub const ORANGE: u32 = 4
+pub const MINT: u32 = 5
+
+/// 0xffBBGGRR, as in pkg/stage.
+pub const COLORS: [u32; 6] = [0xffe7d427, 0xff8d54ff, 0xff22daff, 0xffed92a7, 0xff4878ff, 0xffdbffce]
+
+/// The form of the plastic. One system has one form.
+pub const HOMEBOY: u32 = 0
+pub const SUPER: u32 = 1
+pub const GENESIS: u32 = 2
+/// All other old systems.
+pub const PLAIN: u32 = 3
+
+@repr(C) @derive(Copy)
+pub struct Cart {
+    /// The game of the shelf whose picture is on the label, or `NOBODY` for a label with no picture.
+    pub slot: u32,
+    pub form: u32,
+    pub color: u32,
+    /// What stands on the label. It ends at the first byte 0.
+    pub name: [u8; 16],
+    pub number: u32,
+    /// Its middle, and how wide its front is when it looks at us straight. A cartridge is 284 wide and 234 high in the grid, and the form stays the same at each size.
+    pub x: f32, pub y: f32, pub wide: f32,
+    /// How far it comes out of the screen, in dots. The shadow says it.
+    pub lift: f32,
+    /// In radians: round the line from the top to the bottom, round the line from the left to the right, and with the clock.
+    pub turn: f32, pub nod: f32, pub roll: f32,
+    /// 1 is full light, and 0 is as dark as the ground.
+    pub light: f32,
+    /// Below this width a label shows only its picture, with no name and no number: the small ones of the list.
+    pub bare: bool,
+}
+
+pub const NOBODY: u32 = 0xffffffff
+/// These are no games: the portraits of the two players, and a game that comes from a friend and has no picture here yet.
+pub const TWO: u32 = 0xfffffffe
+pub const ONE: u32 = 0xfffffffd
+pub const PRESENT: u32 = 0xfffffffc
+pub const NO_CART: Cart = Cart { slot: NOBODY, form: HOMEBOY, color: CYAN, name: [0; 16], number: 0, x: 0.0, y: 0.0, wide: 0.0, lift: 0.0, turn: 0.0, nod: 0.0, roll: 0.0, light: 1.0, bare: false }
+
+/// The first cartridge is the farthest one, and the picked one is the last. Between `top` and `bottom` one sees them, and nowhere else.
+@repr(C) @derive(Copy)
+pub struct Rack { pub carts: [Cart; 48], pub many: u64, pub top: f32, pub bottom: f32 }
+
+pub fn empty() -> Rack { Rack { carts: [NO_CART; 48], many: 0, top: 0.0, bottom: 768.0 } }
+
+pub fn Rack.put(mut r: Rack, c: Cart) {
+    if r.many >= MOST || c.wide <= 0.0 || c.x + c.wide < 0.0 || c.x - c.wide > 1024.0 || c.y + c.wide < r.top || c.y - c.wide > r.bottom { return }
+    r.carts[r.many] = c
+    r.many += 1
+}

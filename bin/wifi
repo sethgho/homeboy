@@ -1,0 +1,18 @@
+#!/bin/sh
+# Gives both handhelds the home Wi-Fi, over the home Wi-Fi that they are on now. The first time a form in bb asks for the name and the password. `bin/wifi new` asks for a new one: do that before the old one goes away, because a handheld keeps the last three.
+# When the old one is gone already: hold MENU for six seconds, choose the new Wi-Fi in the stock menu, and turn the handheld off and on. Our programs know the networks of the stock menu too.
+# Nobody sees them: the crib keeps only the key that Wi-Fi makes of them, and the file of the form goes away.
+set -eu
+cd "$(dirname "$0")/.."
+state=${CRIB_HOME:-$HOME/.local/state/homeboy-crib}
+form=$state/wifi.env
+if [ ! -s "$state/wifi" ] || [ "${1:-}" = new ]; then
+  bb secret request HOMEBOY_WIFI_NAME HOMEBOY_WIFI_PASSWORD \
+    --purpose "Let the two handhelds get new games from the crib over the home Wi-Fi" \
+    --describe HOMEBOY_WIFI_NAME "The name of the home Wi-Fi" \
+    --describe HOMEBOY_WIFI_PASSWORD "Its password" \
+    --write-env "$form"
+  bin/crib join "$form"
+  rm "$form"
+fi
+exec bin/crib wifi both

@@ -1,0 +1,29 @@
+/// The short tunes of the menu.
+namespace shell
+
+@repr(C, u32) @derive(Copy, Eq)
+enum Tune { None, Hello, Asks, Wins, Fails }
+
+/// When a note comes, in milliseconds, which key it has, and how long it is.
+const HELLO: [(u32, u32, u32); 6] = [(0, 36, 260), (90, 55, 120), (180, 60, 120), (270, 63, 120), (360, 67, 420), (360, 48, 420)]
+const ASKS: [(u32, u32, u32); 6] = [(0, 72, 120), (110, 79, 220), (420, 72, 120), (530, 79, 220), (840, 72, 120), (950, 84, 300)]
+const WINS: [(u32, u32, u32); 6] = [(0, 60, 110), (90, 64, 110), (180, 67, 110), (270, 72, 160), (400, 67, 110), (490, 76, 460)]
+const FAILS: [(u32, u32, u32); 6] = [(0, 55, 160), (170, 51, 160), (340, 48, 360), (340, 36, 360), (9000, 0, 0), (9000, 0, 0)]
+
+fn Shell.play(mut s: Shell, tune: Tune, now: u32) {
+    s.tune = tune
+    s.tune_at = now
+    s.tune_next = 0
+}
+
+/// Starts each note when its time is there.
+fn Shell.sing(mut s: Shell, now: u32) {
+    let notes = match s.tune { Tune.None => return, Tune.Hello => HELLO, Tune.Asks => ASKS, Tune.Wins => WINS, Tune.Fails => FAILS }
+    while s.tune_next < 6 {
+        let (at, key, ms) = notes[s.tune_next.to_u64()]
+        if since(now, s.tune_at) < at { return }
+        if ms > 0 { s.sound.note((s.tune_next % 4).to_u64(), if key < 50 { sound.Shape.Triangle } else { sound.Shape.Thin }, key, ms, if key < 50 { 70 } else { 32 }) }
+        s.tune_next = s.tune_next + 1
+    }
+    s.tune = Tune.None
+}

@@ -1,0 +1,48 @@
+/// Pictures of the menu with no handheld and no graphics chip, as the painter draws them: `look <what> <milliseconds> <cart>...` writes a PPM. What `what` can say is in shell/pose.blood, and `volt` at its start is the second handheld.
+/// `film` in it plays the menu: the next word is then `RIGHT:4,wait:60,A:4`, buttons and for how many pictures each one is down. The PPM pictures come one after the other: `ffmpeg -f image2pipe -framerate 60 -c:v ppm -i -`.
+namespace look
+
+fn picture(px: [u32]) needs { std.sys.Stdio } {
+    let out: std.bytes.Bytes = std.bytes.Bytes.new()
+    out.push_str("P6 1024 768 255\n")
+    for p in px { for i in 0u32..3 { out.push_byte((p >> (i * 8)).to_u8()) } }
+    try { std.sys.Stdio.write_out(out)? } catch { _ => {} }
+}
+
+fn paint(s: shell.Shell, mut st: stage.Stage, mut px: [u32]) needs { std.sys.Stdio } {
+    st.close()
+    for number in 0..stage.BANDS { st.paint(number, s.art, mut px[number * stage.BAND_DOTS..(number + 1) * stage.BAND_DOTS]) }
+    picture(px)
+}
+
+const BUTTONS: [(str, u32); 12] = [("LEFT", pixels.LEFT), ("RIGHT", pixels.RIGHT), ("UP", pixels.UP), ("DOWN", pixels.DOWN), ("A", pixels.A), ("B", pixels.B), ("X", pixels.X), ("Y", pixels.Y), ("L1", pixels.L1), ("R1", pixels.R1), ("R2", pixels.R2), ("SELECT", pixels.SELECT)]
+
+fn film(script: str, mut s: shell.Shell, mut st: stage.Stage, mut px: [u32]) needs { std.sys.Stdio } {
+    let now: u32 = 5000
+    s.begin(now, mut st)
+    for part in script.split(",") {
+        let words = part.split(":")
+        let pad: u32 = 0
+        for (name, bit) in BUTTONS { if words[0] == name { pad = bit } }
+        for i in 0..(std.num.parse_u64(words[1]) ?? 1) {
+            now += if i % 3 == 0 { 16 } else { 17 }
+            // What a game does is not in the film: the menu goes on as if it was over at once.
+            let _ = s.turn(now, pad)
+            s.draw(now, mut st)
+            paint(s, mut st, mut px)
+        }
+    }
+}
+
+pub fn main() needs { std.sys.Stdio, std.sys.Env, std.sys.Fs } {
+    let args = std.os.args()
+    let st = stage.empty()
+    st.begin()
+    let s = shell.blank(if args[0].starts_with("volt") { 2 } else { 1 })
+    s.show_battery(82, args[0].ends_with("-"))
+    let px = std.Vec.filled<u32>(stage.WIDE * stage.HIGH, 0)
+    for i in 2..args.len() { try { let _ = s.put([], std.sys.Fs.read(args[i])?) } catch { _ => {} } }
+    if args[0].contains("film") { return film(args[1], mut s, mut st, mut px) }
+    s.pose(args[0], (std.num.parse_u64(args[1]) ?? 5000).to_u32(), mut st)
+    paint(s, mut st, mut px)
+}

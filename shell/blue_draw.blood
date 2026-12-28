@@ -1,0 +1,146 @@
+/// How the page "Bluetooth" looks. The rules are in blue.blood.
+namespace shell
+
+fn Shell.draw_blue(s: Shell, now: u32, t: f32, mut st: stage.Stage) {
+    match s.blue.page {
+        BluePage.List => s.draw_phones(now, t, mut st),
+        _ => s.draw_blue_answer(now, t, mut st),
+    }
+}
+
+/// For the row in the settings: what has our sound now. It ends at `right`.
+fn Shell.draw_blue_row(s: Shell, right: f32, y: f32, ink: u32, mut st: stage.Stage) {
+    if s.blue.on.net.size == 0 { return words_to(mut st, face.MONO, right, y - 3.0, 22.0, stage.bytes("NONE"), stage.with(ink).strong(0.6)) }
+    let wide = std.f32.min(stage.wide_of(stage.Type.Text, s.blue.on.net.readable(), 34.0), 240.0)
+    let _ = draw_net_name(mut st, s.blue.on.net, right - wide, y, 34.0, 240.0, stage.with(ink))
+}
+
+/// Headphones, `size` wide: a band and two cushions.
+fn draw_phones_icon(mut st: stage.Stage, x: f32, y: f32, size: f32, ink: u32) {
+    let look = stage.with(ink)
+    let last = (x - size * 0.42, y + size * 0.1)
+    for i in 1u32..13 {
+        let turn = 3.1415927 * (1.0 - i.to_f32() / 12.0)
+        let next = (x + std.f32.cos(turn) * size * 0.42, y + size * 0.1 - std.f32.sin(turn) * size * 0.46)
+        st.line(last.0, last.1, next.0, next.1, size * 0.1, look)
+        last = next
+    }
+    for side in [-1.0f32, 1.0] { st.block(x + side * size * 0.4 - size * 0.12, y + size * 0.02, size * 0.24, size * 0.4, look.round(size * 0.1)) }
+}
+
+fn Shell.draw_phones(s: Shell, now: u32, t: f32, mut st: stage.Stage) {
+    s.draw_ground("BLUETOOTH", mut st)
+    if s.blue.count == 0 {
+        s.draw_no_phones(now, t, mut st)
+        let _ = key(mut st, 28.0, "B", "Back", true)
+        return
+    }
+    // The picked one stays near the middle, and the list goes by.
+    let most = if s.blue.count > NET_ROWS { s.blue.count - NET_ROWS } else { 0 }
+    let first = std.num.min(if s.blue.pick > 3 { s.blue.pick - 3 } else { 0 }, most)
+    for i in first..std.num.min(first + NET_ROWS, s.blue.count) { s.draw_phone(i, 104.0 + (i - first).to_f32() * NET_HIGH, mut st) }
+    if most > 0 {
+        let long = 584.0 * NET_ROWS.to_f32() / s.blue.count.to_f32()
+        st.block(608.0, 104.0, 6.0, 584.0, stage.with(WORDS).strong(0.2))
+        st.block(608.0, 104.0 + (584.0 - long) * first.to_f32() / most.to_f32(), 6.0, long, stage.with(WORDS))
+    }
+    let phone = s.picked_phone()
+    s.draw_about_phone(phone, mut st)
+    let next = go_key(mut st, 28.0, KEYS_AT, if s.has_sound(phone) { "Disconnect" } else if phone.net.mark == Mark.Added { "Connect" } else { "Pair" })
+    let after = key(mut st, next, "B", "Back", true)
+    if phone.net.mark == Mark.Added { let _ = key(mut st, after, "X", "Forget", true) }
+}
+
+fn Shell.draw_phone(s: Shell, i: u32, y: f32, mut st: stage.Stage) {
+    let phone = s.blue.phones[i.to_u64()]
+    let picked = i == s.blue.pick
+    if picked { draw_pick(28.0, y, 564.0, 66.0, mut st) }
+    let ink = if picked { BLACK } else { WORDS }
+    let near = phone.net.strong > 0
+    let _ = draw_net_name(mut st, phone.net, 60.0, y + 45.0, 36.0, 360.0, stage.with(ink).strong(if near { 1.0 } else { 0.5 }))
+    if s.has_sound(phone) {
+        st.disc(476.0, y + 33.0, 15.0, stage.with(if picked { BLACK } else { MINE }))
+        draw_check(mut st, 476.0, y + 33.0, 7.0, 4.0, stage.with(if picked { YELLOW } else { BLACK }))
+    } else if phone.net.mark == Mark.Added { draw_check(mut st, 476.0, y + 33.0, 10.0, 5.0, stage.with(ink).strong(if near { 1.0 } else { 0.5 })) }
+    if near { draw_strong(mut st, 526.0, y + 50.0, phone.net.strong, ink) }
+}
+
+/// Beside the list: what the picked one is, and what to do.
+fn Shell.draw_about_phone(s: Shell, phone: Phone, mut st: stage.Stage) {
+    draw_card(mut st)
+    let ink = stage.with(WORDS)
+    let _ = draw_net_name(mut st, phone.net, 664.0, 296.0, 40.0, 310.0, ink)
+    let words = if s.has_sound(phone) { "The sound goes here now. The volume buttons work." } else if phone.net.mark == Mark.Added { if phone.net.strong > 0 { "You paired it. Turn it on, and connect." } else { "You paired it. If it is on and near, connect." } } else { "New. Put it in pairing mode first: often you hold its button." }
+    let _ = paragraph(mut st, 664.0, 342.0, 29.0, 310.0, words, ink)
+}
+
+/// The stock programs answer in some seconds, so with nothing after this time they do not run.
+const NO_BLUE_AFTER: u32 = 20000
+
+fn Shell.draw_no_phones(s: Shell, now: u32, t: f32, mut st: stage.Stage) {
+    let dead = !s.blue.loaded && since(now, s.blue.opened_at) > NO_BLUE_AFTER
+    if !dead { rings(mut st, 850.0, 392.0, t) }
+    let ink = stage.with(WORDS)
+    st.write(stage.Type.Text, 60.0, 340.0, 48.0, if dead { "Bluetooth does not answer" } else { "Looking for headphones" }, ink)
+    let words = if dead { "Turn the handheld off and on, and try again." } else { "Put them in pairing mode, near the handheld. Only headphones and speakers show here." }
+    let _ = paragraph(mut st, 60.0, 392.0, 32.0, 480.0, words, ink)
+}
+
+/// One thing in the middle: it pairs, what came of it, or the question if he wants to forget it.
+fn Shell.draw_blue_answer(s: Shell, now: u32, t: f32, mut st: stage.Stage) {
+    s.draw_ground("BLUETOOTH", mut st)
+    let waits = s.blue.page == BluePage.Waits
+    let forgets = s.blue.page == BluePage.Forget
+    let joins = s.blue.wish == BlueWish.Join
+    let good = s.blue.word == BlueWord.On
+    if waits { rings(mut st, 512.0, 366.0, t) } else if forgets { words_mid(mut st, face.HEAD, 512.0, 432.0, 180.0, stage.bytes("?"), stage.with(YELLOW)) } else if good { draw_phones_icon(mut st, 512.0, 366.0, 190.0, WORDS) } else {
+        for side in [-1.0f32, 1.0] { st.line(512.0 - 58.0, 366.0 - 58.0 * side, 512.0 + 58.0, 366.0 + 58.0 * side, 30.0, stage.with(WORDS)) }
+    }
+    draw_head(112.0, if forgets { "Forget this one?" } else if waits { match s.blue.wish { BlueWish.Join => "Connecting", BlueWish.Leave => "Disconnecting", BlueWish.Forget => "Forgetting it" } } else {
+        match s.blue.word {
+            BlueWord.On => "The sound is in your ears",
+            BlueWord.Mute => "It is on, but takes no sound",
+            BlueWord.Refused => "It said no",
+            BlueWord.Gone => "It does not answer",
+            _ => "Bluetooth does not answer",
+        }
+    }, mut st)
+    let name = s.blue.chosen.net.readable()
+    let size = std.f32.min(56.0, 900.0 / std.f32.max(stage.wide_of(stage.Type.Text, name, 1.0), 0.1))
+    let left = 512.0 - stage.wide_of(stage.Type.Text, name, size) * 0.5
+    st.letters(stage.Type.Text, left, 620.0, size, name, stage.with(PAPER))
+    let words = if forgets { "You can pair it again later." } else if waits { if joins { if since(now, s.blue.asked_at) > 20000 { "It takes long. Up to a minute is normal." } else { "This takes some seconds." } } else { "" } } else {
+        match s.blue.word {
+            BlueWord.On => "The sound comes a little later than the picture.",
+            BlueWord.Mute => "Turn it off and on, and connect again.",
+            BlueWord.Refused => "Put it in pairing mode and try again.",
+            BlueWord.Gone => "Is it on, near, and in pairing mode? Try again.",
+            _ => "Turn the handheld off and on, and try again.",
+        }
+    }
+    st.write_mid(stage.Type.Text, 512.0, 672.0, 30.0, words, stage.with(PAPER))
+    if forgets {
+        let next = key(mut st, 28.0, "A", "Forget it", true)
+        let _ = key(mut st, next, "B", "Keep it", true)
+    } else { let _ = if waits { key(mut st, 28.0, "B", "Back", true) } else { key(mut st, 28.0, "A", "OK", true) } }
+}
+
+/// For pose.blood.
+fn Shell.pose_blue(mut s: Shell, what: str, now: u32) {
+    s.desk.room = Room.Blue
+    s.blue.opened_at = now
+    if !what.contains("looks") {
+        let near = "02:00:00:00:00:01 88 m 5265642053747564696f\n02:00:00:00:00:02 74 - 4b69746368656e20537065616b6572\n02:00:00:00:00:03 41 - 536c65657020427564732050726f\n02:00:00:00:00:04 0 m 4f6c642048656164736574\n"
+        let all = [0u8; 200]
+        for i in 0..near.len() { all[i] = near.byte(i) }
+        s.tell_phones(all[0..near.len()])
+    }
+    s.blue.chosen = s.blue.phones[0]
+    if what.contains("on") { s.tell_blue_on(stage.bytes("02:00:00:00:00:01 5265642053747564696f")[0..38]) }
+    if what.contains("new") { s.blue.pick = 1 }
+    if what.contains("dead") { s.blue.opened_at = now - 60000 }
+    s.blue.asked_at = now
+    if what.contains("joins") { s.blue.page = BluePage.Waits }
+    if what.contains("forget") { s.blue.page = BluePage.Forget }
+    for (name, word) in [("worked", BlueWord.On), ("gone", BlueWord.Gone), ("refused", BlueWord.Refused)] { if what.contains(name) { s.hear_blue(word) } }
+}

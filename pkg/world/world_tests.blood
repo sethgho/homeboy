@@ -1,0 +1,215 @@
+namespace world
+
+/// A room of 16 by 16 cells of a metre, with a ceiling at 3 metres. Outside of it all is wall.
+fn room() -> Ground {
+    let g = Ground.new(16, 16, 1.0)
+    g.top = -3.0
+    g
+}
+
+fn run(mut w: World, g: Ground, steps: u64) { for _ in 0..steps { w.step(g, 1.0 / 60.0, 4) } }
+
+fn near(a: f32, b: f32, by: f32) -> bool { std.f32.abs(a - b) <= by }
+
+test "a ball falls and lies on the floor" {
+    let (w, g) = (World.new(), room())
+    let i = w.ball(stage.vec(8.0, -2.0, 8.0), 0.2, 1.0, 7)
+    assert i == 0
+    run(mut w, g, 300)
+    assert near(w.bodies[0].at.y, -0.2, 0.01)
+    assert near(w.bodies[0].at.x, 8.0, 0.01) && near(w.bodies[0].at.z, 8.0, 0.01)
+    assert w.bodies[0].sleeps()
+    assert w.lost == 0 && w.faults == 0
+}
+
+test "a box that falls turned lands flat and sleeps" {
+    let (w, g) = (World.new(), room())
+    let _ = w.box(stage.vec(8.0, -1.5, 8.0), stage.vec(0.3, 0.2, 0.25), round_axis(stage.vec(0.6, 0.0, 0.8), 0.5), 2.0, 1)
+    run(mut w, g, 400)
+    let b = w.bodies[0]
+    // It lies on one of its sides: its middle is that half above the floor.
+    let low = -b.at.y
+    assert near(low, 0.3, 0.01) || near(low, 0.2, 0.01) || near(low, 0.25, 0.01)
+    assert b.sleeps()
+}
+
+test "three boxes stand on each other" {
+    let (w, g) = (World.new(), room())
+    for k in 0u64..3 { let _ = w.box(stage.vec(8.0, -0.25 - k.to_f32() * 0.5, 8.0), stage.vec(0.25, 0.25, 0.25), NO_TURN, 1.0, 0) }
+    run(mut w, g, 600)
+    for k in 0u64..3 {
+        let b = w.bodies[k]
+        assert near(b.at.x, 8.0, 0.02) && near(b.at.z, 8.0, 0.02)
+        assert near(b.at.y, -0.25 - k.to_f32() * 0.5, 0.02)
+    }
+    assert w.bodies[2].sleeps()
+}
+
+test "a ball that bounces goes up less each time" {
+    let (w, g) = (World.new(), room())
+    let _ = w.ball(stage.vec(8.0, -2.0, 8.0), 0.2, 1.0, 0)
+    w.bodies[0].bounce = 0.7
+    let (rose, high, up) = (0u32, -0.2f32, false)
+    let highs: Vec<f32> = []
+    for _ in 0..240 {
+        w.step(g, 1.0 / 60.0, 4)
+        let y = w.bodies[0].at.y
+        let going_up = w.bodies[0].go.y < 0.0
+        if up && !going_up { highs.push(y) }
+        if going_up && !up { rose = rose + 1 }
+        up = going_up
+        high = std.f32.min(high, y)
+    }
+    assert rose >= 2 && highs.len() >= 2
+    // Up is a smaller y.
+    assert highs[0] > -2.0 && highs[1] > highs[0] && highs[0] < -0.5
+}
+
+test "a fast ball does not go through a wall" {
+    let (w, g) = (World.new(), room())
+    g.wall(10, 8)
+    let _ = w.ball(stage.vec(8.5, -1.0, 8.5), 0.1, 1.0, 0)
+    w.kick(0, stage.vec(40.0, 0.0, 0.0))
+    run(mut w, g, 60)
+    assert w.bodies[0].at.x < 10.0
+}
+
+test "two balls that meet push each other" {
+    let (w, g) = (World.new(), room())
+    let _ = w.ball(stage.vec(6.0, -0.2, 8.0), 0.2, 1.0, 0)
+    let _ = w.ball(stage.vec(8.0, -0.2, 8.0), 0.2, 1.0, 0)
+    w.bodies[0].bounce = 0.9
+    w.bodies[1].bounce = 0.9
+    w.kick(0, stage.vec(4.0, 0.0, 0.0))
+    run(mut w, g, 120)
+    assert w.bodies[1].at.x > 8.5
+    assert w.bodies[0].at.x < w.bodies[1].at.x - 0.39
+    // The one that came gave most of its speed to the other.
+    assert w.bodies[0].go.long() < w.bodies[1].go.long()
+}
+
+test "one who walks slides along a wall and does not go into it" {
+    let g = room()
+    for z in 0u32..16 { g.wall(10, z) }
+    let at = stage.vec(9.0, 0.0, 5.0)
+    for _ in 0..100 { at = g.walk(at, 0.3, stage.vec(0.1, 0.0, 0.1)) }
+    assert at.x <= 10.0 - 0.3 + 0.01
+    assert at.z > 12.0
+}
+
+test "one who walks into a corner stays out of both walls" {
+    let g = room()
+    let at = stage.vec(14.0, 0.0, 14.0)
+    for _ in 0..100 { at = g.walk(at, 0.4, stage.vec(0.2, 0.0, 0.2)) }
+    assert at.x <= 16.0 - 0.4 + 0.01 && at.z <= 16.0 - 0.4 + 0.01
+    assert at.x > 15.0 && at.z > 15.0
+}
+
+test "a line sees the first wall, or the body before it" {
+    let (w, g) = (World.new(), room())
+    g.wall(12, 8)
+    let seen = w.look(g, stage.vec(8.5, -1.0, 8.5), stage.vec(1.0, 0.0, 0.0), 20.0)
+    assert seen.what == HOUSE && near(seen.far, 3.5, 0.001) && seen.n.x == -1.0
+    let _ = w.box(stage.vec(10.5, -1.0, 8.5), stage.vec(0.2, 0.2, 0.2), NO_TURN, 1.0, 0)
+    let first = w.look(g, stage.vec(8.5, -1.0, 8.5), stage.vec(1.0, 0.0, 0.0), 20.0)
+    assert first.what == 0 && near(first.far, 1.8, 0.001)
+    let down = w.look(g, stage.vec(3.5, -1.0, 3.5), stage.vec(0.0, 1.0, 0.0), 20.0)
+    assert down.what == HOUSE && near(down.far, 1.0, 0.001)
+}
+
+test "the world goes back to a copy, to the last bit" {
+    let (w, g) = (World.new(), room())
+    for k in 0u64..12 { let _ = w.box(stage.vec(6.0 + (k % 4).to_f32() * 0.7, -0.5 - (k / 4).to_f32() * 0.6, 8.0 + (k % 3).to_f32() * 0.1), stage.vec(0.25, 0.25, 0.25), round_axis(stage.vec(0.0, 1.0, 0.0), k.to_f32() * 0.3), 1.0, 0) }
+    let _ = w.ball(stage.vec(4.0, -0.5, 8.0), 0.3, 3.0, 0)
+    w.kick(12, stage.vec(6.0, 0.0, 0.0))
+    run(mut w, g, 30)
+    let kept = w
+    run(mut w, g, 50)
+    let once = w
+    w = kept
+    run(mut w, g, 50)
+    for i in 0..BODIES {
+        let (a, b) = (once.bodies[i], w.bodies[i])
+        assert std.f32.to_bits(a.at.x) == std.f32.to_bits(b.at.x) && std.f32.to_bits(a.at.y) == std.f32.to_bits(b.at.y) && std.f32.to_bits(a.at.z) == std.f32.to_bits(b.at.z)
+        assert std.f32.to_bits(a.turn.w) == std.f32.to_bits(b.turn.w)
+    }
+}
+
+test "what is not a number does not come into the world" {
+    let (w, g) = (World.new(), room())
+    let nan = 0.0f32 / 0.0
+    assert w.ball(stage.vec(nan, 0.0, 0.0), 0.2, 1.0, 0) == BODIES
+    let _ = w.ball(stage.vec(8.0, -0.2, 8.0), 0.2, 1.0, 0)
+    w.kick(0, stage.vec(nan, 1.0, 0.0))
+    run(mut w, g, 10)
+    assert fine(w.bodies[0].at)
+    w.bodies[0].go = stage.vec(nan, 0.0, 0.0)
+    run(mut w, g, 2)
+    assert fine(w.bodies[0].at) && fine(w.bodies[0].go) && w.faults >= 1
+}
+
+test "a hit says how fast it was" {
+    let (w, g) = (World.new(), room())
+    let _ = w.ball(stage.vec(8.0, -2.0, 8.0), 0.2, 1.0, 0)
+    let (hits, fastest) = (0u32, 0.0f32)
+    for _ in 0..120 {
+        w.step(g, 1.0 / 60.0, 4)
+        hits = hits + w.many_hits
+        for k in 0..w.many_hits.to_u64() { fastest = std.f32.max(fastest, w.hits[k].speed) }
+    }
+    assert hits >= 1
+    // From 1.8 metres: about 5.9 metres a second.
+    assert fastest > 5.0 && fastest < 6.5
+}
+
+test "a world of 32 bodies fits the part of a game that goes back" {
+    assert std.mem.size_of<World>() <= 8192
+}
+
+test "a pile of 30 things settles and sleeps, with nothing lost" {
+    let (w, g) = (World.new(), room())
+    for k in 0u64..30 {
+        let at = stage.vec(6.0 + (k % 5).to_f32() * 0.8, -0.4 - (k / 10).to_f32() * 0.9, 6.0 + ((k / 5) % 2).to_f32() * 0.8)
+        if k % 3 == 0 { let _ = w.ball(at, 0.25, 1.0, 0) } else { let _ = w.box(at, stage.vec(0.3, 0.2, 0.25), round_axis(stage.vec(0.0, 1.0, 0.0), k.to_f32()), 1.0, 0) }
+    }
+    run(mut w, g, 900)
+    let (asleep, lowest) = (0u32, -100.0f32)
+    for i in 0..30u64 {
+        if w.bodies[i].sleeps() { asleep = asleep + 1 }
+        lowest = std.f32.max(lowest, w.bodies[i].at.y)
+    }
+    assert asleep >= 28
+    // Nothing went through the floor.
+    assert lowest < 0.0
+    assert w.lost == 0 && w.faults == 0
+}
+
+test "a box that is kicked slides and stops" {
+    let (w, g) = (World.new(), room())
+    let _ = w.box(stage.vec(4.0, -0.2, 8.0), stage.vec(0.2, 0.2, 0.2), NO_TURN, 1.0, 0)
+    run(mut w, g, 40)
+    w.kick(0, stage.vec(3.0, 0.0, 0.0))
+    run(mut w, g, 240)
+    let b = w.bodies[0]
+    assert b.at.x > 4.3 && b.at.x < 6.0
+    assert b.go.long() < 0.05
+}
+
+test "a box turned on another box lies on it" {
+    let (w, g) = (World.new(), room())
+    let _ = w.box(stage.vec(8.0, -0.3, 8.0), stage.vec(0.5, 0.3, 0.5), NO_TURN, 4.0, 0)
+    let _ = w.box(stage.vec(8.1, -0.85, 8.0), stage.vec(0.2, 0.2, 0.2), round_axis(stage.vec(0.0, 1.0, 0.0), 0.785), 1.0, 0)
+    run(mut w, g, 300)
+    assert near(w.bodies[1].at.y, -0.8, 0.02)
+    assert near(w.bodies[1].at.x, 8.1, 0.02)
+}
+
+test "one who walks pushes a ball away" {
+    let (w, g) = (World.new(), room())
+    let _ = w.ball(stage.vec(8.0, -0.2, 8.0), 0.2, 1.0, 0)
+    run(mut w, g, 60)
+    assert w.bodies[0].sleeps()
+    assert w.shove(stage.vec(7.6, 0.0, 8.0), 0.3, 1.8, stage.vec(2.0, 0.0, 0.0)) == 1
+    run(mut w, g, 30)
+    assert w.bodies[0].at.x > 8.3
+}

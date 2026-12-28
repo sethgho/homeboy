@@ -1,0 +1,309 @@
+/// Gives a cart from one handheld to the other. It knows no radio and no clock: the caller brings the packets and the time.
+/// The taker leads. It asks for the pieces from a place on, keeps each one that comes, and then asks only for those that are missing. So a lost packet costs a moment and no more.
+namespace link
+
+@repr(C, u32) @derive(Copy, Eq)
+pub enum Phase { Idle, Offering, Giving, Given, Refused, Asked, Taking, Taken, Broken, Lost, Has, Ready, Newer }
+
+@repr(C) @derive(Copy)
+pub struct Link {
+    pub me: u32,
+    /// The other handheld, or 0 when none was heard yet.
+    pub peer: u32,
+    heard: u32,
+    said_hello: u32,
+    spoke: u32,
+    pub phase: Phase,
+    offer: u32,
+    /// The last offer that this handheld answered for good.
+    closed: u32,
+    /// How it answered: `NO`, `GOT`, `HAS` or `NEWER`.
+    closed_with: u32,
+    pub title: [u8; 16],
+    pub size: u32,
+    pub sum: u32,
+    /// Which version of the game it is.
+    pub version: u32,
+    /// The giver wants to play this game with the other one. A friend who does not have it gets it first. At a yes both are `Ready`.
+    pub play: bool,
+    /// Taker: the sum of the pieces that it has.
+    have: u32,
+    /// Giver: the next piece to send. Taker: the first piece that is missing.
+    piece: u32,
+    /// Giver: where the burst stops. Taker: where the pieces it asked for stop.
+    until: u32,
+    burst_from: u32,
+    /// The pieces from the first missing one on that the taker has already: bit 0 is that one, and never set.
+    got: u64,
+    /// The taker owes an answer now.
+    due: bool,
+}
+
+const NO: u32 = 0
+const GOT: u32 = 1
+const HAS: u32 = 2
+const NEWER: u32 = 3
+
+const BURST: u32 = 64
+const HELLO_EVERY: u32 = 500
+const NEAR_FOR: u32 = 2000
+const AGAIN_AFTER: u32 = 250
+/// A burst takes about 15 ms on the radio. After such a silence something is lost.
+const MISSING_AFTER: u32 = 60
+const LOST_AFTER: u32 = 6000
+
+pub fn Link.new(me: u32) -> Link {
+    Link {
+        me, peer: 0, heard: 0, said_hello: 0, spoke: 0, phase: Phase.Idle, offer: 0, closed: 0, closed_with: NO,
+        title: [0u8; 16], size: 0, sum: 0, version: 0, play: false, have: 0, piece: 0, until: 0, burst_from: 0, got: 0, due: false,
+    }
+}
+
+@overflow(wrap) fn since(now: u32, then: u32) -> u32 { now - then }
+
+/// A number that this handheld did not use before.
+@overflow(wrap) fn next_offer(l: Link, now: u32) -> u32 { (l.me * 2654435761) ^ (l.offer + now + 1) | 1 }
+
+pub fn Link.near(l: Link, now: u32) -> bool { l.peer != 0 && since(now, l.heard) < NEAR_FOR }
+
+pub fn Link.busy(l: Link) -> bool { l.phase != Phase.Idle }
+
+fn pieces(size: u32) -> u32 { ((size.to_u64() + PIECE - 1) / PIECE).to_u32() }
+
+/// From 0 to 100.
+pub fn Link.percent(l: Link) -> u32 {
+    let all = pieces(l.size)
+    if all == 0 { return 0 }
+    (l.piece.to_u64() * 100 / all.to_u64()).to_u32()
+}
+
+/// Asks the other one to play this game together.
+pub fn Link.invite(mut l: Link, now: u32, title: [u8; 16], size: u32, sum: u32, version: u32) {
+    if l.phase != Phase.Idle || size == 0 { return }
+    l.give(now, title, size, sum, version)
+    l.play = true
+}
+
+/// This handheld offers or gives a cart.
+pub fn Link.gives(l: Link) -> bool { l.phase == Phase.Offering || l.phase == Phase.Giving }
+
+/// The number that both have for the game that they play together.
+pub fn Link.session(l: Link) -> u32 { l.offer }
+
+/// Offers a cart to the other handheld.
+pub fn Link.give(mut l: Link, now: u32, title: [u8; 16], size: u32, sum: u32, version: u32) {
+    if l.phase != Phase.Idle || size == 0 { return }
+    l.offer = next_offer(l, now)
+    l.title = title
+    l.size = size
+    l.sum = sum
+    l.version = version
+    l.play = false
+    l.piece = 0
+    l.until = 0
+    l.burst_from = 0
+    l.phase = Phase.Offering
+    l.heard = now
+    l.spoke = now - std.num.min(AGAIN_AFTER, now)
+}
+
+pub fn Link.accept(mut l: Link, now: u32) {
+    if l.phase != Phase.Asked { return }
+    l.phase = Phase.Taking
+    l.piece = 0
+    l.have = 0
+    l.got = 0
+    l.until = 0
+    l.heard = now
+    l.due = true
+}
+
+pub fn Link.refuse(mut l: Link) {
+    if l.phase != Phase.Asked { return }
+    l.close(NO)
+    l.phase = Phase.Idle
+}
+
+/// Yes to an invitation, and the game is here already or it just came.
+pub fn Link.agree(mut l: Link) {
+    if !l.play || (l.phase != Phase.Asked && l.phase != Phase.Taken) { return }
+    if l.phase == Phase.Asked { l.close(GOT) }
+    l.phase = Phase.Ready
+}
+
+/// The game of the invitation is newer here, so the two cannot play until the giver has that one.
+pub fn Link.has_newer(mut l: Link) {
+    if l.phase != Phase.Asked { return }
+    l.close(NEWER)
+    l.phase = Phase.Idle
+}
+
+/// The game is here already, so the giver hears that, and nobody here sees a question.
+pub fn Link.has_it(mut l: Link) {
+    if l.phase != Phase.Asked { return }
+    l.close(HAS)
+    l.phase = Phase.Idle
+}
+
+/// Back to rest, from an end or from the middle.
+pub fn Link.leave(mut l: Link) {
+    if l.phase == Phase.Asked || l.phase == Phase.Taking { l.close(NO) }
+    l.phase = Phase.Idle
+}
+
+fn Link.close(mut l: Link, how: u32) {
+    l.closed = l.offer
+    l.closed_with = how
+    l.due = true
+}
+
+/// Takes one packet. `inbox` is where the pieces of a cart go.
+pub fn Link.receive(mut l: Link, now: u32, packet: [u8], mut inbox: [u8]) {
+    let .Some(head) = get_head(packet) else { return }
+    if head.from == l.me || head.from == 0 { return }
+    l.peer = head.from
+    l.heard = now
+    match head.kind {
+        // The giver has another offer now, or none: it took this one back.
+        Kind.Hello => if head.offer != l.offer {
+            if l.phase == Phase.Asked { l.phase = Phase.Idle }
+            if l.phase == Phase.Taking { l.phase = Phase.Lost }
+        },
+        Kind.Offer => l.hear_offer(head, packet, inbox.len()),
+        Kind.Want => {
+            if packet.len() < HEAD + 4 || head.offer != l.offer { return }
+            if l.phase != Phase.Offering && l.phase != Phase.Giving { return }
+            let first = get_u32(packet, HEAD)
+            if first >= pieces(l.size) { return }
+            l.phase = Phase.Giving
+            l.piece = first
+            l.burst_from = first
+            l.until = std.num.min(first + BURST, pieces(l.size))
+            l.got = if packet.len() >= HEAD + 12 { get_u32(packet, HEAD + 4).to_u64() | (get_u32(packet, HEAD + 8).to_u64() << 32) } else { 0 }
+        }
+        Kind.Piece => l.hear_piece(head, packet, mut inbox),
+        Kind.Got => if head.offer == l.offer && (l.phase == Phase.Giving || (l.play && l.phase == Phase.Offering)) {
+            l.piece = pieces(l.size)
+            l.phase = if l.play { Phase.Ready } else { Phase.Given }
+        },
+        Kind.No => if head.offer == l.offer && (l.phase == Phase.Offering || l.phase == Phase.Giving) {
+            let why = if packet.len() > HEAD { packet[HEAD].to_u32() } else { NO }
+            l.phase = if why == HAS { Phase.Has } else if why == NEWER { Phase.Newer } else { Phase.Refused }
+        },
+    }
+}
+
+fn Link.hear_offer(mut l: Link, head: Head, packet: [u8], room: u64) {
+    if packet.len() < HEAD + 12 + TITLE { return }
+    if head.offer == l.closed {
+        l.due = true
+        return
+    }
+    // Both offer at once: the handheld with the lower number goes first.
+    let yields = l.phase == Phase.Offering && head.from < l.me
+    if l.phase != Phase.Idle && !yields { return }
+    let size = get_u32(packet, HEAD)
+    l.offer = head.offer
+    if size == 0 || size.to_u64() > room {
+        l.close(NO)
+        l.phase = Phase.Idle
+        return
+    }
+    l.size = size
+    l.sum = get_u32(packet, HEAD + 4)
+    for i in 0..TITLE { l.title[i] = packet[HEAD + 8 + i] }
+    l.version = get_u32(packet, HEAD + 8 + TITLE)
+    l.play = packet.len() >= HEAD + 16 + TITLE && get_u32(packet, HEAD + 12 + TITLE) == 1
+    l.piece = 0
+    l.until = 0
+    l.phase = Phase.Asked
+}
+
+fn Link.hear_piece(mut l: Link, head: Head, packet: [u8], mut inbox: [u8]) {
+    if packet.len() < HEAD + 4 { return }
+    if head.offer == l.closed {
+        l.due = true
+        return
+    }
+    if l.phase != Phase.Taking || head.offer != l.offer { return }
+    let index = get_u32(packet, HEAD)
+    if index < l.piece || index >= l.until || index - l.piece >= BURST { return }
+    let at = index.to_u64() * PIECE
+    let length = std.num.min(l.size.to_u64() - at, PIECE)
+    if packet.len() != HEAD + 4 + length || at + length > inbox.len() { return }
+    for i in 0..length { inbox[at + i] = packet[HEAD + 4 + i] }
+    l.spoke = l.heard
+    l.got = l.got | (1u64 << (index - l.piece).to_u64())
+    // All that follows each other now goes into the sum.
+    while l.got & 1 == 1 {
+        let from = l.piece.to_u64() * PIECE
+        l.have = sum_on(l.have, inbox[from..from + std.num.min(l.size.to_u64() - from, PIECE)])
+        l.piece = l.piece + 1
+        l.got = l.got >> 1
+    }
+    if l.piece == pieces(l.size) {
+        l.phase = if l.have == l.sum { Phase.Taken } else { Phase.Broken }
+        l.close(if l.phase == Phase.Taken { GOT } else { NO })
+    } else if index + 1 == l.until {
+        // The end of the burst: what is not here now is lost.
+        l.due = true
+    }
+}
+
+/// Writes the next packet into `out` and returns its length, or 0 when there is nothing to say now.
+/// `cart` is the cart that this handheld gives.
+pub fn Link.speak(mut l: Link, now: u32, cart: [u8], mut out: [u8]) -> u64 {
+    let waits = l.phase == Phase.Offering || l.phase == Phase.Giving || l.phase == Phase.Asked || l.phase == Phase.Taking
+    if waits && since(now, l.heard) > LOST_AFTER { l.phase = Phase.Lost }
+    if l.due && l.phase != Phase.Taking && l.phase != Phase.Asked {
+        l.due = false
+        out[HEAD] = l.closed_with.to_u8()
+        return l.say(now, if l.closed_with == GOT { Kind.Got } else { Kind.No }, l.closed, 1, mut out)
+    }
+    let quiet = since(now, l.spoke) >= AGAIN_AFTER
+    match l.phase {
+        Phase.Offering => if quiet {
+            put_u32(mut out, HEAD, l.size)
+            put_u32(mut out, HEAD + 4, l.sum)
+            for i in 0..TITLE { out[HEAD + 8 + i] = l.title[i] }
+            put_u32(mut out, HEAD + 8 + TITLE, l.version)
+            put_u32(mut out, HEAD + 12 + TITLE, if l.play { 1 } else { 0 })
+            return l.say(now, Kind.Offer, l.offer, 16 + TITLE, mut out)
+        },
+        Phase.Giving => {
+            // The burst is out and no answer came: say it again.
+            if l.piece >= l.until && quiet { l.piece = l.burst_from }
+            while l.piece < l.until && (l.got >> (l.piece - l.burst_from).to_u64()) & 1 == 1 { l.piece = l.piece + 1 }
+            if l.piece < l.until && cart.len() == l.size.to_u64() {
+                let at = l.piece.to_u64() * PIECE
+                let length = std.num.min(cart.len() - at, PIECE)
+                put_u32(mut out, HEAD, l.piece)
+                for i in 0..length { out[HEAD + 4 + i] = cart[at + i] }
+                l.piece = l.piece + 1
+                return l.say(now, Kind.Piece, l.offer, 4 + length, mut out)
+            }
+        }
+        Phase.Taking => if l.due || since(now, l.spoke) >= MISSING_AFTER {
+            l.due = false
+            l.until = std.num.min(l.piece + BURST, pieces(l.size))
+            put_u32(mut out, HEAD, l.piece)
+            put_u32(mut out, HEAD + 4, (l.got & 0xffffffff).to_u32())
+            put_u32(mut out, HEAD + 8, (l.got >> 32).to_u32())
+            return l.say(now, Kind.Want, l.offer, 12, mut out)
+        },
+        _ => {}
+    }
+    if since(now, l.said_hello) >= HELLO_EVERY || l.said_hello == 0 {
+        l.said_hello = std.num.max(now, 1)
+        let gives = l.phase == Phase.Offering || l.phase == Phase.Giving
+        put_head(mut out, Head { kind: Kind.Hello, from: l.me, offer: if gives { l.offer } else { 0 } })
+        return HEAD
+    }
+    0
+}
+
+fn Link.say(mut l: Link, now: u32, kind: Kind, offer: u32, body: u64, mut out: [u8]) -> u64 {
+    put_head(mut out, Head { kind, from: l.me, offer })
+    l.spoke = now
+    HEAD + body
+}

@@ -1,0 +1,194 @@
+/// Presses the buttons and takes pictures of the screen, for tests from outside. Each word is a step:
+///
+///     A            a tap of 80 ms          LEFT:500     held for 500 ms        LEFT+A:300   two at once
+///     wait:500     does nothing            shot:name    the screen, into name.ppm
+///     lag:DOWN     presses, and says how long the screen took to change. Only for a picture that stands still
+///     cost:1000    says after this time what a picture costs our program, over the last second
+///     watch:5000   says each button event that comes in 5 seconds
+///
+/// Every step starts at its own time from the start, so that a slow picture does not move the steps after it.
+namespace remote
+
+const TAP: u32 = 80
+/// Every button but the switch, which stays where the player put it.
+const LET_GO: u32 = 0x3fffff
+const LONGEST: u32 = 60000
+
+struct Hands { hand: brick.Hand, screen: brick.Screen, calls: brick.Calls, at: i64, pressed: bool }
+
+/// Whatever stops this program, no button of ours stays down. With no press of ours it touches nothing: the player can hold one.
+fn Hands.let_go(h: Hands) needs { brick.Kernel } { if h.pressed { let _ = h.hand.press(LET_GO, false) } }
+
+/// Waits until a time from the start. False when something stops us.
+fn Hands.wait(mut h: Hands, ms: u32) -> bool needs { brick.Kernel } {
+    h.at = h.at + ms.to_i64() * 1000
+    loop {
+        let left = h.at - brick.now_us()
+        if left <= 0 { return true }
+        h.calls.look()
+        if h.calls.stopped { return false }
+        brick.sleep_us(std.num.min(left, 20000))
+    }
+}
+
+/// The bits of names with a plus between them, or 0 when one is wrong.
+fn names(text: str) -> u32 {
+    let which: u32 = 0
+    let from: u64 = 0
+    for i in 0..text.len() + 1 {
+        if i < text.len() && text.byte(i) != 43 { continue }
+        let found = false
+        for n in 0..brick.MANY {
+            let name = brick.BUTTONS[n].name
+            if name.len() != i - from { continue }
+            let same = true
+            for k in 0..name.len() { if name.byte(k) != text.byte(from + k) { same = false } }
+            if same {
+                which = which | (1u32 << n.to_u32())
+                found = true
+            }
+        }
+        if !found { return 0 }
+        from = i + 1
+    }
+    which
+}
+
+/// The picture has every second line and column. A small picture has dots of 4 by 4, so a quarter has all there is.
+fn Hands.shot(mut h: Hands, name: str) -> bool needs { brick.Kernel, std.sys.Stdio, std.tasks.Tasks } {
+    for i in 0..name.len() { if name.byte(i) == 47 { return false } }
+    let dots = std.Vec.filled<i32>(393216, 0)
+    let took = h.screen.read_half(mut dots)
+    if took > 16000 { brick.say("$name took $took us, so it can have parts of two pictures") }
+    let small = true
+    for i in 0..393216 { if dots[i] != dots[i / 2048 * 2048 + i % 1024 / 4 * 4] {
+        small = false
+        break
+    } }
+    let step: u64 = if small { 2 } else { 1 }
+    let out = std.Vec.filled<u8>(0, 0)
+    let head = if small { "P6 256 192 255\n" } else { "P6 512 384 255\n" }
+    for i in 0..head.len() { out.push(head.byte(i)) }
+    for y in 0..384 / step {
+        for x in 0..512 / step {
+            let c = dots[(y * 1024 + x * 2) * step]
+            for shift in [16i32, 8, 0] { out.push(((c >> shift) & 255).to_u8()) }
+        }
+    }
+    let file = brick.Name.new()
+    file.text(name)
+    file.text(".ppm")
+    brick.write_file(file, out, 0o644)
+}
+
+fn Hands.looks(mut h: Hands) -> i32 needs { brick.Kernel } {
+    let line = [0i32; 1024]
+    let sum: i32 = 0
+    for y in 0u32..96 {
+        h.screen.read_line(if y == 0 { 0 } else { y * 8 + 2 }, mut line)
+        for x in 0..32 { sum = mixed(sum, line[x * 32 + 2]) }
+    }
+    sum
+}
+@overflow(wrap) fn mixed(sum: i32, n: i32) -> i32 { (sum ^ n) * 16777619 }
+
+fn Hands.lag(mut h: Hands, which: u32) needs { brick.Kernel, std.sys.Stdio } {
+    let before = h.looks()
+    let from = brick.now_us()
+    let _ = h.hand.press(which, true)
+    let took: i64 = 0
+    while took < 500000 && h.looks() == before { took = brick.now_us() - from }
+    let line = brick.Line.new()
+    line.hundredths((brick.now_us() - from) / 10, 5)
+    brick.say("the screen changed after ${line.as_text()} ms")
+    h.at = std.num.max(h.at, from + 80000)
+    brick.sleep_us(h.at - brick.now_us())
+    let _ = h.hand.press(which, false)
+}
+
+fn Hands.cost() needs { brick.Kernel, std.sys.Stdio } {
+    let file = brick.Name.new()
+    file.text("/tmp/homeboy-cost")
+    let text = [0u8; 128]
+    let size = brick.read_file(file, mut text)
+    let line = brick.Line.new()
+    for i in 0..size { if text[i] >= 32 { line.byte(text[i]) } }
+    brick.say(line.as_text())
+}
+
+fn Hands.watch(mut h: Hands, ms: u32) needs { brick.Kernel, std.sys.Stdio } {
+    let from = brick.now_us()
+    let end = h.at + ms.to_i64() * 1000
+    while brick.now_us() < end {
+        h.calls.look()
+        if h.calls.stopped { break }
+        if h.hand.hear() is .Some((which, value)) {
+            let name = if which < brick.MANY { brick.BUTTONS[which].name } else { "?" }
+            brick.say("${(brick.now_us() - from) / 1000} ms  $name $value")
+        } else { brick.sleep_us(2000) }
+    }
+    h.at = end
+}
+
+fn step(mut h: Hands, text: str) -> bool needs { brick.Kernel, std.sys.Stdio, std.tasks.Tasks } {
+    let colon = text.len()
+    for i in 0..text.len() { if text.byte(i) == 58 && colon == text.len() { colon = i } }
+    let word = text[0..colon]
+    let rest = if colon < text.len() { text[colon + 1..] } else { "" }
+    let ms: u32 = 0
+    for i in 0..rest.len() { if rest.byte(i) >= 48 && rest.byte(i) < 58 && ms < LONGEST { ms = ms * 10 + (rest.byte(i) - 48).to_u32() } }
+    ms = std.num.min(ms, LONGEST)
+    match word {
+        "wait" => return h.wait(ms),
+        "shot" => {
+            let done = h.shot(rest)
+            if !done { brick.say("no picture $rest") }
+            return done
+        }
+        "lag" => {
+            h.lag(names(rest))
+            return true
+        }
+        "cost" => {
+            let on = h.wait(ms)
+            Hands.cost()
+            return on
+        }
+        "watch" => {
+            h.watch(ms)
+            return true
+        }
+        _ => {}
+    }
+    let which = names(word)
+    if which == 0 {
+        brick.say("not a step: $text")
+        return false
+    }
+    h.pressed = true
+    if !h.hand.press(which, true) { return false }
+    let on = h.wait(if rest.len() == 0 { TAP } else { ms })
+    h.let_go()
+    // A press and the next one are two.
+    on && h.wait(TAP)
+}
+
+pub fn main() needs { std.sys.Stdio, std.sys.Env } {
+    provide { brick.Kernel, std.tasks.PoolTasks } {
+        let h = Hands { hand: brick.Hand.open(), screen: brick.Screen.open(), calls: brick.Calls.open(), at: brick.now_us(), pressed: false }
+        let code: i32 = 0
+        if !h.hand.works() || !h.screen.works() {
+            brick.say("no buttons or no screen")
+            code = 1
+        } else {
+            for text in std.os.args() {
+                if !step(mut h, text) {
+                    code = 1
+                    break
+                }
+            }
+            h.let_go()
+        }
+        brick.leave(code)
+    }
+}

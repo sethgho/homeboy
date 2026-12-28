@@ -1,0 +1,102 @@
+/// Everything that we ask Linux for. There is no C in our programs: these are the calls themselves.
+/// All records here have the shape that Linux gives them on a processor of 64 bits.
+namespace brick
+
+shareable extern service Kernel {
+    fn open(path: std.ffi.CStr, flags: i32, mode: u32) -> i32 = "open";
+    fn close(fd: i32) -> i32 = "close";
+    fn read(fd: i32, mut out: [u8]) -> i64 = "read";
+    fn write(fd: i32, bytes: [u8]) -> i64 = "write";
+    fn read_at(fd: i32, mut out: [u8], at: i64) -> i64 = "pread";
+    fn read_dots_at(fd: i32, @ptr mut out: [u32], size: u64, at: i64) -> i64 = "pread";
+    fn expect(fd: i32, at: i64, size: i64, what: i32) -> i32 = "posix_fadvise";
+    fn write_at(fd: i32, bytes: [u8], at: i64) -> i64 = "pwrite";
+    fn finish(fd: i32) -> i32 = "fsync";
+    fn rename(from: std.ffi.CStr, to: std.ffi.CStr) -> i32 = "rename";
+    fn unlink(path: std.ffi.CStr) -> i32 = "unlink";
+    fn touch(fd: i32, times: u64) -> i32 = "futimens";
+    fn make_folder(path: std.ffi.CStr, mode: u32) -> i32 = "mkdir";
+    fn about(path: std.ffi.CStr, @ptr mut out: [i64]) -> i32 = "stat";
+    fn lock(fd: i32, what: i32, ...mut about: Lock) -> i32 = "fcntl";
+    fn read_link(path: std.ffi.CStr, mut out: [u8]) -> i64 = "readlink";
+    fn change_mode(path: std.ffi.CStr, mode: u32) -> i32 = "chmod";
+
+    fn ask(fd: i32, what: u64, ...mut out: Bytes96) -> i32 = "ioctl";
+    fn ask_screen(fd: i32, what: u64, ...mut out: Shape) -> i32 = "ioctl";
+    fn ask_axis(fd: i32, what: u64, ...mut out: Axis) -> i32 = "ioctl";
+    fn ask_hard(fd: i32, what: u64, ...mut out: Hard) -> i32 = "ioctl";
+    fn ask_soft(fd: i32, what: u64, ...mut out: Soft) -> i32 = "ioctl";
+    fn ask_count(fd: i32, what: u64, ...mut out: Count) -> i32 = "ioctl";
+    fn tell(fd: i32, what: u64, value: u64) -> i32 = "ioctl";
+
+    fn map(at: u64, length: u64, may: i32, how: i32, fd: i32, from: i64) -> u64 = "mmap";
+    fn stay_in_memory(what: i32) -> i32 = "mlockall";
+    fn find_shared(key: i32, size: u64, flags: i32) -> i32 = "shmget";
+    fn open_shared(id: i32, at: u64, flags: i32) -> u64 = "shmat";
+    fn look(@ptr mut to: [i32], from: u64, size: u64) -> u64 = "memcpy";
+    fn look_at_dots(@ptr mut to: [u32], from: u64, size: u64) -> u64 = "memcpy";
+
+    fn sleep(@ptr time: [i64], left: u64) -> i32 = "nanosleep";
+    fn wait_for(@ptr mut which: [i32], many: u64, ms: i32) -> i32 = "poll";
+    fn cores(pid: i32, size: u64, @ptr which: [u64]) -> i32 = "sched_setaffinity";
+    fn order(number: i64, pid: i64, policy: i64, @ptr place: [i32]) -> i64 = "syscall";
+
+    fn about_me(what: i32, a: u64, b: u64, c: u64, d: u64) -> i32 = "prctl";
+    fn hold_signals(how: i32, @ptr which: [u64], before: u64) -> i32 = "sigprocmask";
+    fn signal_file(fd: i32, @ptr which: [u64], flags: i32) -> i32 = "signalfd";
+    fn signal(pid: i32, number: i32) -> i32 = "kill";
+    fn fork() -> i32 = "fork";
+    fn become(path: std.ffi.CStr, name: std.ffi.CStr, first: std.ffi.CStr, end: u64) -> i32 = "execl";
+    fn wait(pid: i32, @ptr mut status: [i32], how: i32) -> i32 = "waitpid";
+    fn leave(code: i32) = "_exit";
+    fn name(key: std.ffi.CStr, value: std.ffi.CStr, again: i32) -> i32 = "setenv";
+
+    fn socket(family: i32, kind: i32, protocol: i32) -> i32 = "socket";
+    fn set_socket(fd: i32, level: i32, what: i32, @ptr value: [i32], size: u32) -> i32 = "setsockopt";
+    fn bind(fd: i32, @ptr to: [u8], size: u32) -> i32 = "bind";
+    fn send(fd: i32, bytes: [u8], flags: i32, @ptr to: [u8], size: u32) -> i64 = "sendto";
+    fn hear(fd: i32, mut out: [u8], flags: i32, @ptr mut from: [u8], @ptr mut size: [u32]) -> i64 = "recvfrom";
+}
+
+@repr(C) @derive(Copy) struct Bytes96 { bytes: [u8; 96] }
+@repr(C) @derive(Copy) struct Count { n: i64 }
+@repr(C) @derive(Copy) struct Lock { kind: i16, from_where: i16, start: i64, length: i64, owner: i32 }
+@repr(C) @derive(Copy) struct Axis { value: i32, rest: [i32; 5] }
+
+@repr(C) @derive(Copy) struct Field { offset: u32, length: u32, msb: u32 }
+@repr(C) @derive(Copy) struct Shape {
+    wide: u32, high: u32, all_wide: u32, all_high: u32, x: u32, y: u32, bits: u32, gray: u32,
+    red: Field, green: Field, blue: Field, clear: Field, rest: [u32; 20],
+}
+
+/// What a sound device can do, as ranges that get smaller until one value is left.
+@repr(C) @derive(Copy) struct Range { min: u32, max: u32, flags: u32 }
+@repr(C) @derive(Copy) struct Hard { flags: u32, masks: [[u32; 8]; 8], ranges: [Range; 21], asks: u32, changed: u32, info: u32, more: [u32; 3], fifo: u64, rest: [u8; 64] }
+@repr(C) @derive(Copy) struct Soft { stamp: i32, step: u32, sleep: u32, fill: u32, least: u64, align: u64, start_at: u64, stop_at: u64, quiet_at: u64, quiet: u64, boundary: u64, proto: u32, kind: u32, rest: [u8; 56] }
+
+const READ: i32 = 0
+const WRITE: i32 = 1
+const READ_WRITE: i32 = 2
+const CREATE: i32 = 0x40
+const EMPTY: i32 = 0x200
+/// Each write goes to the end of the file, wherever it says.
+const AT_END: i32 = 0x400
+const NO_WAIT: i32 = 0x800
+/// The file is closed in a program that this one becomes.
+const OWN: i32 = 0x80000
+
+const NO_BYTES: Bytes96 = Bytes96 { bytes: [0; 96] }
+
+pub fn now_us() -> i64 { (std.perf.now_ns() / 1000).to_i64() }
+/// Goes round after 49 days, so only the time between two of them counts.
+pub fn now_ms() -> u32 { (std.perf.now_ns() / 1000000 % 0x100000000).to_u32() }
+@overflow(wrap) pub fn since(now: u32, then: u32) -> u32 { now - then }
+
+pub fn sleep_us(us: i64) needs { Kernel } {
+    if us <= 0 { return }
+    let time = [us / 1000000, us % 1000000 * 1000]
+    let _ = Kernel.sleep(time, 0)
+}
+
+/// A line in the log.
+pub fn say(text: str) needs { std.sys.Stdio } { try { std.sys.Stdio.write_out("$text\n")? } catch { _ => {} } }

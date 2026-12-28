@@ -1,0 +1,185 @@
+/// Air hockey for two, as the smallest example of a game for two: see docs/engine.md. All places are in sixteenths of a dot, as whole numbers, so both handhelds count the same.
+namespace puck
+
+const ONE: i32 = 16
+const LEFT: i32 = 40 * ONE
+const RIGHT: i32 = 984 * ONE
+const TOP: i32 = 120 * ONE
+const BOTTOM: i32 = 720 * ONE
+/// The goals are in the middle of the short sides.
+const GOAL_TOP: i32 = 300 * ONE
+const GOAL_BOTTOM: i32 = 540 * ONE
+const MALLET: i32 = 46 * ONE
+const PUCK: i32 = 28 * ONE
+const FASTEST: i32 = 22 * ONE
+const WINS: u32 = 7
+
+const HIT: u32 = 1
+const WALL: u32 = 2
+const GOAL: u32 = 4
+const WON: u32 = 8
+
+@repr(C) @derive(Copy)
+struct Thing { x: i32, y: i32, vx: i32, vy: i32 }
+
+@repr(C) @derive(Copy)
+struct Game {
+    mallets: [Thing; 2],
+    puck: Thing,
+    scores: [u32; 2],
+    /// How many pictures until the puck goes again.
+    rests: u32,
+    news: u32,
+    alone: u32,
+    pads: u32,
+}
+
+fn new_round(mut g: Game, to: u64) {
+    g.mallets = [Thing { x: 220 * ONE, y: 420 * ONE, vx: 0, vy: 0 }, Thing { x: 804 * ONE, y: 420 * ONE, vx: 0, vy: 0 }]
+    g.puck = Thing { x: if to == 0 { 380 * ONE } else { 644 * ONE }, y: 420 * ONE, vx: 0, vy: 0 }
+    g.rests = 50
+}
+
+@export("cart_size") pub fn cart_size() -> u32 { std.mem.size_of<Game>().to_u32() }
+@export("cart_moving") pub fn cart_moving() -> u32 { std.mem.size_of<Game>().to_u32() }
+
+fn new_game(dice: u32, people: u32) -> Game {
+    let still = Thing { x: 0, y: 0, vx: 0, vy: 0 }
+    let g = Game { mallets: [still; 2], puck: still, scores: [0; 2], rests: 0, news: 0, alone: if people == 1 { 1 } else { 0 }, pads: 0 }
+    new_round(mut g, (dice % 2).to_u64())
+    g
+}
+
+@export("cart_start") pub fn cart_start(mut g: Game, dice: u32) { g = new_game(dice, 1) }
+@export("cart_seats") pub fn cart_seats(mut g: Game, people: u32) { g.alone = if people == 1 { 1 } else { 0 } }
+@export("cart_begin") pub fn cart_begin(g: Game, mut st: stage.Stage) { house.dress(mut st) }
+
+/// The other one, when nobody is there: it follows the puck, and comes out when the puck is on its side.
+fn think(g: Game) -> u32 {
+    let m = g.mallets[1]
+    let to = if g.puck.x > 512 * ONE { g.puck.x + 30 * ONE } else { 850 * ONE }
+    (if g.puck.y < m.y - 20 * ONE { pixels.UP } else if g.puck.y > m.y + 20 * ONE { pixels.DOWN } else { 0u32 }) | (if to < m.x - 20 * ONE { pixels.LEFT } else if to > m.x + 20 * ONE { pixels.RIGHT } else { 0u32 })
+}
+
+fn Thing.push(mut m: Thing, pad: u32, side: u64) {
+    // A runs.
+    let strong: i32 = if pixels.down(pad, pixels.A) { 22 } else { 13 }
+    let most: i32 = if pixels.down(pad, pixels.A) { 12 * ONE } else { 8 * ONE }
+    m.vx = m.vx * 14 / 16 + (if pixels.down(pad, pixels.RIGHT) { strong } else { 0i32 }) - (if pixels.down(pad, pixels.LEFT) { strong } else { 0i32 })
+    m.vy = m.vy * 14 / 16 + (if pixels.down(pad, pixels.DOWN) { strong } else { 0i32 }) - (if pixels.down(pad, pixels.UP) { strong } else { 0i32 })
+    m.x = m.x + std.num.clamp(m.vx, -most, most)
+    m.y = std.num.clamp(m.y + std.num.clamp(m.vy, -most, most), TOP + MALLET, BOTTOM - MALLET)
+    // Each stays on its half.
+    m.x = if side == 0 { std.num.clamp(m.x, LEFT + MALLET, 512 * ONE - MALLET) } else { std.num.clamp(m.x, 512 * ONE + MALLET, RIGHT - MALLET) }
+}
+
+/// The whole number under a root.
+fn root(of: i64) -> i64 {
+    let at: i64 = 1
+    while at * at < of { at = at * 2 }
+    for _ in 0..24 { at = (at + of / std.num.max(at, 1)) / 2 }
+    std.num.max(at, 1)
+}
+
+fn meet(mut g: Game, side: u64) {
+    let m = g.mallets[side]
+    let dx = (g.puck.x - m.x).to_i64()
+    let dy = (g.puck.y - m.y).to_i64()
+    let near = (MALLET + PUCK).to_i64()
+    let far = dx * dx + dy * dy
+    if far >= near * near { return }
+    let long = root(far)
+    g.puck.x = m.x + (dx * near / long).to_i32()
+    g.puck.y = m.y + (dy * near / long).to_i32()
+    let speed = ((g.puck.vx - m.vx).to_i64() * dx + (g.puck.vy - m.vy).to_i64() * dy) / long
+    if speed >= 0 { return }
+    g.puck.vx = std.num.clamp(g.puck.vx - (speed * 2 * dx / long).to_i32(), -FASTEST, FASTEST)
+    g.puck.vy = std.num.clamp(g.puck.vy - (speed * 2 * dy / long).to_i32(), -FASTEST, FASTEST)
+    g.news = g.news | HIT
+}
+
+fn over(g: Game) -> bool { g.scores[0] >= WINS || g.scores[1] >= WINS }
+
+/// One picture of the rules, from the two pads and nothing else.
+fn Game.next(mut g: Game, one: u32, two: u32) {
+    let pads = [one, if g.alone == 1 { think(g) } else { two }]
+    let press = (one | two) & ~g.pads
+    g.pads = one | two
+    g.news = 0
+    if over(g) {
+        if g.rests > 0 { g.rests = g.rests - 1 } else if pixels.down(press, pixels.A) {
+            g.scores = [0; 2]
+            new_round(mut g, 0)
+        }
+        return
+    }
+    for side in 0..2 { g.mallets[side].push(pads[side], side) }
+    if g.rests > 0 { g.rests = g.rests - 1 }
+    g.puck.x = g.puck.x + g.puck.vx
+    g.puck.y = g.puck.y + g.puck.vy
+    g.puck.vx = g.puck.vx - g.puck.vx / 160
+    g.puck.vy = g.puck.vy - g.puck.vy / 160
+    for side in 0..2 { meet(mut g, side) }
+    if g.puck.y < TOP + PUCK || g.puck.y > BOTTOM - PUCK {
+        g.puck.vy = if g.puck.y < TOP + PUCK { std.num.max(g.puck.vy, -g.puck.vy) } else { std.num.min(g.puck.vy, -g.puck.vy) }
+        g.puck.y = std.num.clamp(g.puck.y, TOP + PUCK, BOTTOM - PUCK)
+        g.news = g.news | WALL
+    }
+    let open = g.puck.y > GOAL_TOP && g.puck.y < GOAL_BOTTOM
+    if !open && (g.puck.x < LEFT + PUCK || g.puck.x > RIGHT - PUCK) {
+        g.puck.vx = if g.puck.x < LEFT + PUCK { std.num.max(g.puck.vx, -g.puck.vx) } else { std.num.min(g.puck.vx, -g.puck.vx) }
+        g.puck.x = std.num.clamp(g.puck.x, LEFT + PUCK, RIGHT - PUCK)
+        g.news = g.news | WALL
+    }
+    if g.puck.x < LEFT - PUCK || g.puck.x > RIGHT + PUCK {
+        let winner = if g.puck.x < LEFT { 1u64 } else { 0 }
+        g.scores[winner] = g.scores[winner] + 1
+        g.news = g.news | GOAL | (if over(g) { WON } else { 0 })
+        new_round(mut g, 1 - winner)
+    }
+}
+
+@export("cart_pair") pub fn cart_pair(mut g: Game, one: u32, two: u32) { g.next(one, two) }
+@export("cart_news") pub fn cart_news(g: Game) -> u32 { g.news }
+
+@export("cart_ring") pub fn cart_ring(mut s: sound.Sound, picture: u32, news: u32) {
+    if news & HIT != 0 { s.slide(0, sound.Shape.Square, 76, 60, 60, 45) }
+    if news & WALL != 0 { s.note(1, sound.Shape.Triangle, 64, 40, 35) }
+    if news & GOAL != 0 { s.slide(0, sound.Shape.Thin, 60, 84, 400, 50) }
+    if news & WON != 0 { s.slide(1, sound.Shape.Square, 72, 96, 900, 50) }
+    s.groove(picture, 11, [36, 0, 36, 43, 34, 0, 34, 41], [1, 3, 2, 3], 20)
+}
+
+fn dot(value: i32) -> f32 { value.to_f32() / 16.0 }
+
+fn draw_disc(mut st: stage.Stage, x: f32, y: f32, radius: f32, ink: u32) {
+    st.disc(x + 5.0, y + 7.0, radius, stage.with(house.BLACK).strong(0.35))
+    st.disc(x, y, radius, stage.with(house.BLACK))
+    st.disc(x, y, radius - 5.0, stage.with(ink))
+    st.disc(x, y, radius * 0.45, stage.with(house.BLACK).edge(4.0))
+}
+
+@export("cart_look") pub fn cart_look(g: Game, me: u32, mut st: stage.Stage) {
+    house.wall(mut st, 768.0)
+    let inks = [house.ICE, house.VOLT]
+    st.block(dot(LEFT), dot(TOP), 472.0, 600.0, stage.with(house.ICE).fade(1.0, 0.8))
+    st.block(512.0, dot(TOP), 472.0, 600.0, stage.with(house.VOLT).fade(1.0, 0.8))
+    st.block(dot(LEFT) - 6.0, dot(TOP) - 6.0, 956.0, 612.0, stage.with(house.BLACK).round(16.0).edge(8.0))
+    st.block(509.0, dot(TOP), 6.0, 600.0, stage.with(house.BLACK))
+    st.disc(512.0, 420.0, 90.0, stage.with(house.BLACK).edge(6.0))
+    for side in 0u32..2 { st.block(if side == 0 { 0.0 } else { 984.0 }, dot(GOAL_TOP), 40.0, dot(GOAL_BOTTOM - GOAL_TOP), stage.with(house.PAPER)) }
+    draw_disc(mut st, dot(g.puck.x), dot(g.puck.y), dot(PUCK), house.PAPER)
+    for side in 0..2 { draw_disc(mut st, dot(g.mallets[side].x), dot(g.mallets[side].y), dot(MALLET), inks[side]) }
+    let m = g.mallets[me.to_u64()]
+    st.write_mid(stage.Type.Text, dot(m.x), dot(m.y) - 58.0, 30.0, "YOU", stage.with(house.BLACK))
+    for side in 0..2 {
+        let x = if side == 0 { 400.0 } else { 590.0 }
+        st.number(stage.Type.Sign, x + 4.0, 88.0, 72.0, g.scores[side], stage.with(inks[side]))
+        st.number(stage.Type.Sign, x, 84.0, 72.0, g.scores[side], stage.with(house.BLACK))
+    }
+    if over(g) {
+        let blue = g.scores[0] >= WINS
+        house.title(mut st, 440.0, 90.0, stage.bytes(if blue { "BLUE WINS" } else if g.alone == 1 { "ROBO WINS" } else { "YELLOW WINS" }), house.PAPER, if blue { house.ICE } else { house.VOLT })
+        if g.rests == 0 { house.bubble(mut st, 500.0, "Press A to play again") }
+    }
+}

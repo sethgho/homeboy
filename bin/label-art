@@ -1,0 +1,149 @@
+#!/usr/bin/env python3
+"""bin/label-art: draws the label of a cartridge on the GPU machine, in the look of the menu: pen and ink, and flat inks. docs/menu.md.
+
+    bin/label-art <TITLE> <INK> <INK|-> 'what is in the picture' [plain|clouds|smoke]    three takes, build/label-art/<TITLE>-1.png to -3.png, in some seconds
+    bin/label-art keep <TITLE> <1|2|3>                                                   this one is the label: carts/<name>/label.png, and the crib brings it
+
+The inks are cyan, pink, yellow, lilac, orange and mint: the first is the ground and the color of the cartridge, the second a small accent. Take an ink that its neighbours on the shelf do not have.
+Say one large subject, what it does, and what is behind it, in one long sentence. Name the second ink with the thing that has it: 'a man in a black tuxedo with the head of a fish, he holds up a glowing yellow lantern'.
+Look at all three takes before you keep one: hands, eyes, and letters that nobody asked for."""
+import json, os, subprocess, sys, time, urllib.parse, urllib.request, zlib
+from pathlib import Path
+import numpy as np
+from PIL import Image, ImageFilter
+
+HERE = Path(__file__).resolve().parent.parent
+OUT = HERE / "build/label-art"
+COMFY = os.environ.get("COMFY_HOST", "http://127.0.0.1:8188").rstrip("/")
+SAY = dict(cyan="bright cyan", pink="hot magenta pink", yellow="bright yellow", lilac="bright violet purple", orange="bright orange", mint="bright green")
+SKY = dict(plain="with only a rough shade of black halftone dots toward the corners", clouds="with a few rough black halftone-dot clouds in it", smoke="with rough billowing smoke in cream and halftone dots")
+
+
+def ask(path, data=None):
+    request = urllib.request.Request(COMFY + path, None if data is None else json.dumps(data).encode(), {"Content-Type": "application/json"})
+    with urllib.request.urlopen(request, timeout=60) as answer:
+        return answer.read()
+
+
+def graph(words, seed, wide=1168, high=640):
+    """FLUX.2 klein 4B in four steps, as ComfyUI wants it."""
+    nodes = {}
+    def add(kind, **inputs):
+        nodes[str(len(nodes) + 1)] = {"class_type": kind, "inputs": inputs}
+        return [str(len(nodes)), 0]
+    model = add("UNETLoader", unet_name="flux-2-klein-4b-fp8.safetensors", weight_dtype="default")
+    clip = add("CLIPLoader", clip_name="qwen_3_4b.safetensors", type="flux2", device="default")
+    vae = add("VAELoader", vae_name="flux2-vae.safetensors")
+    yes = add("CLIPTextEncode", clip=clip, text=words)
+    dots = add("SamplerCustomAdvanced", noise=add("RandomNoise", noise_seed=seed), guider=add("CFGGuider", model=model, positive=yes, negative=add("ConditioningZeroOut", conditioning=yes), cfg=1.0),
+               sampler=add("KSamplerSelect", sampler_name="euler"), sigmas=add("Flux2Scheduler", steps=4, width=wide, height=high), latent_image=add("EmptyFlux2LatentImage", width=wide, height=high, batch_size=1))
+    add("SaveImage", images=add("VAEDecode", samples=dots, vae=vae), filename_prefix="hblabel/k")
+    return nodes
+
+
+def draw(words, seed, to):
+    job = json.loads(ask("/prompt", {"prompt": graph(words, seed)}))["prompt_id"]
+    end = time.time() + 600
+    while True:
+        done = json.loads(ask(f"/history/{job}"))
+        if job in done:
+            break
+        if time.time() > end:
+            sys.exit("the GPU machine did not answer in ten minutes: others are before us")
+        time.sleep(1)
+    if done[job]["status"]["status_str"] != "success":
+        sys.exit("the GPU machine could not draw it: " + json.dumps(done[job]["status"])[:600])
+    for output in done[job]["outputs"].values():
+        for file in output.get("images", []):
+            to.write_bytes(ask("/view?" + urllib.parse.urlencode({key: file[key] for key in ("filename", "subfolder", "type")})))
+
+
+# The press: it takes a drawing apart into black, cream and one or two flat inks, and prints it again. So all labels have the same inks and the same dots.
+INK=dict(cyan="27D4E7",pink="FF548D",yellow="FFDA22",lilac="A792ED",orange="FF7848",mint="CEFFDB")
+HUE=dict(cyan=186,pink=338,yellow=54,lilac=265,orange=20,mint=135)
+rgb=lambda h: np.array([int(h[i:i+2],16) for i in(0,2,4)],float)
+BLACK,CREAM=rgb("160B1E"),rgb("FFF1D6")
+W,H=2208,1200
+yy,xx=np.mgrid[0:H,0:W].astype(np.float32)
+def screen(p=13.0,a=45):
+    t=np.deg2rad(a); u=(xx*np.cos(t)+yy*np.sin(t))*2*np.pi/p; v=(-xx*np.sin(t)+yy*np.cos(t))*2*np.pi/p
+    return (2+np.cos(u)+np.cos(v))/4       # 0..1, round dots
+SCR=screen()
+def blur(a,r): return np.asarray(Image.fromarray((np.clip(a,0,1)*255).astype("u1")).filter(ImageFilter.GaussianBlur(r)),float)/255
+def trim(im):
+    """Where the drawing is, without a paper border and its frame line."""
+    a=np.asarray(im.convert("RGB"),float); cr=(a.min(2)>185)&(a.max(2)-a.min(2)<75); h,w=cr.shape
+    def run(f,n):
+        i=0
+        while i<n*.1 and f[i]>.8: i+=1
+        return i+round(n*.012) if i>2 else 0
+    mid=cr[h//8:-h//8]; ro=cr[:,w//8:-w//8]
+    return run(mid.mean(0),w),run(ro.mean(1),h),w-run(mid.mean(0)[::-1],w),h-run(ro.mean(1)[::-1],h)
+def press(im,main,second="-",crop=0.0,swap=False):
+    im=im.convert("RGB"); im=im.crop(trim(im)); w,h=im.size; w2=w*(1-2*crop); h2=w2/1.84
+    if h2>h: h2=h; w2=h*1.84
+    im=im.resize((W,H),Image.LANCZOS,box=((w-w2)/2,(h-h2)/2,(w+w2)/2,(h+h2)/2))
+    a=np.asarray(im,float); mx=a.max(2); mn=a.min(2); d=np.maximum(mx-mn,1e-6)
+    r,g,b=a[...,0],a[...,1],a[...,2]
+    hue=np.where(mx==r,((g-b)/d)%6,np.where(mx==g,(b-r)/d+2,(r-g)/d+4))*60
+    sat=(mx-mn)/np.maximum(mx,1)
+    # The colour is read a little blurred, weighted by light, so that dots and lines do not flicker between inks.
+    s2=blur(sat*(mx/255),2)/np.maximum(blur(mx/255,2),.02)
+    warm=(hue>25)&(hue<62)                 # cream is a pale warm tone: ask more of yellow and orange
+    ink=s2>np.where(warm,.42,.24)
+    dist=lambda n: np.abs((hue-HUE[n]+180)%360-180)
+    if second!="-":
+        two=(dist(second)<dist(main)).astype(float)*ink; tot=blur(ink.astype(float),3); is2=blur(two,3)>.5*np.maximum(tot,1e-3); is2&=ink
+    else: is2=np.zeros_like(ink)
+    is1=ink&~is2
+    k=np.zeros((H,W))
+    for m in (~ink,is1,is2):
+        if m.sum()<500: 
+            k[m]=1-mx[m]/255; continue
+        v=mx[m]; lit=v[v>110]; ref=np.percentile(lit,60) if len(lit)>200 else 235
+        k[m]=1-np.clip(v/ref,0,1)
+    k=np.clip((k-.17)/(.70-.17),0,1)
+    thr=.5+(SCR-.5)*.86
+    k=np.clip((k-thr)/.16+.5,0,1)
+    def plate(m): return blur(m.astype(float),1.1)[...,None]
+    if swap: is1,is2=is2,is1
+    paper=CREAM*np.ones((H,W,1)); p1=plate(is1); p2=plate(is2); t=np.maximum(p1+p2,1)
+    paper=(paper*(1-np.minimum(p1+p2,1))+(p1*rgb(INK[main])+(p2*rgb(INK[second]) if second!="-" else 0))/t)
+    # Wear of the press, the same for each picture: a few pinholes in the black and a few specks on the paper.
+    rs=np.random.RandomState(5); n=np.asarray(Image.fromarray((rs.rand(H//3,W//3)*255).astype("u1")).resize((W,H),Image.BICUBIC),float)/255
+    k=np.where(n>.985,k*.45,k); k=np.where(n<.006,np.maximum(k,.8),k)
+    out=paper*(1-k[...,None])+BLACK*k[...,None]
+    cover=(is1.mean(),is2.mean(),(~ink&(mx>120)).mean())
+    return Image.fromarray(np.clip(out+.5,0,255).astype("u1")).resize((736,400),Image.LANCZOS),cover
+
+
+def main():
+    args = sys.argv[1:]
+    if len(args) == 3 and args[0] == "keep":
+        title, take = args[1].upper(), OUT / f"{args[1].upper()}-{args[2]}.png"
+        cart = HERE / "carts" / title.lower()
+        if not take.exists() or not cart.is_dir():
+            sys.exit(f"there is no {take} or no {cart}")
+        # 64 colors are enough for some inks, and git gets a third of the bytes.
+        Image.open(take).convert("RGB").quantize(64, dither=Image.Dither.NONE).save(cart / "label.png", optimize=True)
+        return subprocess.run([HERE / "bin/labels", title], check=True)
+    if len(args) not in (4, 5) or args[1] not in INK or args[2] not in (*INK, "-") or args[-1] not in SKY and len(args) == 5:
+        sys.exit(__doc__)
+    title, first, second, what = args[0].upper(), *args[1:4]
+    inks = f"black, cream and {SAY[first]}" + ("" if second == "-" else f", with a small accent of {SAY[second]}")
+    for name in INK:
+        what = what.replace(f" {name} ", f" {SAY[name]} ")
+    words = (f"Pen-and-ink comic book panel drawn by hand with brush and nib, gritty 1980s pulp style, flat spot inks only: {inks}. "
+             f"Subject: {what}. The sky and the background are flat {SAY[first]} {SKY[args[4] if len(args) == 5 else 'plain']}. The subject is drawn in black ink on cream, with heavy solid black shadows, dense crosshatching and coarse halftone dots for the gray tones. "
+             "Extreme tight dramatic crop, the one large subject is cut off by the image edges, strong silhouette, tough and cinematic. The artwork fills the entire image from edge to edge. All signs and surfaces are blank.")
+    OUT.mkdir(parents=True, exist_ok=True)
+    seed = zlib.crc32(f"{title} {what} {time.time()}".encode())
+    for take in (1, 2, 3):
+        raw, to = OUT / f"{title}-{take}.raw.png", OUT / f"{title}-{take}.png"
+        draw(words, seed + take, raw)
+        press(Image.open(raw), first, second, .008)[0].save(to)
+        raw.unlink()
+        print(to, flush=True)
+
+
+main()

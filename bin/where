@@ -1,0 +1,5 @@
+#!/bin/sh
+# bin/where CART: the folder of a cart, as carts/dodge. A game of a home is in carts/, which is a repository of its own and not in this one: docs/games.md. Without it there are only those of samples/.
+cd "$(dirname "$0")/.."
+for all in carts samples; do [ ! -d "$all/$1" ] || { echo "$all/$1"; exit; }; done
+echo "no cart $1" >&2; exit 1

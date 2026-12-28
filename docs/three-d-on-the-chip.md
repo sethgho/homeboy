@@ -1,0 +1,136 @@
+# Three dimensions on the graphics chip: 60 or 30 pictures a second
+
+What a game may put in a picture when the graphics chip draws it. The numbers are from handheld 1 on 2026-12-26 (PowerVR GE8300, 1024 by 768), with a test room that is now the cart CELLAR. **ASHLANE is the first game of the shelf that the chip draws**; `pkg/stage` draws all others with the processor, and its prices are in `rendering.md`.
+
+## How a game uses it
+
+    @export("cart_scene") pub fn cart_scene(g: Game, mut s: scene.Scene) {
+        s.pace = scene.SIXTY
+        s.eye = stage.Place.at(g.x, -1.62, g.z).turn(g.turn)
+        s.lamp = scene.Lamp { on: true, at, to, color, full, none, dust: 1.0, held: 0 }
+        s.put(ROOM, stage.Place.at(0.0, 0.0, 0.0))
+        s.put_body(scene.Body.two(MAN, at, scene.Move { clip: WALK_CLIP, time: g.walked, much: 1.0 }, scene.STILL))
+    }
+
+- **A cart has one call more than the others: `cart_scene`.** The rest is as in `engine.md`: `cart_size`, `cart_start`, `cart_sticks`, `cart_step`, `cart_sound`, `cart_load`, `cart_keep`. The rules never know who draws them. For sound at full quality, export `cart_hear`: `docs/sound-on-the-chip.md`.
+- **`cart_show` has the flat things in front of the scene:** words, numbers, bars and drawings, with the same calls of `pkg/stage` as in all other games. The processor paints only the bands of 8 lines that changed, but each of them two times, and for each of three sheets. So let a number change, and let nothing large move or fade there for long. A mark with `.over()` has wrong colors in front of a scene; `glow`, `beam` and `spark` are right.
+- **MENU opens the panel over the game,** as in all other games, and the menu needs nothing for it. `lab/over` did it three times on handheld 1 on 2026-12-26 with the calls of the menu: the game stood after 1 ms, its picture was there after 46 ms, the panel ran evenly, and the game went on. Its first picture after that takes 70 ms. The menu starts ASHLANE from the shelf.
+- **The pause (START), the volume, the brightness and the low battery come by themselves,** as in all other games.
+- **`pkg/scene` is only a list:** the pace, the eye, one lamp, at most 128 sets and 8 bodies. The lamp throws shadows up to 7 metres in a room and 10 in a house, its cone is at most 68 degrees from the middle, and the eye sees 30 metres. Places are those of `stage`: `x` right, `y` down, `z` away.
+- **`pkg/chip` draws the list,** and `host/deep` runs the cart. A game calls neither.
+- **The workshop of the cart makes its pack:** surfaces, sets, bodies, clips and the still light, and `pack.blood` with their names. `carts/cellar/art/make.py` is the first one.
+- **Build it and look at it:** `bin/deep cellar here`, and then `EGL_PLATFORM=surfaceless build/deep/cellar-here build/deep/cellar.pack film sticks:0,-80,0,0 wait:900 shot:a.ppm`. The steps are at the top of `host/deep/deep.blood`.
+
+## A house that the game makes itself
+
+The light of CELLAR is worked out on the server, so its room is always the same. ASHLANE has another house each night, so the game makes the house and its light on the handheld:
+
+- **`s.house = number`** in the scene. When the number is another one, the host calls **`cart_build(game, plan, faces, points)`** one time. It took 14 to 17 ms on a handheld, and the chip needs as long again, so do it in the dark.
+- **Faces:** flat pieces of walls, floors and boards, cell for cell (a cell is a metre), at most 16,383. Walls must be a whole cell thick, or light comes through.
+- **Points:** the still light seen from above, one point for each quarter of a metre: how much, from which side, from how high, and how dark a corner is there. Walls, things and bodies all take their light from this one map, so a thing can stand anywhere, and a candle lies on the relief of the wall behind it.
+- **`s.see(cell)`** for each cell that one sees. The host draws only their faces. ASHLANE finds them with 256 rays: 0.15 ms.
+- **`s.sight` and `s.sight_far`:** a little light for one's own eyes in the dark.
+- **The light form of a thing:** a set or a figure in the pack may have a second list of draws with fewer faces (the 4th number of its line in `sets`). The chip takes it for the shadow, and in a house also for what is more than 4.5 metres away. ASHLANE's `make.py` makes it by itself out of the same points.
+- **`s.sparks`:** two small lights with no shadow, for a fire or a shot. **`s.puffs`:** 256 soft spots in the air for flames, rain, blood and smoke. A large one costs as much as a layer of smoke.
+- **`held`** puts a thing or the lamp into the hand of a body, and with `scene.UPRIGHT` it hangs from it. **`jaw`** opens a mouth. A body does four clips at one time.
+- **No dust in a house:** `s.lamp.dust` counts only in a room of the workshop. When the lamp is out in a house, the chip draws no shadow at all.
+- **Two play at 60:** for two the host draws each picture with the light for 60, also when the game asks for 30, because each picture has one step of the rules.
+- **`s.bars`:** black bars, and the chip draws nothing there. **`s.fade`:** the house goes to black.
+- **`s.fine`:** the house gets fewer dots, and the chip makes it as large as the panel. The words in front stay sharp. The dots of the panel are very small, so 0.8 looks nearly like 1.0. **This is the strongest way to save time**: with his lantern right before the eye, a picture of ASHLANE took 15.7 and 20.4 ms at 1.0, and 11.0 at 0.7. The size may change from picture to picture. A host that made it 6 % smaller after each late picture, and let it grow back a dot at a time, had 1,181 late of 4,074 pictures at the title on handheld 1 (2026-12-27). The same build without it had 0 of 5,384. Only that changed between the two, so it was the cause. Why the chip pays for it is not known: maybe each new size costs it.
+- **`s.chunk`:** hard square dots, few steps of light and a printed grain, as on the machines with 32 bits. 3 makes a house 342 by 256 dots, and 0 is off. Then `s.fine` does not count. The words in front stay sharp. The house has far fewer dots, so it must cost less than `s.fine`, but nobody has measured it on a handheld yet.
+- **`s.stark`:** an impact frame of a drawn fight. 1 makes what is light `s.stark_ink` and all else black, 2 is the other way round, and 0 is off. Only a house has it. Use it for a real hit, for 2 to 4 pictures. **At most three come in a second:** the chip leaves the others out, because more flashes of the whole screen can give a person a seizure. The same holds for a flash that you draw yourself in front: at most three in a second.
+- **The pack has no light and no room,** only surfaces, things, bodies and clips: `carts/ashlane/deep/make.py`. `lab/pack/pack.py` has what each such workshop needs.
+- **A game for two** has `cart_view(g, me, s)` and `cart_look(g, me, st)` in the place of `cart_scene` and `cart_show`, and all else as in "A game for two" of `engine.md`. `host/deep/pair.blood` plays it.
+
+## To the shelf
+
+`bin/deep CART pack` keeps the pack outside git, in `~/.local/state/homeboy-chip/packs`, and writes its sum into `pack.sum` beside `make.py`. `bin/device` builds the one file with that pack in it, and stops when the pack is not there. A pack has at most 48 MB, and the whole file 49 MB: `bin/deep` stops when it is larger. Such a game takes the room in memory two times while a friend gets it. The simulator does not have the chip: of a game for two it shows only the flat things, and that is enough for the tests of the rules.
+
+`ash` is the workshop of ASHLANE: its raw art, its sounds, `things.pkl` and `bodies.pkl`. BABYSITTER takes furniture from it. `mesh` and `astcenc` are the two tools of `bin/deep CART pack`, and it finds them by itself.
+
+**Keep a copy of `~/.local/state/homeboy-chip`: git does not have it.** `bin/device` builds no game for the chip without it. To make it again:
+
+1. `sys`: a C library of Debian 11 for arm64 and the driver out of the firmware of the maker. Step 4 in `pkg/chip/NOTES.md` says what goes where. The driver must be real files there, not links.
+2. `packs`: `bin/deep CART pack` for each cart that has a `pack.sum`. The head of its `make.py` says what it needs. For ASHLANE `fetch_things.py`, `draw_things.py`, `things.py` and `bodies.py` come first (`carts/ashlane/deep/SOURCES.md`).
+3. A pack that is made again can have another sum, for instance after another version of a tool. Then look at the game before you put the new `pack.sum` into git.
+
+## The choice
+
+A game chooses one of two paces, in each picture. When it changes, the host changes the pace of the panel. For two, the pace is always 60.
+
+| | 60 | 30 |
+| --- | --- | --- |
+| Time for one picture | 16.6 ms | 33.2 ms |
+| Plan the chip for at most | **14 ms** | **28 ms** |
+| Take it for | fights, races, shooting, all games for two | walks, fear, puzzles, stories, slow cameras |
+| A press is on the panel | sooner | about one beat later |
+
+- **60 is the normal choice. 30 is good for a game where one walks and looks,** when it needs the richer light. In a walk through CELLAR with fast turns, 30 can be seen and does not disturb. Nobody tried a fight or a race at 30.
+- **There is nothing between the two.** The panel has a beat of 16.6 ms. A picture that takes 17 ms waits for the next beat, so the game runs at 30. A game that jumps between 60 and 30 feels worse than one that stays at 30.
+- **The plan stays below the beat** because a warm chip, a near figure or an explosion takes more than the usual picture.
+- **The rules always run 60 times a second.** At 30, the host does two steps of the rules and then draws one picture. So jumps, times and the radio are the same at both paces, and a game can change its pace late.
+
+## What each thing costs
+
+For a thing that covers the whole panel, in ms. Half of the panel costs half.
+
+| Light on a surface | 1024 by 768 |
+| --- | --- |
+| An empty picture | 2.4 |
+| Colors and still light (worked out before, on the server) | + 1.8 |
+| Relief: bumps in the surface | + 2.6 |
+| One moving lamp with shine | + 4.1 |
+| The shadow of that lamp | + 1.1 |
+| Mirrors, as on a wet floor | + 1.6 |
+| True dust in the light of the lamp | + 5.0 |
+| One layer of smoke | + 0.6, and 1.0 with smooth edges |
+
+| Things | Cost |
+| --- | --- |
+| 10,000 faces with their shadow | 1.0 |
+| One figure of 11,000 faces and 51 bones, with its shadow | 1.5 to 2 |
+| Smooth edges (4 looks for each dot) | 0.4 for bare walls, 3 to 5 for a full room |
+| 100 draws with a surface of their own | about 2 on the processor, not on the chip |
+| All dots at 768 by 576 | 57 % of the cost of the dots; the cost of the faces stays |
+
+## The rules for 60
+
+1. **One lamp that moves and throws a shadow.** All other light stands still and is worked out before.
+2. **Each surface gets only the light that it can use.** A dry wall has no mirror. A ceiling above the lamp has no lamp. The cut between two such surfaces is made in the workshop.
+3. **Mirrors and shine only where one sees them:** the wet floor has a mirror and no shine, and things in dark corners have no lamp and throw no shadow. This alone was worth 2.6 ms.
+4. **Dust is one see-through face at the lamp,** and far things fade. True dust is for 30.
+5. **At most 15,000 to 20,000 faces in one picture,** figures included. A thing from the web comes with five times too many: `lab/pack/lighter.mjs` took the room from 76,000 to 16,000, and one must look for the difference.
+6. **Two figures of 4,000 to 5,000 faces** near the eye. More of them must be small and lighter.
+7. **At most one layer of smoke over the whole panel,** or some small puffs. With smooth edges a layer took 1.4 ms in the full room.
+8. **At most 150 draws.** Things with the same surface go together.
+9. **Small rooms.** What a wall hides must not go to the chip.
+10. **When it does not fit in a house: `s.fine`. In a room of the workshop: first fewer faces, then less light for each surface.**
+
+**Proof:** on 2026-12-26 the room of the test ran on the panel of handheld 1 at 1024 by 768 with smooth edges: 1,800 pictures in 30.0 seconds, none late, the longest 20.0 ms. It had one figure of 4,300 faces and 10,600 faces of things. Hidden, one picture takes 14.8 ms, and 15.9 with a second figure, so nothing is left for the rest of a game yet. A real game needs further cuts to reach the plan of 14.
+
+CELLAR ran on the panel of a handheld for seven minutes, in a walk: 25,122 pictures at 60, 2 late, the longest 25.9 ms. The rules and the calls took 2.5 ms of the processor. The chip was at 52 degrees at the end. With words, the pause and sound it ran on handheld 1 for two minutes at both paces: 4,680 pictures, 1 late, no gap in the sound.
+
+## What 30 adds
+
+True dust, more figures or more faces, mirrors on all surfaces, and more smoke. The room of the test with all of it and smooth edges took 27 to 31 ms and ran at an even 30 for minutes on the panel. That is more than the plan of 28 allows, so it is the top, and a game with rules and sound beside it must stay under it.
+
+## What the engine does with the pace
+
+- A game says its pace in its scene: 60 when it says nothing. The host gives the driver that number of beats (`eglSwapInterval`), so a light picture at 30 does not come too soon.
+- At 30 the host does two steps of the rules for each picture.
+- The host counts late pictures against the pace, not against 16.6 ms.
+- At 30 more sound waits in the device: 75 ms and not 42, so a sound comes a little later than at 60.
+- The sticks come one time for each picture, so at 30 before two steps.
+- `cost` has only the time of the processor. The chip works on beside it.
+- `film time:60` on the handheld says how long the chip needs for a picture. The server can judge the look, and never the time.
+
+## What is not built
+
+- The simulator does not show a scene, so `bin/build` leaves a cart with `cart_scene` out.
+- A check that counts faces, draws, figures and layers against the limits above.
+
+## What is not proven
+
+- The heat of the chip after 20 minutes, and what it does to the battery.
+- What the rules, the sound and the radio of a real game take away from the chip, because both use the same memory.
+- A program that ends in the middle of a picture. The driver may keep the panel locked then (`CONTEXT.md`).

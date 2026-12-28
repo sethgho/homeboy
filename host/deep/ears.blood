@@ -1,0 +1,51 @@
+/// The sound of a game that says what it hears (`cart_hear`): the recordings of its pack, each from its place, mixed 48000 times in a second in two channels.
+/// A game with no `cart_hear` keeps the old sound of `cart_ring` and `cart_mix`, or of `cart_sound`.
+namespace deep
+
+/// `picture_number` is the number of the last picture that the game heard. For two it is the step of both, so that the two handhelds hear the same. `hushed` is true while a pause is silent. The rest is what a film says of the time.
+struct Ears { mixer: sound.Mixer, h: sound.Hearing, made: Vec<i16>, picture_number: u32, hushed: bool, spent_us: i64, most_us: i64, most_playing: u32 }
+
+/// So many frames of two channels in one filling at most.
+const MOST_FRAMES: u64 = 4096
+
+/// Reads the recordings before the chip takes the pack.
+fn Ears.open(pack: [u8]) -> Ears needs { Cart, std.sys.Stdio } {
+    let begun = brick.now_us()
+    let bank = sound.Bank.open(chip.part_of(pack, "sounds"), chip.part_of(pack, "sound"))
+    if Cart.hears() != 0 { say("${bank.size()} recordings, unpacked in ${ms(brick.now_us() - begun)} ms") }
+    Ears { mixer: sound.Mixer.new(bank), h: sound.Hearing.new(), made: std.Vec.filled<i16>(MOST_FRAMES * 2, 0), picture_number: 0, hushed: false, spent_us: 0, most_us: 0, most_playing: 0 }
+}
+
+/// Where the ear of the picture is.
+fn ear_of(eye: stage.Place) -> sound.Ear {
+    sound.Ear { x: eye.spot.x, y: eye.spot.y, z: eye.spot.z, right_x: eye.right.x, right_y: eye.right.y, right_z: eye.right.z, away_x: eye.away.x, away_y: eye.away.y, away_z: eye.away.z }
+}
+
+/// One picture: what the game hears, then the sound that the speaker wants. A game that stands still is silent, and what plays waits.
+/// In a picture with no new step of the rules (`stepped` false: a game for two waits for the friend), or with the number of the last one, the game is not asked, and what plays goes on as it was.
+/// A pause fades out in one filling and comes back softly, so that it does not stop in the middle of a wave.
+fn Ears.picture(mut e: Ears, game: [u64], me: u32, number: u32, news: u32, eye: stage.Place, still: bool, stepped: bool, mut speaker: brick.Speaker, rested: bool) needs { brick.Kernel, Cart } {
+    if !still && stepped && number != e.picture_number {
+        e.h.clear()
+        e.h.ear = ear_of(eye)
+        e.picture_number = number
+        Cart.hear(game, me, mut e.h, number, news)
+        e.mixer.hear(e.h)
+    }
+    if !still && e.hushed {
+        e.hushed = false
+        e.mixer.wake()
+    }
+    let frames = std.num.min(speaker.wants(rested) * 2, MOST_FRAMES)
+    if frames == 0 { return }
+    for i in 0..frames * 2 { e.made[i] = 0 }
+    if still && !e.hushed {
+        e.mixer.hush()
+        e.mixer.fill(mut e.made[0..frames * 2])
+        e.hushed = true
+    } else if !still { e.mixer.fill(mut e.made[0..frames * 2]) }
+    speaker.play_both(e.made[0..frames * 2])
+}
+
+/// For the last line of the log: how often the game asked for more than fits.
+fn Ears.told(e: Ears) -> str { "the sound: ${e.mixer.pushed} pushed away, ${e.h.lost} lost" }

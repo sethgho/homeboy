@@ -1,0 +1,196 @@
+/// One who walks, and what one sees along a line. Who walks is no body of the world: the game moves the one, and the walls stop it, as the
+/// mover of bbox3d does it with planes. A body that is in the way gets a push.
+namespace world
+
+/// A wall near one who walks: its normal from the wall to the middle, and how far the middle is from it less the radius.
+@derive(Copy)
+struct Plane { n: stage.Vec3, apart: f32, push: f32 }
+
+const NO_PLANE: Plane = Plane { n: stage.Vec3 { x: 0.0, y: 0.0, z: 0.0 }, apart: 0.0, push: 0.0 }
+
+/// Where one of `radius` metres who stands at `from` comes when one wants to go `want`, along the floor (`y` stays). One slides along a wall and
+/// does not go into it. A step longer than the radius is cut to the radius: call it again for more.
+pub fn Ground.walk(g: Ground, from: stage.Vec3, radius: f32, want: stage.Vec3) -> stage.Vec3 {
+    if !fine(from) || !fine(want) || !(radius > 0.0) { return from }
+    let go = stage.vec(want.x, 0.0, want.z)
+    let long = go.long()
+    if long > radius { go = go.times(radius / long) }
+    let planes = [NO_PLANE; 24]
+    let many = g.planes_near(from, radius, radius + go.long() + 0.05, mut planes)
+    // As `solve_planes` of bbox3d: push the step out of each plane, again and again, until nothing pushes any more.
+    let delta = go
+    for _ in 0..20 {
+        let total: f32 = 0.0
+        for k in 0..many {
+            let p = planes[k]
+            let apart = p.apart + p.n.dot(delta) - SLOP
+            let before = p.push
+            let push = std.f32.max(before - apart, 0.0)
+            planes[k].push = push
+            delta = delta.plus(p.n.times(push - before))
+            total = total + std.f32.abs(push - before)
+        }
+        if total < SLOP { break }
+    }
+    from.plus(stage.vec(delta.x, 0.0, delta.z))
+}
+
+/// The walls and blocks within `reach` of `at`, as planes. It gives how many.
+fn Ground.planes_near(g: Ground, at: stage.Vec3, radius: f32, reach: f32, mut planes: [Plane; 24]) -> u64 {
+    let many: u64 = 0
+    let (x0, x1, z0, z1) = g.cells_near(at, reach)
+    for cz in z0..z1 + 1 {
+        for cx in x0..x1 + 1 {
+            if !g.solid(cx, cz) || many >= 24 { continue }
+            let (lx, hx) = (cx.to_f32() * g.cell, (cx + 1).to_f32() * g.cell)
+            let (lz, hz) = (cz.to_f32() * g.cell, (cz + 1).to_f32() * g.cell)
+            let sx: i32 = if at.x < lx { -1 } else if at.x > hx { 1 } else { 0 }
+            let sz: i32 = if at.z < lz { -1 } else if at.z > hz { 1 } else { 0 }
+            if sx != 0 && g.solid(cx + sx, cz) || sz != 0 && g.solid(cx, cz + sz) { continue }
+            if sx == 0 && sz == 0 {
+                let (n, depth) = out_of(stage.vec(at.x - lx, 0.0, at.z - lz), stage.vec(hx - at.x, 0.0, hz - at.z), [!g.solid(cx - 1, cz), false, !g.solid(cx, cz - 1)], [!g.solid(cx + 1, cz), false, !g.solid(cx, cz + 1)])
+                if depth < 0.0 { continue }
+                planes[many] = Plane { n: n.times(-1.0), apart: -depth - radius, push: 0.0 }
+                many = many + 1
+                continue
+            }
+            let d = at.minus(stage.vec(std.f32.clamp(at.x, lx, hx), at.y, std.f32.clamp(at.z, lz, hz)))
+            let far = d.long()
+            if far >= reach || far <= 0.0 { continue }
+            planes[many] = Plane { n: d.times(1.0 / far), apart: far - radius, push: 0.0 }
+            many = many + 1
+        }
+    }
+    for k in 0..g.many_blocks.to_u64() {
+        let b = g.blocks[k]
+        // A block that is lower than the knees, or above the head, is no wall for one who walks: the game decides that with y.
+        if at.y < b.low.y || at.y > b.high.y || many >= 24 { continue }
+        let q = stage.vec(std.f32.clamp(at.x, b.low.x, b.high.x), at.y, std.f32.clamp(at.z, b.low.z, b.high.z))
+        let d = at.minus(q)
+        let far = d.long()
+        if far >= reach { continue }
+        if far > 0.0 { planes[many] = Plane { n: d.times(1.0 / far), apart: far - radius, push: 0.0 } } else {
+            let (n, depth) = out_of(stage.vec(at.x - b.low.x, 0.0, at.z - b.low.z), stage.vec(b.high.x - at.x, 0.0, b.high.z - at.z), [true, false, true], [true, false, true])
+            planes[many] = Plane { n: n.times(-1.0), apart: -depth - radius, push: 0.0 }
+        }
+        many = many + 1
+    }
+    many
+}
+
+/// One who walks at `at` with `radius`, from the floor up to `high` metres, and goes `go` metres a second: the bodies in the way get a push, so
+/// that they move at least as fast as one walks. A kick is a large `go`. It gives how many bodies it pushed.
+pub fn World.shove(mut w: World, at: stage.Vec3, radius: f32, high: f32, go: stage.Vec3) -> u32 {
+    if !fine(at) || !fine(go) { return 0 }
+    let pushed: u32 = 0
+    for i in 0..w.many.to_u64() {
+        let b = w.bodies[i]
+        if b.kind == NOTHING || b.light == 0.0 { continue }
+        let size = if b.kind == BALL { b.half.x } else { b.half.long() }
+        // Up is a smaller y: from the floor at `at.y` up to `at.y - high`.
+        if b.at.y + size < at.y - high || b.at.y - size > at.y { continue }
+        let d = stage.vec(b.at.x - at.x, 0.0, b.at.z - at.z)
+        let far = d.long()
+        if far > radius + size || far <= 0.0 { continue }
+        let n = d.times(1.0 / far)
+        let wanted = go.dot(n)
+        let has = b.go.dot(n)
+        if wanted <= has { continue }
+        w.bodies[i].go = b.go.plus(n.times(wanted - has))
+        w.bodies[i].still = 0
+        pushed = pushed + 1
+    }
+    pushed
+}
+
+/// What a line meets first: `what` is the number of a body, `HOUSE`, or `NOTHING`... as `BODIES` when it meets nothing within `far`.
+@derive(Copy)
+pub struct Seen { pub what: u32, pub far: f32, pub at: stage.Vec3, pub n: stage.Vec3 }
+
+/// Along the line from `from` in the direction `way` (one long), at most `far` metres: the first wall, floor, block or body.
+pub fn World.look(w: World, g: Ground, from: stage.Vec3, way: stage.Vec3, far: f32) -> Seen {
+    let none = Seen { what: BODIES.to_u32(), far, at: from.plus(way.times(far)), n: stage.vec(0.0, 0.0, 0.0) }
+    if !fine(from) || !fine(way) || !(far > 0.0) { return none }
+    let best = g.look(from, way, far)
+    for i in 0..w.many.to_u64() {
+        let b = w.bodies[i]
+        if b.kind == NOTHING { continue }
+        let (t, n) = if b.kind == BALL { ball_line(b, from, way) } else { box_line(b, from, way) }
+        if t >= 0.0 && t < best.far { best = Seen { what: i.to_u32(), far: t, at: from.plus(way.times(t)), n } }
+    }
+    best
+}
+
+/// The house alone: floor, ceiling, walls of cells (a walk from cell to cell along the line) and blocks.
+pub fn Ground.look(g: Ground, from: stage.Vec3, way: stage.Vec3, far: f32) -> Seen {
+    let best = Seen { what: BODIES.to_u32(), far, at: from.plus(way.times(far)), n: stage.vec(0.0, 0.0, 0.0) }
+    if way.y > 0.0 && from.y < g.floor {
+        let t = (g.floor - from.y) / way.y
+        if t < best.far { best = Seen { what: HOUSE, far: t, at: from.plus(way.times(t)), n: stage.vec(0.0, -1.0, 0.0) } }
+    }
+    if g.has_top() && way.y < 0.0 && from.y > g.top {
+        let t = (g.top - from.y) / way.y
+        if t < best.far { best = Seen { what: HOUSE, far: t, at: from.plus(way.times(t)), n: stage.vec(0.0, 1.0, 0.0) } }
+    }
+    for k in 0..g.many_blocks.to_u64() {
+        let (t, n) = slabs(from, way, g.blocks[k].low, g.blocks[k].high)
+        if t >= 0.0 && t < best.far { best = Seen { what: HOUSE, far: t, at: from.plus(way.times(t)), n } }
+    }
+    let (cx, cz) = (std.f32.floor(from.x / g.cell), std.f32.floor(from.z / g.cell))
+    if !(cx > -2.0 && cz > -2.0 && cx < g.across.to_f32() + 2.0 && cz < g.deep.to_f32() + 2.0) { return best }
+    let (x, z) = (cx.to_i32(), cz.to_i32())
+    if g.solid(x, z) { return Seen { what: HOUSE, far: 0.0, at: from, n: way.times(-1.0) } }
+    let (step_x, step_z): (i32, i32) = (if way.x > 0.0 { 1 } else { -1 }, if way.z > 0.0 { 1 } else { -1 })
+    let edge_x = (cx + (if way.x > 0.0 { 1.0 } else { 0.0 })) * g.cell
+    let edge_z = (cz + (if way.z > 0.0 { 1.0 } else { 0.0 })) * g.cell
+    let big: f32 = 1.0e9
+    let (t_x, t_z) = (if way.x != 0.0 { (edge_x - from.x) / way.x } else { big }, if way.z != 0.0 { (edge_z - from.z) / way.z } else { big })
+    let (d_x, d_z) = (if way.x != 0.0 { g.cell / std.f32.abs(way.x) } else { big }, if way.z != 0.0 { g.cell / std.f32.abs(way.z) } else { big })
+    // At most so many cells, so that a line never runs for ever.
+    for _ in 0..256 {
+        let (t, side) = if t_x < t_z { (t_x, 0u32) } else { (t_z, 1u32) }
+        if t >= best.far { return best }
+        if side == 0 { x = x + step_x; t_x = t_x + d_x } else { z = z + step_z; t_z = t_z + d_z }
+        if g.solid(x, z) {
+            let n = if side == 0 { stage.vec(-step_x.to_f32(), 0.0, 0.0) } else { stage.vec(0.0, 0.0, -step_z.to_f32()) }
+            return Seen { what: HOUSE, far: t, at: from.plus(way.times(t)), n }
+        }
+    }
+    best
+}
+
+/// Where a line meets a ball, and the normal there. Below 0 when it does not.
+fn ball_line(b: Body, from: stage.Vec3, way: stage.Vec3) -> (f32, stage.Vec3) {
+    let m = from.minus(b.at)
+    let r = b.half.x
+    let (bb, c) = (m.dot(way), m.dot(m) - r * r)
+    if c > 0.0 && bb > 0.0 { return (-1.0, stage.vec(0.0, 0.0, 0.0)) }
+    let d = bb * bb - c
+    if d < 0.0 { return (-1.0, stage.vec(0.0, 0.0, 0.0)) }
+    let t = std.f32.max(-bb - std.f32.sqrt(d), 0.0)
+    (t, from.plus(way.times(t)).minus(b.at).times(1.0 / r))
+}
+
+/// Where a line meets a box that may be turned.
+fn box_line(b: Body, from: stage.Vec3, way: stage.Vec3) -> (f32, stage.Vec3) {
+    let (t, n) = slabs(b.turn.into(from.minus(b.at)), b.turn.into(way), b.half.times(-1.0), b.half)
+    (t, b.turn.out(n))
+}
+
+/// A line and a box that is not turned. Below 0 when it misses.
+fn slabs(from: stage.Vec3, way: stage.Vec3, low: stage.Vec3, high: stage.Vec3) -> (f32, stage.Vec3) {
+    let (near, far_t, n) = (0.0f32, 1.0e9f32, stage.vec(0.0, 0.0, 0.0))
+    for k in 0u64..3 {
+        let (o, d, l, h) = (part(from, k), part(way, k), part(low, k), part(high, k))
+        if std.f32.abs(d) < 0.0000001 {
+            if o < l || o > h { return (-1.0, n) }
+            continue
+        }
+        let (t1, t2) = ((l - o) / d, (h - o) / d)
+        let (a, b, side) = if t1 < t2 { (t1, t2, -1.0f32) } else { (t2, t1, 1.0f32) }
+        if a > near { near = a; n = axis(k, side) }
+        far_t = std.f32.min(far_t, b)
+        if near > far_t { return (-1.0, n) }
+    }
+    (near, n)
+}

@@ -1,0 +1,101 @@
+/// The network of the two handhelds. Each of them has the address 10.77.0 and its own number.
+namespace brick
+
+const PORT_HIGH: u8 = 30
+/// The menus speak at this port, and two games at the next one.
+const MENU_PORT: u8 = 27
+const GAME_PORT: u8 = 28
+
+@derive(Copy)
+pub struct Radio {
+    line: i32,
+    port: u8,
+    own: u8,
+    /// The other handheld, from its last packet. To one address Wi-Fi goes at full speed and tries again. To all it goes at the slowest speed, one time.
+    friend: u8,
+    heard: u32,
+    secret: Secret,
+}
+
+/// Goes into the sign of a packet.
+fn from_whom(number: u8, port: u8) -> u64 { number.to_u64() * 256 + port.to_u64() }
+
+/// An address as Linux has it: the family, the port, the four numbers and eight zeros.
+fn address(port: u8, a: u8, b: u8, c: u8, d: u8) -> [u8; 16] { [2, 0, PORT_HIGH, port, a, b, c, d, 0, 0, 0, 0, 0, 0, 0, 0] }
+
+pub fn Radio.open(number: u32) -> Radio needs { Kernel } { open_radio(number, MENU_PORT, true) }
+
+/// For two games that play together: `friend` is the number of the other handheld. These packets go before all others.
+pub fn Radio.to_game(number: u32, friend: u32) -> Radio needs { Kernel } {
+    let r = open_radio(number, GAME_PORT, true)
+    r.friend = (friend & 255).to_u8()
+    let first = [0xb8i32]
+    if r.line >= 0 { let _ = Kernel.set_socket(r.line, 0, 1, first, 4) }
+    r
+}
+
+/// Speaks to the game of the friend and hears nothing. The menu does that while its own game rests.
+pub fn Radio.for_game(number: u32, friend: u32) -> Radio needs { Kernel } {
+    let r = open_radio(number, GAME_PORT, false)
+    r.friend = (friend & 255).to_u8()
+    r
+}
+
+fn open_radio(number: u32, port: u8, hears: bool) -> Radio needs { Kernel } {
+    let r = Radio { port, line: Kernel.socket(2, 2 | NO_WAIT | OWN, 0), own: (number & 255).to_u8(), friend: 0, heard: 0, secret: read_secret() }
+    if r.line < 0 { return r }
+    // With no key there is no friend to trust.
+    if !r.secret.good {
+        let _ = Kernel.close(r.line)
+        r.line = -1
+        return r
+    }
+    let yes = [1i32]
+    let _ = Kernel.set_socket(r.line, 1, 6, yes, 4)
+    if !hears { return r }
+    let here = address(port, 0, 0, 0, 0)
+    if Kernel.bind(r.line, here, 16) != 0 {
+        let _ = Kernel.close(r.line)
+        r.line = -1
+    }
+    r
+}
+
+pub fn Radio.close(r: Radio) needs { Kernel } { if r.line >= 0 { let _ = Kernel.close(r.line) } }
+
+/// To all when nothing was heard for a while: that is how the two find each other. A packet that does not go out is a lost one, and the link copes with that.
+pub fn Radio.send(r: Radio, now: u32, packet: [u8]) needs { Kernel } {
+    if r.line < 0 { return }
+    let near = r.friend != 0 && (r.port == GAME_PORT || since(now, r.heard) <= 3000)
+    let to = address(r.port, 10, 77, 0, if near { r.friend } else { 255 })
+    let sealed = [0u8; 1400]
+    let size = packet.len()
+    if size + SEAL > SEALED { return }
+    for i in 0..size { sealed[i] = packet[i] }
+    let sign = r.secret.sign(from_whom(r.own, r.port), packet)
+    for i in 0..SEAL { sealed[size + i] = ((sign >> (i * 8).to_u32()) & 255).to_u8() }
+    let _ = Kernel.send(r.line, sealed[0..size + SEAL], 0, to, 16)
+}
+
+/// The size of the next packet, or 0. Only from the other handheld: the sign says so. What we send to all comes back to us too: that is not the friend.
+pub fn Radio.hear(mut r: Radio, now: u32, mut packet: [u8]) -> u64 needs { Kernel } {
+    if r.line < 0 { return 0 }
+    loop {
+        let from = [0u8; 16]
+        let length = [16u32]
+        let sealed = [0u8; 1400]
+        let got = Kernel.hear(r.line, mut sealed, 0, mut from, mut length)
+        if got <= 0 { return 0 }
+        if from[4] != 10 || from[5] != 77 || from[6] != 0 || from[7] == r.own { continue }
+        let all = got.to_u64()
+        if all <= SEAL || all - SEAL > packet.len() { continue }
+        let size = all - SEAL
+        let sign: u64 = 0
+        for i in 0..SEAL { sign = sign | (sealed[size + i].to_u64() << (i * 8).to_u32()) }
+        if sign != r.secret.sign(from_whom(from[7], r.port), sealed[0..size]) { continue }
+        for i in 0..size { packet[i] = sealed[i] }
+        r.friend = from[7]
+        r.heard = now
+        return size
+    }
+}

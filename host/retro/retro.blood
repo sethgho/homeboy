@@ -1,0 +1,398 @@
+/// Plays a game of an old machine. This host with a core is one program for each machine, and all of them come with the system. The cart has only the game and its label: bin/retro.
+/// Its one argument is the name for what the game keeps. `<name>.sav` is what the machine itself kept in the cartridge, and `<name>.now` is the whole machine, so that the player goes on where he was. `<name>.own` is the whole machine too, from when he chose to save in the panel.
+namespace retro
+
+/// The other end of `brick.Page`.
+@export("brick_put") pub fn put(px: [u32], mut page: [u32]) { brick.put(px, mut page) }
+
+struct Tape { all: Vec<u8>, size: u64, sort: [u8; 8] }
+
+/// The game out of the cart that the menu names.
+fn open_tape() -> Option<Tape> needs { brick.Kernel, std.sys.Env } {
+    let cart = brick.tape()
+    let size = std.num.max(brick.size_at(cart), 0).to_u64()
+    let all = std.Vec.filled<u8>(size, 0)
+    if size == 0 || brick.read_file(cart, mut all) != size { return .None }
+    let (sort, game) = brick.sort_of(all)
+    if game == 0 || game != size - brick.CART_END { return .None }
+    .Some(Tape { all, size: game, sort })
+}
+
+/// How large the picture of a machine is on the screen. What stood on a television was four by three, whatever its dots were.
+fn box_of(sort: [u8; 8]) -> (u64, u64) {
+    if brick.is_sort(sort, "gb") || brick.is_sort(sort, "gbc") || brick.is_sort(sort, "gg") { return (800, 720) }
+    if brick.is_sort(sort, "gba") { return (960, 640) }
+    (1024, 768)
+}
+
+/// The sound of a core comes in its own speed and in its own pieces. This makes 48000 in a second of it, and has a small store, because the device does not take the same number in each picture.
+struct Tap { raw: Vec<i16>, store: Vec<i16>, has: u64, place: f32, last: [f32; 2] }
+const STORE: u64 = 8192
+/// What should wait in the store and in the device together, after a picture.
+const AIM: f32 = 2700.0
+
+fn Tap.new() -> Tap { Tap { raw: std.Vec.filled<i16>(16384, 0), store: std.Vec.filled<i16>(STORE * 2, 0), has: 0, place: 0.0, last: [0.0; 2] } }
+
+/// `each` is how many of the core go into one of ours.
+fn Tap.fill(mut t: Tap, count: u64, each: f32) {
+    let at = t.place
+    while t.has < STORE {
+        let first = at.to_u64()
+        if first >= count { break }
+        let part = at - first.to_f32()
+        for side in 0u64..2 {
+            let before = if first == 0 { t.last[side] } else { t.raw[(first - 1) * 2 + side].to_f32() }
+            t.store[t.has * 2 + side] = (before + (t.raw[first * 2 + side].to_f32() - before) * part).to_i16()
+        }
+        t.has = t.has + 1
+        at = at + each
+    }
+    if count > 0 { for side in 0u64..2 { t.last[side] = t.raw[(count - 1) * 2 + side].to_f32() } }
+    t.place = std.f32.max(at - count.to_f32(), 0.0)
+}
+
+fn Tap.give(mut t: Tap, wants: u64, mut speaker: brick.Speaker) needs { brick.Kernel } {
+    let count = std.num.min(wants, t.has)
+    if count == 0 { return }
+    speaker.play_both(t.store[0..count * 2])
+    for i in 0..(t.has - count) * 2 { t.store[i] = t.store[count * 2 + i] }
+    t.has = t.has - count
+}
+
+/// What a game keeps on the card. The state of most cores has the cartridge in it too. So a state that is older than the cartridge would take a saved game away: each time the state goes first, and the cartridge right after it.
+struct Memory {
+    saves: brick.Name, state: brick.Name, writer: brick.Writer,
+    /// The cartridge as the card has it, and as it was at the last look.
+    written: Vec<u8>, seen: Vec<u8>,
+    machine: Vec<u8>,
+    /// The save of the player has a writer of its own, so that it never waits for the other two.
+    own: brick.Name, own_writer: brick.Writer, saving: bool,
+    /// How many looks the card is behind, and what must be written.
+    behind: u32, owes_state: bool, owes_saves: bool,
+    /// So many looks until the first state, when this one began from a state. One that breaks the core later must not come back again and again.
+    young: u32,
+}
+
+/// Memory looks one time in a second.
+const YOUNG: u32 = 30
+/// Some games work in the cartridge all the time. Then so many looks pass between two writes.
+const PATIENCE: u32 = 10
+
+fn Memory.open(name: brick.Name) -> Memory needs { Core } {
+    let saves = name
+    saves.text(".sav")
+    let state = name
+    state.text(".now")
+    let size = std.num.min(Core.memory_size(0), 0x100000)
+    Memory { saves, state, writer: brick.Writer.new(), written: std.Vec.filled<u8>(size, 0), seen: std.Vec.filled<u8>(size, 0), machine: std.Vec.filled<u8>(std.num.min(Core.state_size(), 0x400000), 0), own: brick.own_save(name), own_writer: brick.Writer.new(), saving: false, behind: 0, owes_state: false, owes_saves: false, young: 0 }
+}
+
+/// Goes on where the player was. The state goes away first, so one that breaks the core at once does it only one time.
+fn Memory.load(mut m: Memory) needs { brick.Kernel, Core, Move } {
+    if m.seen.len() > 0 {
+        if brick.read_file(m.saves, mut m.written) == m.written.len() { let _ = Move.put_bytes(Core.memory(0), m.written, m.written.len()) } else { let _ = Move.get_bytes(mut m.written, Core.memory(0), m.seen.len()) }
+        m.seen = m.written.clone()
+    }
+    if m.machine.len() > 0 && brick.read_file(m.state, mut m.machine) == m.machine.len() {
+        brick.remove(m.state)
+        m.young = YOUNG
+        let _ = Core.give_state(m.machine)
+    }
+}
+
+/// Looks what is new, and says what the card must get. `due` is true when it is time for a state.
+fn Memory.look(mut m: Memory, now: [u8], due: bool, ends: bool) {
+    let calm = same(now, m.seen)
+    for i in 0..now.len() { m.seen[i] = now[i] }
+    m.behind = if same(now, m.written) { 0 } else { m.behind + 1 }
+    if m.behind > 0 && (calm || ends || m.behind >= PATIENCE) {
+        m.owes_state = true
+        m.owes_saves = true
+    }
+    if due || ends { m.owes_state = true }
+    if m.young > 0 { m.young = m.young - 1 }
+    if m.young > 0 && !ends { m.owes_state = false }
+}
+
+fn same(a: [u8], b: [u8]) -> bool {
+    for i in 0..a.len() { if a[i] != b[i] { return false } }
+    true
+}
+
+/// Call it one time in a second, and at the end. Then it waits until the card has all.
+fn Memory.keep(mut m: Memory, due: bool, ends: bool) needs { brick.Kernel, Core, Move } {
+    if !m.writer.ready(ends) { return }
+    if m.writer.failed {
+        m.writer.failed = false
+        m.owes_state = true
+        m.owes_saves = m.seen.len() > 0
+    }
+    let now = std.Vec.filled<u8>(m.seen.len(), 0)
+    if now.len() > 0 { let _ = Move.get_bytes(mut now, Core.memory(0), m.seen.len()) }
+    m.look(now, due, ends)
+    if m.owes_state {
+        m.owes_state = false
+        if m.machine.len() > 0 && Core.take_state(mut m.machine) {
+            m.writer.write(m.state, m.machine, 0o644)
+            if !ends { return }
+            let _ = m.writer.ready(true)
+        }
+    }
+    if m.owes_saves {
+        m.owes_saves = false
+        m.behind = 0
+        m.written = m.seen.clone()
+        m.writer.write(m.saves, m.written, 0o644)
+        if ends { let _ = m.writer.ready(true) }
+    }
+}
+
+/// Makes the save of the player. False when the machine cannot say how it is.
+fn Memory.save_own(mut m: Memory) -> bool needs { brick.Kernel, Core } {
+    if m.machine.len() == 0 || !Core.take_state(mut m.machine) { return false }
+    m.own_writer.write(m.own, m.machine, 0o644)
+    m.saving = true
+    true
+}
+
+/// Goes back to the save of the player. What the card has of now stays there for a while: when the core breaks on the save, the game begins from that.
+fn Memory.load_own(mut m: Memory) -> bool needs { brick.Kernel, Core } {
+    let _ = m.own_writer.ready(true)
+    if m.machine.len() == 0 || brick.read_file(m.own, mut m.machine) != m.machine.len() || !Core.give_state(m.machine) { return false }
+    m.young = YOUNG
+    true
+}
+
+/// What the player reads for a moment after he saved or loaded.
+@derive(Copy, Eq) enum News { None, Saved, Loaded, Again, NotSaved, NotLoaded }
+/// In pictures.
+const NEWS_FOR: u32 = 100
+
+/// The save is on the card, or the card did not take it.
+fn Memory.own_news(mut m: Memory) -> News needs { brick.Kernel } {
+    if !m.saving || !m.own_writer.ready(false) { return News.None }
+    m.saving = false
+    if m.own_writer.failed { News.NotSaved } else { News.Saved }
+}
+
+fn draw_news(news: News, mut st: stage.Stage) {
+    let words = match news {
+        News.None => return,
+        News.Saved => "Saved",
+        News.Loaded => "Back at your save",
+        News.Again => "From the start",
+        News.NotSaved => "The save did not work",
+        News.NotLoaded => "The save does not load",
+    }
+    draw_sign(words, mut st)
+}
+
+fn draw_sign(words: [u8], mut st: stage.Stage) {
+    st.flat_ink(brick.DARK, 0xff181410)
+    st.flat_ink(brick.LIGHT, 0xffd2e8f2)
+    let wide = stage.wide_of(stage.Type.Text, words, 40.0) + 72.0
+    st.block(512.0 - wide * 0.5, 640.0, wide, 76.0, stage.with(brick.DARK).round(38.0))
+    st.letters_mid(stage.Type.Text, 512.0, 691.0, 40.0, words, stage.with(brick.LIGHT))
+}
+
+/// SELECT and START together, for so many pictures, turn the machine off and on.
+const RESET_AFTER: u32 = 90
+const STATE_EVERY: u32 = 1200
+/// With the friend: a button counts so many pictures later. A step of these machines takes too long to do it again, so nobody guesses, and this is the time that the radio has.
+const DELAY: u32 = 3
+/// Each so many pictures the two compare the memory of their machines.
+const PROVE_EVERY: u32 = 256
+/// So long each reads which player he is, in pictures.
+const SAY_WHO: u32 = 300
+
+/// The sum of the memory of the machine.
+fn proof(mut room: [u64]) -> u32 needs { Core, Move } {
+    if room.len() > 0 { let _ = Move.get_words(mut room, Core.memory(2), room.len() * 8) }
+    pair.sum(room)
+}
+
+fn run(name: brick.Name) needs { brick.Kernel, brick.Page, Core, Ours, Move, std.sys.Env, std.sys.Stdio, std.tasks.Tasks } {
+    let p = brick.Player.open(name)
+    if !p.works() { return brick.say("no screen or no buttons") }
+    p.own_start = true
+    let film = std.Vec.filled<u32>(brick.FILM, 0xff000000)
+    let tap = Tap.new()
+    let st = stage.empty()
+    st.begin()
+    if !lay_desk() { return brick.say("no memory for the core") }
+    if open_tape() is .Some(tape) {
+        let path = brick.Name.new()
+        path.text("/tmp/homeboy-game.")
+        path.add(tape.sort)
+        let game = tape.all[0..tape.size]
+        if !brick.write_file(path, game, 0o600) { return brick.say("the game does not fit in memory") }
+        begin()
+        // Some cores read the file and some the memory, and a core may use the memory as long as it runs.
+        let place = Move.map(0, tape.size + 4096, 3, 0x22, -1, 0)
+        let _ = Move.put_bytes(place, game, tape.size)
+        if !load(path.view_of(), place, tape.size) { return brick.say("the core does not take the game") }
+        play(mut p, name, tape.sort, mut film, mut tap, mut st)
+    } else { brick.say("no game in this cart") }
+}
+
+fn play(mut p: brick.Player, name: brick.Name, sort: [u8; 8], mut film: [u32], mut tap: Tap, mut st: stage.Stage) needs { brick.Kernel, brick.Page, Core, Ours, Move, std.sys.Env, std.sys.Stdio, std.tasks.Tasks } {
+    let answer = [About { wide: 0, high: 0, most_wide: 0, most_high: 0, shape: 0.0, pad: 0, pictures: 60.0, samples: 48000.0 }]
+    Core.about(mut answer)
+    let about = answer[0]
+    brick.say("the machine makes ${about.wide} by ${about.high} dots, ${about.pictures} pictures and ${about.samples} sounds in a second")
+    let memory = Memory.open(name)
+    if !name.is_empty() { memory.load() }
+    let (wide, high) = box_of(sort)
+    let had = (0u64, 0u64)
+    // The panel makes 60.18 pictures in a second. A machine that is near to that goes along with it, and the sound follows. Another one, as a European one with 50, has its own steps.
+    let steps = about.pictures.to_f32() * 0.016616
+    let along = steps > 0.97 && steps < 1.03
+    let turn: f32 = 0.0
+    let samples = about.samples.to_f32() / about.pictures.to_f32() * (if along { 1.0f32 } else { steps })
+    let count: u32 = 0
+    let held: u32 = 0
+    let stood = false
+    // Two machines that begin with the same memory and get the same buttons stay the same. So with the friend nothing comes from the card, and nothing goes to it.
+    let order = brick.pair_order()
+    let two = order.session != 0
+    let radio = brick.Radio.to_game(order.seat + 1, 2 - order.seat)
+    let both = pair.Pair.new(order.seat, order.session, brick.now_ms())
+    both.never_guess(DELAY)
+    let packet = [0u8; 256]
+    let room = std.Vec.filled<u64>(std.num.min(Core.memory_size(2), 0x40000) / 8, 0)
+    let gone: u32 = 0
+    let waited: u32 = 0
+    let news = News.None
+    let news_for: u32 = 0
+    // One that nobody took is not for this game.
+    let _ = brick.take_wish()
+    p.begin()
+    loop {
+        let pad = p.buttons() & ~brick.MENU
+        if p.calls.stopped { break }
+        let still = p.stands_still()
+        let down = if still { 0u32 } else { pad | (if p.start_down() { START_DOWN } else { 0 }) }
+        // The machine makes a step in this picture.
+        let goes = !still
+        let now = brick.now_ms()
+        if two {
+            loop {
+                let size = radio.hear(now, mut packet)
+                if size == 0 { break }
+                let _ = both.hear(now, packet[0..size])
+            }
+            let at = both.now
+            let (_, to) = both.turn(now, down, still)
+            goes = to > at
+            if goes {
+                let (one, other) = both.pads(at)
+                press(0, one)
+                press(1, other)
+                down = one | other
+                if at > 0 && at % PROVE_EVERY == 0 { both.proved(at, proof(mut room)) }
+            } else { waited = waited + 1 }
+            radio.send(now, packet[0..both.speak(mut packet)])
+        } else { press(0, down) }
+        // The dark can be the last thing before the battery is empty.
+        if still && !stood && !name.is_empty() { memory.keep(true, false) }
+        stood = still
+        if p.calls.rested && !name.is_empty() {
+            let wish = brick.take_wish()
+            if wish == brick.Wish.Save && !memory.save_own() { news = News.NotSaved }
+            if wish == brick.Wish.Load {
+                news = if memory.load_own() { News.Loaded } else { News.NotLoaded }
+            }
+            if wish == brick.Wish.Again {
+                Core.reset()
+                news = News.Again
+            }
+            if wish != brick.Wish.None {
+                news_for = 0
+                if news == News.Loaded || news == News.Again {
+                    // One step, so that the picture behind the sign is the new one, and no sound of before comes after it.
+                    Core.run()
+                    let _ = take_sound(mut tap.raw)
+                    tap.has = 0
+                    develop(mut film)
+                }
+            }
+        }
+        let saved = memory.own_news()
+        if saved != News.None {
+            news = saved
+            news_for = 0
+        }
+        // It stays while the game stands still, and a moment longer.
+        if !still { news_for = news_for + 1 }
+        if news_for >= NEWS_FOR { news = News.None }
+        if goes {
+            // The friend's machine has its steps with ours, so there each picture is one step.
+            turn = if along || two { 1.0 } else { turn + steps }
+            while turn >= 1.0 {
+                Core.run()
+                turn = turn - 1.0
+            }
+            let made = take_sound(mut tap.raw)
+            let waits = (tap.has.to_i64() + p.speaker.has()).to_f32()
+            tap.fill(made, samples / 797.57 * (1.0 + std.f32.clamp((waits - AIM) / AIM, -1.0, 1.0) * 0.008))
+            develop(mut film)
+            count = count + 1
+        }
+        let wants = p.speaker.wants(p.calls.rested) * 2
+        if wants > 0 {
+            if still {
+                let quiet = [0i16; 4096]
+                p.speaker.play_both(quiet[0..std.num.min(wants * 2, 4096)])
+            } else { tap.give(wants, mut p.speaker) }
+        }
+        let (film_wide, film_high) = picture_size()
+        if (film_wide, film_high) != had && film_wide > 0 {
+            had = (film_wide, film_high)
+            p.screen.lens.set(film_wide, if film_high > 256 { film_high / 2 } else { film_high }, wide, high)
+            p.screen.forget()
+        }
+        if goes {
+            held = if down & START_DOWN != 0 && down & 0x10000 != 0 { held + 1 } else { 0 }
+            if held == RESET_AFTER { Core.reset() }
+        }
+        if !name.is_empty() && !still && count % 60 == 30 { memory.keep(count % STATE_EVERY == 150, false) }
+        st.clear()
+        draw_news(news, mut st)
+        if two {
+            let mood = both.mood(now)
+            if pair.words(mood, order.seat) is .Some(words) { draw_sign(words, mut st) } else if both.now < SAY_WHO { draw_sign(stage.bytes(if order.seat == 0 { "You are player 1" } else { "You are player 2" }), mut st) }
+            if mood == pair.Mood.Left || mood == pair.Mood.Lost || mood == pair.Mood.Apart {
+                if gone == 0 { gone = now | 1 }
+                if brick.since(now | 1, gone) > pair.GONE_FOR { break }
+            }
+        }
+        p.show(mut st, [], film)
+    }
+    p.close()
+    if two {
+        let apart = both.mood(brick.now_ms()) == pair.Mood.Apart
+        both.leave()
+        for _ in 0..8 {
+            radio.send(brick.now_ms(), packet[0..both.speak(mut packet)])
+            brick.sleep_us(4000)
+        }
+        brick.say("${both.now} pictures of the old game with the friend, and waited $waited${if apart { ", and the two machines were not the same" } else { "" }}")
+    }
+    if !name.is_empty() {
+        memory.keep(true, true)
+        // The card did not take it, so one more time.
+        if memory.writer.failed { memory.keep(true, true) }
+        let _ = memory.own_writer.ready(true)
+    }
+}
+
+pub fn main() needs { std.sys.Stdio, std.sys.Env } {
+    provide { brick.Kernel, brick.Page, Core, Ours, Move, std.tasks.PoolTasks } {
+        let nothing = [0u32; 1]
+        put([], mut nothing)
+        let name = brick.Name.new()
+        // With the friend it is a game of its own, and each keeps the one that he plays alone.
+        if std.os.args().len() > 0 && brick.pair_order().session == 0 { name.text(std.os.args()[0]) }
+        run(name)
+    }
+}

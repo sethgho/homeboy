@@ -1,0 +1,163 @@
+/// The screen. It has more pages than one: we draw on a page that nobody sees, and then the panel goes to that page on its beat. So a picture never tears.
+namespace brick
+
+/// The kernel gives an address. This makes safe memory of it: the call goes out as one of C with an address and a size, and comes back in with a slice.
+/// Each program with a screen has the other end: `pub fn put(px: [u32], mut page: [u32]) { brick.put(px, mut page) }`. It must also call it one time by its name, else the linker leaves it out.
+shareable extern service Page { fn put(px: [u32], at: u64, size: u64) = "brick_put"; }
+
+/// Eight dots at once, with red and blue in the order of the panel. The memory of the screen is slow to read, so we only write it, and in one go.
+pub fn put(px: [u32], mut page: [u32]) {
+    let low = std.simd.u32x8.splat(255)
+    let green = std.simd.u32x8.splat(0xff00ff00)
+    for i in 0..std.num.min(px.len(), page.len()) / 8 {
+        let v = std.simd.u32x8.load_slice(px, i * 8)
+        std.simd.u32x8.store_slice((v & green) | ((v & low) << 16) | ((v >> 16) & low), mut page, i * 8)
+    }
+}
+
+/// The two pages that we use are the last ones. The stock menu has the first ones, and finds them as it left them.
+/// `drawn` says what is in each band of the two pages, so that only the bands that change cost work. `took` is what a picture of the last second took in the middle.
+@derive(Copy)
+pub struct Screen { file: i32, shape: Shape, before: Shape, memory: u64, first: u32, page: u32, drawn: [[u64; 96]; 2], pub beat: Beat, pub pace: Pace, took: i64, pub lens: Lens }
+
+const NO_FIELD: Field = Field { offset: 0, length: 0, msb: 0 }
+const NO_SHAPE: Shape = Shape { wide: 0, high: 0, all_wide: 0, all_high: 0, x: 0, y: 0, bits: 0, gray: 0, red: NO_FIELD, green: NO_FIELD, blue: NO_FIELD, clear: NO_FIELD, rest: [0; 20] }
+/// A line of the panel in bytes.
+const LINE: u64 = 4096
+
+const NO_SCREEN: Screen = Screen { file: -1, shape: NO_SHAPE, before: NO_SHAPE, memory: 0, first: 0, page: 0, drawn: [[0; 96]; 2], beat: Beat.new(), pace: Pace.new(), took: 0, lens: Lens.new() }
+
+/// `works` says if the screen is there and has the shape that we know.
+pub fn Screen.open() -> Screen needs { Kernel } {
+    let s = Screen { file: Kernel.open(c"/dev/fb0", READ_WRITE | OWN, 0), shape: NO_SHAPE, before: NO_SHAPE, memory: 0, first: 0, page: 0, drawn: [[0; 96]; 2], beat: Beat.new(), pace: Pace.new(), took: 0, lens: Lens.new() }
+    if s.file < 0 || Kernel.ask_screen(s.file, 0x4600, mut s.shape) != 0 { return s }
+    s.before = s.shape
+    if s.shape.bits != 32 || s.shape.wide != 1024 || s.shape.high != 768 || s.shape.all_wide != 1024 || s.shape.all_high < 1536 || s.shape.red.offset != 16 || s.shape.blue.offset != 0 { return s }
+    s.first = s.shape.all_high / 768 * 768 - 1536
+    let at = Kernel.map(0, s.shape.all_high.to_u64() * LINE, 3, 1, s.file, 0)
+    if at % 4096 == 0 { s.memory = at }
+    s
+}
+
+pub fn Screen.works(s: Screen) -> bool { s.memory != 0 }
+
+/// The picture that is on the panel now, also when another program made it. `out` has 1024 by 768 dots.
+pub fn Screen.take(s: Screen, mut out: [u32]) needs { Kernel } {
+    let now = NO_SHAPE
+    if out.len() < 786432 || Kernel.ask_screen(s.file, 0x4600, mut now) != 0 || now.y > now.all_high - 768 { return }
+    let _ = Kernel.look_at_dots(mut out, s.memory + now.y.to_u64() * LINE, 768 * LINE)
+    let low = std.simd.u32x8.splat(255)
+    let green = std.simd.u32x8.splat(0xff00ff00)
+    for i in 0..98304 {
+        let v = std.simd.u32x8.load_slice(out, i * 8)
+        std.simd.u32x8.store_slice((v & green) | ((v & low) << 16) | ((v >> 16) & low), mut out, i * 8)
+    }
+}
+
+/// See `Pace.hurry`.
+pub fn Screen.hurry(mut s: Screen, on: bool) needs { Kernel } {
+    let before = s.pace.speed
+    s.pace.hurry(on)
+    s.beat.slower(before, s.pace.speed)
+}
+
+/// Another program had the screen, so nothing is as we left it.
+pub fn Screen.forget(mut s: Screen) needs { Kernel } {
+    s.drawn = [[0; 96]; 2]
+    s.pace.set(s.pace.speed)
+    s.beat.rested()
+}
+
+/// The same program starts again at once: the panel keeps the last picture until then, and nobody sees the stock menu.
+pub fn Screen.stay(mut s: Screen) { s.before.y = s.first + 768 * s.page }
+
+/// For the menu, which can find a picture of ours after `stay`: at its end the panel goes to the stock menu all the same.
+pub fn Screen.for_menu(mut s: Screen) { if s.before.y >= s.first { s.before.y = 0 } }
+
+/// The panel goes back to the page that it had.
+pub fn Screen.close(mut s: Screen) needs { Kernel } {
+    if s.file < 0 { return }
+    Kernel.ask_screen(s.file, 0x4606, mut s.before)
+    let _ = Kernel.close(s.file)
+}
+
+/// Draws the bands of a picture on all cores that we have, and shows it. `small` is a picture of 256 by 192 dots that goes under the stage, each dot 4 by 4. It is empty for a stage alone. With 1024 by 768 dots it goes under the stage as it is, and it must stay the same until `forget`. With `FILM` dots it is a film, and `lens` says where it goes.
+pub fn Screen.show(mut s: Screen, st: stage.Stage, art: [u8], small: [u32]) needs { Kernel, Page, std.tasks.Tasks } {
+    s.page = s.page ^ 1
+    let line = s.first + 768 * s.page
+    let to = s.memory + line.to_u64() * LINE
+    let page = s.page.to_u64()
+    let bands = [0u8; 96]
+    let many: u32 = 0
+    for number in 0..stage.BANDS {
+        let sum = st.band_sum(number)
+        if small.len() == 49152 { sum = sum ^ (stage.sum_of(small[number * 512..(number + 1) * 512]) << 1) }
+        if small.len() == FILM {
+            let (first, last) = s.lens.lines(number)
+            sum = sum ^ (stage.sum_of(small[first * FILM_LINE..last * FILM_LINE]) << 1)
+        }
+        if s.drawn[page][number] == sum { continue }
+        s.drawn[page][number] = sum
+        bands[many.to_u64()] = number.to_u8()
+        many = many + 1
+    }
+    let next = std.sync.Atomic.new(0u32)
+    std.tasks.parallel_for(if many < 12 { 1 } else { 3 }) { w =>
+        loop {
+            // Each core takes the next band when it is done with one, because bands are not equally hard.
+            let turn = std.sync.Atomic.fetch_add(next, 1, std.sync.Ordering.Relaxed)
+            if turn >= many { break }
+            let number = bands[turn.to_u64()].to_u64()
+            let px = [0u32; 8192]
+            if small.len() < 49152 { st.band(number, art, mut px) } else {
+                if small.len() == 49152 { widen(small, number, mut px) } else if small.len() == FILM { s.lens.band(small, number, mut px) } else { copy(small[number * stage.BAND_DOTS..(number + 1) * stage.BAND_DOTS], mut px) }
+                st.paint(number, art, mut px)
+            }
+            Page.put(px, to + number * stage.BAND_DOTS * 4, stage.BAND_DOTS)
+        }
+    }
+    s.beat.ready(now_us())
+    s.shape.x = 0
+    s.shape.y = line
+    Kernel.ask_screen(s.file, 0x4606, mut s.shape)
+    s.beat.back_at = now_us()
+    s.end_of_picture()
+    sleep_us(s.beat.too_early(now_us()))
+    sleep_us(s.beat.shown_at(now_us()))
+    s.beat.begins(now_us())
+}
+
+/// As the end of `show`, for a picture that the graphics chip drew. The driver of the chip waits for the beat, so we do not. The chip may still work on the picture, so the time in `cost` is only the one of the processor.
+fn Screen.went_out(mut s: Screen, ready: i64, back: i64, beats: u32) needs { Kernel } {
+    s.beat.beats = beats.to_i64()
+    s.beat.ready(ready)
+    s.beat.back_at = back
+    s.end_of_picture()
+    // In the dark nothing may wait for the panel. While a game plays, the driver is the only clock.
+    if s.beat.still { sleep_us(s.beat.too_early(now_us())) }
+    let _ = s.beat.shown_at(now_us())
+    s.beat.begins(now_us())
+}
+
+/// The time of this picture, and the speed of the processor for the next one.
+fn Screen.end_of_picture(mut s: Screen) needs { Kernel } {
+    if s.beat.tell() is .Some((mean, most, late)) {
+        s.took = mean
+        let before = s.pace.speed
+        s.pace.second(mean, most, late)
+        s.beat.slower(before, s.pace.speed)
+    }
+}
+
+fn copy(from: [u32], mut px: [u32]) { for i in 0..from.len() / 8 { std.simd.u32x8.store_slice(std.simd.u32x8.load_slice(from, i * 8), mut px, i * 8) } }
+
+/// A band of the small picture, each dot 4 by 4.
+fn widen(small: [u32], number: u64, mut px: [u32]) {
+    for row in 0..2 {
+        let from = (number * 2 + row) * 256
+        for x in 0..256 {
+            let color = std.simd.u32x4.splat(small[from + x])
+            for i in 0..4 { std.simd.u32x4.store_slice(color, mut px, (row * 4 + i) * 1024 + x * 4) }
+        }
+    }
+}

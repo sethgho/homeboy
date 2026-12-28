@@ -1,0 +1,6 @@
+Package {
+    name: "worldlab"
+    version: "0.1.0"
+    caps: [.Stdio]
+    deps: [Dep { name: "world" }, Dep { name: "stage" }]
+}

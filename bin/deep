@@ -1,0 +1,117 @@
+#!/bin/sh
+# bin/deep menu here|handheld: builds the menu with the Back Room on the chip, host/deepmenu, as build/deep/menu-here or build/deep/menu-handheld. On the handheld it is the program `room`.
+# bin/deep rackshot here: builds lab/rackshot as build/deep/rackshot-here, which draws a picture of the menu as the handheld does. bin/rackshot calls it.
+# bin/deep CART here|handheld|pack|run [main]: builds a cart that the graphics chip draws, as build/deep/CART-here for this computer or build/deep/CART-handheld, or makes its pack, or puts the program of the handheld, the pack and the label together: build/deep/CART.run, as the menu starts it.
+#     build/deep/cellar-here build/deep/cellar.pack film wait:500 shot:one.ppm     looks at it here: host/deep/deep.blood has all steps
+# With `main` it takes the cart that is in git, as bin/device does. A pack is too large for git: `pack` keeps it in $CHIP/packs, and only its sum goes into git, as pack.sum beside make.py.
+# The driver of the handheld needs the GNU C library, so this program is not like our others, which bring their own.
+# SYS is a folder with that library (Debian 11, arm64) and the driver out of the maker's firmware: pkg/chip/NOTES.md says how to get it. It is not in the repository: without SYS it is $CHIP/sys.
+# For the pack, RAW, ASTCENC and MESH are the raw art and two tools: carts/CART/art/make.py. Without them the tools are those in $CHIP. RAYS=256 is for the last one.
+set -eu
+cd "$(dirname "$0")/.."
+root=$PWD cart=$1
+export PATH="$HOME/.blood/bin:$PATH"
+mkdir -p build/deep build/own
+CHIP=${CHIP:-$HOME/.local/state/homeboy-chip} SYS=${SYS:-$CHIP/sys}
+if [ "$2" = pack ]; then
+  bin/space
+  export ASTCENC="${ASTCENC:-$CHIP/astcenc}" MESH="${MESH:-$CHIP/mesh/node_modules/meshoptimizer}"
+  # A house that the game makes itself has no light from here, so it needs no baker.
+  home=$(bin/where "$cart")
+  place=deep; [ -e "$home/deep/make.py" ] || { place=art; ( flock 9; BLOOD_CC=clang-19 blood build bake.main --release -o build/bake ) 9> build/lock; }
+  python3 "$home/$place/make.py" "$RAW" "build/deep/$cart" "$ASTCENC" "${RAYS:-64}"
+  mv "build/deep/$cart/room.pack" "build/deep/$cart.pack"
+  # The numbers in pack.blood are only right for this pack. So its sum goes into git with them, and every program for a handheld takes the pack by its sum.
+  sum=$(sha256sum "build/deep/$cart.pack" | cut -d' ' -f1) packs=$CHIP/packs; mkdir -p "$packs"
+  cp "build/deep/$cart.pack" "$packs/$cart-$sum.new"; mv "$packs/$cart-$sum.new" "$packs/$cart-$sum"
+  echo "$sum" > "$home/$place/pack.sum"
+  # One that is a day old and in no branch is of no use any more.
+  for old in $(find "$packs" -name "$cart-*" -mtime +0); do
+    kept=; for branch in $(git -C "${home%/*}" for-each-ref --format='%(refname)' refs/heads); do [ "$packs/$cart-$(git -C "${home%/*}" show "$branch:./$cart/$place/pack.sum" 2> /dev/null)" != "$old" ] || kept=1; done
+    [ -n "$kept" ] || rm "$old"
+  done
+  exit
+fi
+if [ "$2" = run ]; then
+  # One lock from the program to the label, so that two builds do not mix.
+  exec 9> "build/own/$cart.lock"; flock 9
+  LOCKED=1 "$0" "$cart" handheld ${3:-}
+  from=$root/build/own/$cart/carts/$cart new=build/deep/$cart.run.new
+  place=deep; [ -e "$from/deep/make.py" ] || place=art
+  sum=$(cat "$from/$place/pack.sum"); pack=$CHIP/packs/$cart-$sum
+  echo "$sum  $pack" | sha256sum -c --quiet || { echo "the pack of $cart is not in $CHIP/packs: bin/deep $cart pack" >&2; exit 1; }
+  size=$(stat -c %s "$pack")
+  # host/deep takes no larger one.
+  [ "$size" -le $((0x3000000)) ] || { echo "the pack of $cart is too large: $size" >&2; exit 1; }
+  "${TOOL:-$HOME/dev/homeboy-pro/.toolchain}/usr/lib/llvm-19/bin/llvm-strip" -o "$new" "build/deep/$cart-handheld"
+  cat "$pack" >> "$new"
+  python3 -c 'import struct, sys; sys.stdout.buffer.write(struct.pack("<Q", int(sys.argv[1])) + b"HBSCENE1")' "$size" >> "$new"
+  bin/label "$from" "$new"; chmod +x "$new"
+  # The crib and the menu take no larger file. It says so here, before the version is in git: bin/game.
+  most=$(($(sed -n 's/^const INBOX: u64 = //p' "$root/host/menu/menu.blood"))) whole=$(stat -c %s "$new")
+  [ "$whole" -le "$most" ] || { rm "$new"; echo "$cart is too large for a handheld: $whole bytes, and $most fit. Make its pack smaller" >&2; exit 1; }
+  mv "$new" "build/deep/$cart.run"; ls -l "build/deep/$cart.run"; exit
+fi
+python3 pkg/chip/glsl/write.py
+cc=$root/build/deep/cc-$cart-$2 lib=$root/build/deep/$cart-$2.a
+[ -n "${LOCKED:-}" ] || { exec 9> "build/own/$cart.lock"; flock 9; }
+own=$root
+if [ "$cart" = rackshot ]; then
+  # A folder of its own, as bin/own makes one for a cart: so a half-done host does not stop the pictures.
+  own=$root/build/own/rackshot
+  mkdir -p "$own/lab"; bin/home
+  rsync -a --delete --exclude .blood pkg shell "$own/"
+  rsync -a --delete lab/rackshot "$own/lab/"
+  echo 'Workspace { members: ["pkg/*", "shell", "lab/*"] }' > "$own/workspace.blood"
+else own=$(bin/own "$cart" ${3:-}); fi
+if [ "$2" = here ]; then
+  target=x86_64-unknown-linux-gnu nm=nm there=/usr/lib/x86_64-linux-gnu
+  say='exec clang-19 "$@"' with="$there/libEGL.so.1 $there/libGLESv2.so.2"
+else
+  tool=${TOOL:-$HOME/dev/homeboy-pro/.toolchain}
+  target=aarch64-unknown-linux-gnu nm=$tool/usr/lib/llvm-19/bin/llvm-nm there=$SYS/lib/aarch64-linux-gnu
+  export BLOOD_CPU=generic BLOOD_LLVM_BIN="$tool/usr/lib/llvm-19/bin"
+  say="exec clang-19 --sysroot=$SYS --ld-path=/usr/bin/ld.lld-19 --gcc-install-dir=$tool/usr/lib/gcc/aarch64-linux-gnu/12 -B$SYS/usr/lib/aarch64-linux-gnu -L$SYS/usr/lib/aarch64-linux-gnu -L$there -Wno-unused-command-line-argument \"\$@\" -Wl,--allow-shlib-undefined -Wl,--no-as-needed"
+  with="$SYS/driver/libEGL.so $SYS/driver/libGLESv2.so $there/libpthread.so.0 $there/libdl.so.2 $there/libm.so.6"
+fi
+tune=; [ "$2" = here ] || tune=-mtune=cortex-a53
+# A changed file makes Blood link again, so the sum of the library is in it.
+compiler() {
+  { echo "#!/bin/sh"; for a; do [ ! -e "$a" ] || echo "# $(sha256sum "$a")"; done
+    echo "case \" \$* \" in *\" -c \"*) exec clang-19 $tune \"\$@\" ;; esac"
+    echo "$say $with $*"; } > "$cc.new"
+  chmod +x "$cc.new"; if cmp -s "$cc.new" "$cc"; then rm "$cc.new"; else mv "$cc.new" "$cc"; fi
+}
+cd "$own"
+export BLOOD_CC="$cc"
+compiler
+glue=$root/build/deep/glue-$2.o
+if [ "$cart" = menu ] || [ "$cart" = rackshot ]; then
+  clang-19 --target=$target -O2 -c "$root/bin/deep-glue.c" -o "$glue.menu"
+  mv "$glue.menu" "$glue"
+  compiler "$glue"
+  if [ "$cart" = rackshot ]; then blood build rackshot.main --release --target $target -o "$root/build/deep/rackshot-$2"
+  else blood build deepmenu.main --release --target $target -o "$root/build/deep/menu-$2"; fi
+  exit
+fi
+blood build "$cart" --release --emit staticlib --rt-prefix cart --target $target -o "$lib"
+"$nm" "$lib" 2> /dev/null | sed -n 's/.* T //p' > "$lib.has"
+# A cart for two has cart_pair, and it says what is in the picture of each of the two with cart_view.
+two=zero draws=scene
+if grep -qx cart_pair "$lib.has"; then two=one draws=view; fi
+for f in size start $draws; do grep -qx "cart_$f" "$lib.has" || { echo "$cart has no cart_$f, so it is no cart for the graphics chip" >&2; exit 1; }; done
+hears=zero; grep -qx cart_hear "$lib.has" && hears=one
+# All the calls that a cart may have. The host finds the rest of the names in the runtime of Blood.
+calls="size start sticks step scene art_size art begin show sound load keep build try moving seats aims pair view look news ring mix hear"
+runtime="cdylib_last_trap last_trap_code last_trap_msg thread_enter thread_leave"
+for name in $(sed -n 's/^cart_//p' "$lib.has"); do
+  case " $calls $runtime " in *" $name "*) ;; *) echo "$cart has cart_$name, and no host knows that call: is the name right? (When a new Blood makes it, it goes into runtime above.)" >&2; exit 1 ;; esac
+done
+missing="-Wl,--defsym=cart_two=cart_$two -Wl,--defsym=cart_hears=cart_$hears"
+for f in $calls; do
+  grep -qx "cart_$f" "$lib.has" || missing="$missing -Wl,--defsym=cart_$f=$(case $f in art_size | aims | news | moving) echo cart_zero ;; *) echo cart_none ;; esac)"
+done
+clang-19 --target=$target -O2 -c "$root/bin/deep-glue.c" -o "$glue.$cart"
+mv "$glue.$cart" "$glue"
+compiler "$lib" "$glue" $missing
+blood build deep.main --release --target $target -o "$root/build/deep/$cart-$2"

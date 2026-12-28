@@ -1,0 +1,162 @@
+/// Solid things that are ready to use. Make one at the start of a game, keep it, and put it on the stage as often as you like.
+namespace stage
+
+@repr(C) @derive(Copy)
+pub struct Shape { points: [f32; 1536], normals: [f32; 1536], faces: [u16; 4096], many_points: u32, many_faces: u32, smooth: bool }
+
+pub fn Shape.new() -> Shape { Shape { points: [0.0; 1536], normals: [0.0; 1536], faces: [0; 4096], many_points: 0, many_faces: 0, smooth: false } }
+
+/// Puts it on the stage.
+pub fn Stage.shape(mut s: Stage, shape: Shape, at: Place) {
+    let points = (shape.many_points * 3).to_u64()
+    let faces = shape.faces[0..(shape.many_faces * 4).to_u64()]
+    if shape.smooth { s.round(shape.points[0..points], shape.normals[0..points], faces, at) } else { s.solid(shape.points[0..points], faces, at) }
+}
+
+/// The same with one ink for all of it, in the place of its own ones.
+pub fn Stage.inked(mut s: Stage, shape: Shape, at: Place, ink: u32) {
+    let from = s.count
+    s.shape(shape, at)
+    // The sum of a triangle knows the ink that it had.
+    for i in from.to_u64()..s.count.to_u64() {
+        s.triangles[i].ink = ink
+        s.triangles[i].sum = add(s.triangles[i].sum, ink.to_f32())
+    }
+}
+
+/// A new point with the direction of its light. Returns its number. At most 512.
+pub fn Shape.point(mut s: Shape, at: Vec3, normal: Vec3) -> u16 {
+    if s.many_points >= 512 { return 0 }
+    let i = (s.many_points * 3).to_u64()
+    s.points[i] = at.x
+    s.points[i + 1] = at.y
+    s.points[i + 2] = at.z
+    s.normals[i] = normal.x
+    s.normals[i + 1] = normal.y
+    s.normals[i + 2] = normal.z
+    s.many_points = s.many_points + 1
+    (s.many_points - 1).to_u16()
+}
+
+/// A triangle, clockwise when you look at it. At most 1024.
+pub fn Shape.face(mut s: Shape, a: u16, b: u16, c: u16, ink: u32) {
+    if s.many_faces >= 1024 { return }
+    let i = (s.many_faces * 4).to_u64()
+    s.faces[i] = a
+    s.faces[i + 1] = b
+    s.faces[i + 2] = c
+    s.faces[i + 3] = (ink & 255).to_u16()
+    s.many_faces = s.many_faces + 1
+}
+
+pub fn Shape.four(mut s: Shape, a: u16, b: u16, c: u16, d: u16, ink: u32) {
+    s.face(a, b, c, ink)
+    s.face(a, c, d, ink)
+}
+
+/// A slab with round corners and edges that are cut off: a card, a tile, a cartridge. `front` is the ink of its two large sides and `side` of the edges.
+pub fn slab(wide: f32, high: f32, deep: f32, round: f32, cut: f32, front: u32, side: u32) -> Shape {
+    let s = Shape.new()
+    let corners = [(1.0f32, -1.0f32, -1.5707963f32), (1.0, 1.0, 0.0), (-1.0, 1.0, 1.5707963), (-1.0, -1.0, 3.1415927)]
+    // Four rings around it: the edge of the front, the two sides of the edge, and the edge of the back.
+    for ring in 0u32..4 {
+        let outer = ring == 1 || ring == 2
+        let less = if outer { 0.0 } else { cut }
+        let z = deep * 0.5 * (if ring < 2 { -1.0 } else { 1.0 }) + (if ring == 1 { cut } else if ring == 2 { -cut } else { 0.0 })
+        for (cx, cy, from) in corners {
+            for step in 0u32..5 {
+                let (sin, cos) = std.f32.sin_cos(from + step.to_f32() * 0.3926991)
+                let x = cx * (wide * 0.5 - round) + cos * (round - less)
+                let y = cy * (high * 0.5 - round) + sin * (round - less)
+                s.point(vec(x, y, z), vec(cos, sin, if outer { 0.0 } else if ring == 0 { -1.0 } else { 1.0 }).one_long())
+            }
+        }
+    }
+    for i in 0u16..20 {
+        let next = (i + 1) % 20
+        for ring in 0u16..3 { s.four(ring * 20 + i, ring * 20 + 20 + i, ring * 20 + 20 + next, ring * 20 + next, side) }
+        if i > 0 && i < 19 {
+            s.face(0, i, i + 1, front)
+            s.face(60, 60 + i + 1, 60 + i, front)
+        }
+    }
+    s
+}
+
+/// A box, from its middle.
+pub fn box(wide: f32, high: f32, deep: f32, ink: u32) -> Shape {
+    let s = Shape.new()
+    for (x, y, z) in [(-0.5f32, -0.5f32, -0.5f32), (0.5, -0.5, -0.5), (0.5, 0.5, -0.5), (-0.5, 0.5, -0.5), (-0.5, -0.5, 0.5), (0.5, -0.5, 0.5), (0.5, 0.5, 0.5), (-0.5, 0.5, 0.5)] {
+        s.point(vec(x * wide, y * high, z * deep), vec(x, y, z).one_long())
+    }
+    for (a, b, c, d) in [(0u16, 1u16, 2u16, 3u16), (1, 5, 6, 2), (5, 4, 7, 6), (4, 0, 3, 7), (4, 5, 1, 0), (3, 2, 6, 7)] { s.four(a, b, c, d, ink) }
+    s
+}
+
+/// A ball. `fine` is how many parts it has around, from 4 to 28.
+pub fn ball(radius: f32, fine: u16, ink: u32) -> Shape {
+    let s = Shape.new()
+    s.smooth = true
+    let around = std.num.clamp(fine, 4, 28)
+    let down = around / 2
+    for j in 0..down + 1 {
+        let (ring, y) = std.f32.sin_cos(j.to_f32() * 3.1415927 / down.to_f32())
+        for i in 0..around {
+            let (sin, cos) = std.f32.sin_cos(i.to_f32() * 6.2831853 / around.to_f32())
+            let n = vec(cos * ring, -y, sin * ring)
+            s.point(n.times(radius), n)
+        }
+    }
+    for j in 0..down {
+        for i in 0..around {
+            let next = (i + 1) % around
+            s.four(j * around + i, j * around + next, (j + 1) * around + next, (j + 1) * around + i, ink)
+        }
+    }
+    s
+}
+
+/// A ring, for a coin, a tire or a doughnut.
+pub fn ring(radius: f32, thick: f32, ink: u32) -> Shape {
+    let s = Shape.new()
+    s.smooth = true
+    for i in 0u32..32 {
+        let (sin, cos) = std.f32.sin_cos(i.to_f32() * 0.19634954)
+        for j in 0u32..12 {
+            let (up, out) = std.f32.sin_cos(j.to_f32() * 0.5235988)
+            s.point(vec(cos * (radius + thick * out), sin * (radius + thick * out), thick * up), vec(cos * out, sin * out, up))
+        }
+    }
+    for i in 0u16..32 {
+        for j in 0u16..12 {
+            let (a, b) = (i * 12 + j, i * 12 + (j + 1) % 12)
+            let (c, d) = ((i + 1) % 32 * 12 + j, (i + 1) % 32 * 12 + (j + 1) % 12)
+            s.four(a, b, d, c, ink)
+        }
+    }
+    s
+}
+
+/// A thing that is round about the axis from top to bottom, as from a lathe: a cone, a barrel, a coin, a bottle. `line` goes down along its side: how far from the axis, how low, and the ink from there to the next place. `fine` is how many parts it has around.
+pub fn lathe(line: [(f32, f32, u32)], fine: u16) -> Shape {
+    let s = Shape.new()
+    s.smooth = true
+    if line.len() < 2 || fine < 3 { return s }
+    for piece in 0..line.len() - 1 {
+        let (r0, y0, ink) = line[piece]
+        let (r1, y1, _) = line[piece + 1]
+        let first = s.many_points.to_u16()
+        for i in 0..fine {
+            let (sin, cos) = std.f32.sin_cos(i.to_f32() * 6.2831853 / fine.to_f32())
+            // Each piece has its own light, so that an edge between two of them stays sharp.
+            let normal = vec(cos * (y1 - y0), r0 - r1, sin * (y1 - y0)).one_long()
+            s.point(vec(cos * r0, y0, sin * r0), normal)
+            s.point(vec(cos * r1, y1, sin * r1), normal)
+        }
+        for i in 0..fine {
+            let next = (i + 1) % fine
+            s.four(first + i * 2, first + next * 2, first + next * 2 + 1, first + i * 2 + 1, ink)
+        }
+    }
+    s
+}

@@ -1,0 +1,245 @@
+/// The buttons. The stock input program makes them into an input device, and the stock key program reads the same one: it does the volume, the brightness and the sleep.
+namespace brick
+
+/// `bit` is the one of `pixels`. `kind` 1 is a key, and 3 is the cross, whose sides are -1 and 1. L2 and R2 are kind 3 too: they go from 0 to `down`. Kind 5 is a switch, which stays where it is.
+pub struct Button { pub name: str, bit: u32, kind: u16, code: u16, down: i32 }
+
+/// START comes before L1 and R1: the two together change the brightness, when START is down first.
+pub const BUTTONS: [Button; 23] = [
+    Button { name: "UP", bit: 1, kind: 3, code: 17, down: -1 }, Button { name: "DOWN", bit: 2, kind: 3, code: 17, down: 1 },
+    Button { name: "LEFT", bit: 4, kind: 3, code: 16, down: -1 }, Button { name: "RIGHT", bit: 8, kind: 3, code: 16, down: 1 },
+    Button { name: "A", bit: 16, kind: 1, code: 305, down: 1 }, Button { name: "B", bit: 32, kind: 1, code: 304, down: 1 },
+    Button { name: "X", bit: 64, kind: 1, code: 308, down: 1 }, Button { name: "Y", bit: 128, kind: 1, code: 307, down: 1 },
+    Button { name: "MENU", bit: 256, kind: 1, code: 316, down: 1 },
+    Button { name: "SELECT", bit: SELECT, kind: 1, code: 314, down: 1 }, Button { name: "START", bit: START, kind: 1, code: 315, down: 1 },
+    Button { name: "L1", bit: 1024, kind: 1, code: 310, down: 1 }, Button { name: "R1", bit: 2048, kind: 1, code: 311, down: 1 },
+    Button { name: "VOLUP", bit: 0x100000, kind: 1, code: 115, down: 1 }, Button { name: "VOLDOWN", bit: 0x200000, kind: 1, code: 114, down: 1 },
+    Button { name: "F1", bit: 0x20000, kind: 1, code: 59, down: 1 }, Button { name: "F2", bit: 0x40000, kind: 1, code: 60, down: 1 },
+    Button { name: "L2", bit: 0x1000, kind: 3, code: 2, down: 255 }, Button { name: "R2", bit: 0x2000, kind: 3, code: 5, down: 255 },
+    Button { name: "L3", bit: 0x4000, kind: 1, code: 317, down: 1 }, Button { name: "R3", bit: 0x8000, kind: 1, code: 318, down: 1 },
+    Button { name: "HOME", bit: HOME, kind: 1, code: 172, down: 1 }, Button { name: "SWITCH", bit: SWITCH, kind: 5, code: 1, down: 1 },
+]
+/// Opens the panel of the menu. A game never sees it.
+pub const MENU: u32 = 256
+pub const HOME: u32 = 0x80000
+const START: u32 = 512
+const SIDES: u32 = 1024 | 2048
+/// Opens the settings, also over a game that has no use for it itself.
+pub const SELECT: u32 = 0x10000
+const SWITCH: u32 = 0x400000
+pub const MANY: u64 = 23
+/// What a game and the menu see: the cross, the letters, MENU, the four keys at the back, the sticks pressed in, SELECT, F1 and F2.
+const FOR_GAMES: u32 = 0x7fdff
+/// The left stick, x and y, and the right one.
+const STICKS: [u16; 4] = [0, 1, 3, 4]
+
+const EVENT: u64 = 24
+const NAME: [u8; 14] = [84, 82, 73, 77, 85, 73, 32, 80, 108, 97, 121, 101, 114, 49]
+/// Where the menu says which open file has the buttons.
+const SHARED: str = "HOMEBOY_BUTTONS"
+
+@derive(Copy)
+pub struct Pad {
+    file: i32,
+    /// `held` has the buttons that are down now. `tapped` has each one that went down since the last look, also when it is up again.
+    held: u32,
+    tapped: u32,
+    /// The ones that went down before the last look.
+    pressed: u32,
+    /// Buttons that are down since the dark or a pause. They count again after they went up.
+    hidden: u32,
+    /// START went up again, and was not used for the brightness.
+    start: bool,
+    used: bool,
+    /// Where the sticks are, as the kernel says it, and the middle and the end of each way.
+    sticks: [i32; 4],
+    middle: [i32; 4],
+    reach: [i32; 4],
+    /// When the file was touched that tells the network script that somebody plays.
+    told: u32,
+}
+
+/// Four bytes as a number that can be less than 0.
+fn whole(bytes: [u8], at: u64) -> i32 {
+    let value = bytes[at].to_i64() | (bytes[at + 1].to_i64() << 8) | (bytes[at + 2].to_i64() << 16) | (bytes[at + 3].to_i64() << 24)
+    (if value >= 0x80000000 { value - 0x100000000 } else { value }).to_i32()
+}
+
+/// One event from the kernel. True when the kernel lost some, so that only a new look helps.
+fn Pad.note(mut p: Pad, event: [u8]) -> bool {
+    let kind = event[16].to_u16() | (event[17].to_u16() << 8)
+    let code = event[18].to_u16() | (event[19].to_u16() << 8)
+    let value = whole(event, 20)
+    if kind == 0 { return code == 3 }
+    if kind == 3 { for i in 0..4 { if STICKS[i] == code { p.sticks[i] = value } } }
+    for b in BUTTONS {
+        if b.kind != kind || b.code != code { continue }
+        // A key that stays down repeats with the value 2.
+        if value == b.down || (b.down > 1 && value > b.down / 2) {
+            p.held = p.held | b.bit
+            p.tapped = p.tapped | b.bit
+            if b.bit == START { p.used = false }
+            if b.bit & SIDES != 0 { p.used = true }
+        } else if kind != 1 || value == 0 {
+            if b.bit == START && !p.used { p.start = true }
+            p.held = p.held & ~b.bit
+        }
+    }
+    false
+}
+
+/// Opens the buttons, or takes the open file from the menu.
+pub fn Pad.open() -> Pad needs { Kernel, std.sys.Env } {
+    let p = Pad { file: -1, held: 0, tapped: 0, pressed: 0, hidden: 0, start: false, used: false, sticks: [0; 4], middle: [0; 4], reach: [0; 4], told: 0 }
+    if std.sys.Env.var(SHARED) is .Some(text) {
+        for i in 0..text.len() {
+            let digit = text.byte(i)
+            if digit >= 48 && digit < 58 { p.file = std.num.max(p.file, 0) * 10 + (digit - 48).to_i32() }
+        }
+    }
+    if p.file < 0 { p.file = find_buttons(0) }
+    if p.file >= 0 {
+        for i in 0..4 {
+            let axis = Axis { value: 0, rest: [0; 5] }
+            Kernel.ask_axis(p.file, 0x80184540 + STICKS[i].to_u64(), mut axis)
+            p.middle[i] = (axis.rest[0] + axis.rest[1]) / 2
+            p.reach[i] = (axis.rest[1] - axis.rest[0]) / 2
+        }
+        p.forget()
+    }
+    p
+}
+
+/// Where the sticks are, from -100 to 100: the left one to the right and down, then the right one. Near the middle it is 0.
+pub fn Pad.leans(p: Pad) -> [i32; 4] {
+    let out = [0i32; 4]
+    for i in 0..4 { if p.reach[i] > 0 {
+        let part = std.num.clamp((p.sticks[i] - p.middle[i]) * 100 / p.reach[i], -100, 100)
+        out[i] = if part > -15 && part < 15 { 0 } else { part }
+    } }
+    out
+}
+
+/// The left stick as the cross, when it leans more than half.
+fn Pad.as_cross(p: Pad) -> u32 {
+    let at = p.leans()
+    (if at[1] < -50 { 1u32 } else if at[1] > 50 { 2 } else { 0 }) | (if at[0] < -50 { 4u32 } else if at[0] > 50 { 8 } else { 0 })
+}
+
+/// Every button that is down, also those of the system. The stick is not the cross here.
+pub fn Pad.all(p: Pad) -> u32 { p.held | p.pressed }
+
+/// The number of the open input device with the buttons, or -1. `how` 0 is to read it, and 2 is to press too.
+fn find_buttons(how: i32) -> i32 needs { Kernel } {
+    let paths = [c"/dev/input/event0", c"/dev/input/event1", c"/dev/input/event2", c"/dev/input/event3", c"/dev/input/event4", c"/dev/input/event5", c"/dev/input/event6", c"/dev/input/event7"]
+    for path in paths {
+        let file = Kernel.open(path, how | NO_WAIT | OWN, 0)
+        if file < 0 { continue }
+        let name = NO_BYTES
+        Kernel.ask(file, 0x803f4506, mut name)
+        let same = true
+        for i in 0..14 { if name.bytes[i] != NAME[i] { same = false } }
+        if same && name.bytes[14] == 0 { return file }
+        let _ = Kernel.close(file)
+    }
+    -1
+}
+
+pub fn Pad.works(p: Pad) -> bool { p.file >= 0 }
+
+/// Sleeps `us`, or less when a button moves before that: the next look then sees it at once.
+pub fn Pad.wait(p: Pad, us: i64) needs { Kernel } {
+    if us <= 0 { return }
+    if p.file < 0 { sleep_us(us); return }
+    // One record of poll: the file, and that we wait to read it. The kernel writes what it found into the high half of the second number.
+    let which = [p.file, 1]
+    let got = Kernel.wait_for(mut which, 1, ((us + 999) / 1000).to_i32())
+    if got == 0 { return }
+    // A device that went away answers at once with an error, every time: then the time is slept, so that nobody turns at full speed.
+    if got < 0 || (which[1] >> 16) & 0xffff != 1 { sleep_us(us) }
+}
+
+/// How the menu sees MENU, HOME, SELECT and the switch while a game reads the buttons. This is a file of its own, and it must be:
+/// when somebody asks which keys are down, the kernel throws away the presses that wait in the same open file, and the game would lose them.
+@derive(Copy)
+pub struct Ear { file: i32 }
+
+pub fn Ear.open() -> Ear needs { Kernel } { Ear { file: find_buttons(0) } }
+
+/// Which of MENU, HOME and SELECT is down.
+pub fn Ear.calls(e: Ear) -> u32 needs { Kernel } {
+    let keys = NO_BYTES
+    if e.file < 0 { return 0 }
+    Kernel.ask(e.file, 0x80604518, mut keys)
+    (if keys.bytes[21] & 16 != 0 { HOME } else { 0 }) | (if keys.bytes[39] & 16 != 0 { MENU } else { 0 }) | (if keys.bytes[39] & 4 != 0 { SELECT } else { 0 })
+}
+
+/// Where the switch at the side stands: 1 or 0, as the kernel says it, or -1 when nobody can say. It stays where a hand put it, so this is not a press, and it is right from the first look on.
+pub fn Ear.switch(e: Ear) -> i32 needs { Kernel } {
+    let switches = NO_BYTES
+    if e.file < 0 || Kernel.ask(e.file, 0x8008451b, mut switches) < 0 { return -1 }
+    if switches.bytes[0] & 2 != 0 { 1 } else { 0 }
+}
+
+/// Drops what was pressed while another program had the screen, and looks which buttons are down now.
+pub fn Pad.forget(mut p: Pad) needs { Kernel } {
+    let events = [0u8; 1536]
+    while Kernel.read(p.file, mut events) > 0 {}
+    let keys = NO_BYTES
+    Kernel.ask(p.file, 0x80604518, mut keys)
+    p.held = 0
+    p.tapped = 0
+    for b in BUTTONS {
+        let value: i32 = 0
+        if b.kind == 5 { continue }
+        if b.kind == 1 { value = ((keys.bytes[(b.code / 8).to_u64()] >> (b.code % 8).to_u8()) & 1).to_i32() } else {
+            let axis = Axis { value: 0, rest: [0; 5] }
+            Kernel.ask_axis(p.file, 0x80184540 + b.code.to_u64(), mut axis)
+            value = axis.value
+        }
+        if value == b.down || (b.down > 1 && value > b.down / 2) { p.held = p.held | b.bit }
+    }
+    let switches = NO_BYTES
+    Kernel.ask(p.file, 0x8008451b, mut switches)
+    if switches.bytes[0] & 2 != 0 { p.held = p.held | SWITCH }
+    for i in 0..4 {
+        let axis = Axis { value: 0, rest: [0; 5] }
+        Kernel.ask_axis(p.file, 0x80184540 + STICKS[i].to_u64(), mut axis)
+        p.sticks[i] = axis.value
+    }
+}
+
+/// The buttons that are down now, or went down since the last call.
+pub fn Pad.read(mut p: Pad) -> u32 needs { Kernel } {
+    let events = [0u8; 1536]
+    let lost = false
+    p.start = false
+    loop {
+        let size = Kernel.read(p.file, mut events)
+        if size < 24 { break }
+        for i in 0..size.to_u64() / EVENT { if p.note(events[i * EVENT..(i + 1) * EVENT]) { lost = true } }
+    }
+    if lost { p.forget() }
+    let seen = p.held | p.tapped | p.as_cross()
+    p.hidden = p.hidden & (p.held | p.as_cross()) & ~p.tapped
+    p.pressed = p.tapped
+    p.tapped = 0
+    if seen & ~SWITCH != 0 { p.tell() }
+    // With START these two are the brightness.
+    let taken = if p.held & START != 0 { SIDES } else { 0 }
+    seen & ~p.hidden & FOR_GAMES & ~taken
+}
+
+/// What is down now is no press for what comes next.
+fn Pad.hide(mut p: Pad) { p.hidden = p.held | p.as_cross() }
+
+/// The time of this file tells network.sh when somebody pressed.
+fn Pad.tell(mut p: Pad) needs { Kernel } {
+    let now = now_ms() | 1
+    if p.told != 0 && since(now, p.told) < 10000 { return }
+    p.told = now
+    let mark = Kernel.open(c"/tmp/homeboy-pressed", WRITE | CREATE | OWN, 0o644)
+    if mark < 0 { return }
+    let _ = Kernel.touch(mark, 0)
+    let _ = Kernel.close(mark)
+}

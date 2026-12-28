@@ -1,0 +1,247 @@
+/// A landscape out of a map of heights, as the helicopter games of the nineties had it (voxel space). No triangle is in it.
+/// One pass goes from the eye to the horizon, slice after slice, and notes for each column of two dots what stands above all that came before. The bands then only draw these notes.
+namespace stage
+
+const COLUMNS: u64 = 512
+/// How many notes a column can have.
+const NOTES: u64 = 80
+/// The slices come closer to each other near the eye: how many there are of each step, and the step in cells. They lie at fixed places of the map, so that a far ridge does not tremble when the eye moves.
+const ZONES: [(u32, f32); 5] = [(36, 0.5), (26, 1.0), (24, 2.0), (22, 4.0), (18, 8.0)]
+const SLICES: u64 = 126
+
+/// How to look at a map.
+@repr(C) @derive(Copy)
+pub struct Land {
+    /// Where the eye is, in cells of the map, and how high, in the same measure. The eye looks along `z`.
+    pub x: f32, pub z: f32, pub high: f32,
+    /// How far it looks to the side: 0.3 is a good curve.
+    pub side: f32,
+    /// How much the horizon leans, in dots for each dot to the right.
+    pub lean: f32,
+    pub horizon: f32,
+    /// Ground that is nearer than this is not drawn, so that no rock comes between the eye and the player.
+    pub near: f32,
+    /// How high a step of 1 in the heights is.
+    pub tall: f32,
+    pub wide_bits: u32, pub high_bits: u32,
+    /// The inks: `kinds` sorts of ground, `hazes` times one after the other, from clear to lost in the haze.
+    pub ink: u32, pub kinds: u32, pub hazes: u32,
+}
+
+/// Above the line `from` is no ground, and below `full` is nothing else. A note has the line where it begins (10 bits), its light (8 bits, 16 for a tone), its slice (7 bits) and its kind (6 bits).
+@repr(C) @derive(Copy)
+struct Ground { on: bool, from: i32, full: i32, sum: u32, count: [u32; 512], notes: [u32; 40960], first: [u8; 49152], near: [f32; 128], ink: [u32; 128], kinds: u32 }
+
+const NO_GROUND: Ground = Ground { on: false, from: 0, full: 768, sum: 0, count: [0; 512], notes: [0; 40960], first: [255; 49152], near: [0.0; 128], ink: [0; 128], kinds: 0 }
+
+/// A cell of a map: how high it is, how light, and the sort of ground.
+pub fn cell(high: u32, light: u32, kind: u32) -> u32 { (std.num.min(high, 255) << 16) | (std.num.min(light, 255) << 8) | (kind & 63) }
+
+/// Puts a landscape on the stage: behind all solid things that are farther up in the picture or nearer, as it should be. One in a picture. Marks before it are the sky.
+@overflow(wrap) pub fn Stage.land(mut s: Stage, map: [u32], w: Land) {
+    let (wide, high) = (1u64 << w.wide_bits.to_u64(), 1u64 << w.high_bits.to_u64())
+    if map.len() < wide * high { return }
+    s.ground.on = true
+    s.ground.kinds = w.kinds
+    s.ground.count = [0; 512]
+    s.ground.first = [255; 49152]
+    let sum = add(add(add(add(add(add(add(w.ink, w.x), w.z), w.high), w.side), w.lean), w.horizon), w.tall)
+    s.ground.sum = add(sum, s.zoom)
+    let tops = [768f32; 512]
+    let u_mask = std.simd.i32x8.splat((wide - 1).to_i32())
+    let byte = std.simd.u32x8.splat(255)
+    let across = 2.0 / s.zoom
+    let step_in = std.simd.i32x8.to_f32(std.simd.i32x8.from_array(LANES_I))
+    let farthest = std.f32.max(w.near, 2.0)
+    for (many, step) in ZONES { farthest = farthest + many.to_f32() * step }
+    let slice: u64 = 0
+    let place = w.z + std.f32.max(w.near, 2.0)
+    for (many, step) in ZONES {
+        // Not before the grid of this step.
+        place = std.f32.ceil(place / step) * step
+        for i in 0..many {
+            let deep = place - w.z
+            let near = s.zoom / deep
+            let part = std.f32.clamp(deep / farthest, 0.0, 1.0)
+            // The haze begins after a part of the way. It has 16 steps for each of its inks.
+            let haze = std.f32.clamp((part - 0.18) * 1.25, 0.0, 1.0) * (w.hazes - 1).to_f32() * 16.0
+            s.ground.near[slice] = 1.0 / deep
+            s.ground.ink[slice] = (w.ink * 16 * 16) + haze.to_u32()
+            let v = std.f32.floor(place)
+            let down = place - v
+            let line = ((v.to_i32().to_u32() & (high - 1).to_u32()).to_u64()) * wide
+            let line_after = (((v.to_i32() + 1).to_u32() & (high - 1).to_u32()).to_u64()) * wide
+            // The map comes again, and a number more than 0 is cut to the whole one below it.
+            let left = w.x + w.side * deep - 511.0 / s.zoom * deep
+            let start = left - std.f32.floor(left / wide.to_f32()) * wide.to_f32()
+            let du = across * deep
+            let base = w.horizon + w.high * near - 511.0 * w.lean
+            let scale = w.tall * near
+            for group in 0..COLUMNS / 8 {
+                let at = group * 8
+                let before = std.simd.f32x8.load_slice(tops, at)
+                let xf = std.simd.f32x8.splat((at).to_f32()) + step_in
+                // Not even the highest ground of the map would be seen here.
+                if std.simd.boolx8.bitmask(std.simd.f32x8.splat(base - 255.0 * scale) + xf * std.simd.f32x8.splat(w.lean * 2.0) < before) == 0 { continue }
+                let u = std.simd.f32x8.splat(start) + xf * std.simd.f32x8.splat(du)
+                let whole = std.simd.f32x8.to_i32(u)
+                let share = u - std.simd.i32x8.to_f32(whole)
+                let a = std.simd.i32x8.to_array(whole & u_mask)
+                let b = std.simd.i32x8.to_array((whole + std.simd.i32x8.splat(1)) & u_mask)
+                let p = eight(map, line, a)
+                let q = eight(map, line, b)
+                let (ph, qh) = (std.simd.u32x8.to_f32(p >> 16), std.simd.u32x8.to_f32(q >> 16))
+                let h = ph + (qh - ph) * share
+                if down > 0.0 {
+                    let (ch, dh) = (std.simd.u32x8.to_f32(eight(map, line_after, a) >> 16), std.simd.u32x8.to_f32(eight(map, line_after, b) >> 16))
+                    h = h + (ch + (dh - ch) * share - h) * std.simd.f32x8.splat(down)
+                }
+                let y = std.simd.f32x8.max(std.simd.f32x8.splat(base) + xf * std.simd.f32x8.splat(w.lean * 2.0) - h * std.simd.f32x8.splat(scale), std.simd.f32x8.splat(0.0))
+                let seen = y < before - std.simd.f32x8.splat(0.75)
+                let mask = std.simd.boolx8.bitmask(seen)
+                if mask == 0 { continue }
+                std.simd.f32x8.store_slice(std.simd.f32x8.select(seen, y, before), mut tops, at)
+                let (pl, ql) = (std.simd.u32x8.to_f32((p >> 8) & byte), std.simd.u32x8.to_f32((q >> 8) & byte))
+                let light = pl + (ql - pl) * share
+                if down > 0.0 {
+                    let (cl, dl) = (std.simd.u32x8.to_f32((eight(map, line_after, a) >> 8) & byte), std.simd.u32x8.to_f32((eight(map, line_after, b) >> 8) & byte))
+                    light = light + (cl + (dl - cl) * share - light) * std.simd.f32x8.splat(down)
+                }
+                let (lines, lights, kinds) = (std.simd.f32x8.to_array(y), std.simd.f32x8.to_u32(light), std.simd.f32x8.select(share < std.simd.f32x8.splat(0.5), std.simd.u32x8.to_f32(p & byte), std.simd.u32x8.to_f32(q & byte)))
+                let (tones8, kinds8) = (std.simd.u32x8.to_array(lights), std.simd.f32x8.to_array(kinds))
+                for n in 0u64..8 { if (mask >> n.to_u32()) & 1 == 1 { s.ground.note(at + n, lines[n].to_u32(), tones8[n], slice.to_u32(), kinds8[n].to_u32()) } }
+            }
+            slice = slice + 1
+            place = place + step
+        }
+    }
+    let (least, most): (u32, u32) = (768, 0)
+    for column in 0..COLUMNS {
+        let many = s.ground.count[column].to_u64()
+        let line = if many == 0 { 768 } else { s.ground.notes[column * NOTES + many - 1] & 1023 }
+        least = std.num.min(least, line)
+        most = std.num.max(most, line)
+    }
+    s.ground.from = least.to_i32()
+    s.ground.full = most.to_i32()
+}
+
+@inline(always) fn eight(map: [u32], line: u64, at: [i32; 8]) -> simd<u32, 8> {
+    std.simd.u32x8.from_array([
+        map[line + at[0].to_u64()], map[line + at[1].to_u64()], map[line + at[2].to_u64()], map[line + at[3].to_u64()],
+        map[line + at[4].to_u64()], map[line + at[5].to_u64()], map[line + at[6].to_u64()], map[line + at[7].to_u64()],
+    ])
+}
+
+/// True when the landscape hides something at this dot of the screen, `deep` away. For lights, which have no depth of their own.
+pub fn Stage.land_hides(s: Stage, x: f32, y: f32, deep: f32) -> bool {
+    if !s.ground.on || !(x >= 0.0 && x < 1024.0 && y >= 0.0 && y < 768.0) { return false }
+    let column = (x * 0.5).to_u64()
+    for i in 0..s.ground.count[column].to_u64() {
+        let note = s.ground.notes[column * NOTES + i]
+        if (note & 1023) <= y.to_u32() { return s.ground.near[((note >> 18) & 127).to_u64()] * deep > 1.0 }
+    }
+    false
+}
+
+/// Something stands above what came before it in this column.
+@overflow(wrap) fn Ground.note(mut g: Ground, column: u64, top: u32, light: u32, slice: u32, kind: u32) {
+    let many = g.count[column]
+    let last = if many == 0 { 768u32 | (light << 10) | (slice << 18) } else { g.notes[column * NOTES + many.to_u64() - 1] }
+    let bottom = last & 1023
+    if top >= bottom { return }
+    let more = ((slice << 18) | (kind << 25))
+    let high = bottom - top
+    // Near the eye a slice is many lines high. When the slice before it was seen too, the light goes from that one to this one in small steps.
+    if high >= 5 && slice - ((last >> 18) & 127) <= 1 && many < 60 {
+        let steps = std.num.min(high / 3, 8)
+        let from = (last >> 10) & 255
+        for i in 1..steps {
+            let line = bottom - high * i / steps
+            g.write(column, line | (((from * (steps - i) + light * i) / steps) << 10) | more, bottom - high * (i - 1) / steps)
+        }
+        g.write(column, top | (light << 10) | more, bottom - high * (steps - 1) / steps)
+        return
+    }
+    g.write(column, top | (light << 10) | more, bottom)
+}
+
+@overflow(wrap) fn Ground.write(mut g: Ground, column: u64, note: u32, bottom: u32) {
+    let many = g.count[column].to_u64()
+    let i = std.num.min(many, NOTES - 1)
+    // With no place left, the last note goes on up to this line.
+    g.notes[column * NOTES + i] = if many < NOTES { note } else { (g.notes[column * NOTES + i] & ~1023) | (note & 1023) }
+    g.count[column] = (i + 1).to_u32()
+    // For each band whose lowest line is in this note.
+    let top = note & 1023
+    for band in top / 8..bottom / 8 { g.first[band.to_u64() * COLUMNS + column] = i.to_u8() }
+}
+
+/// A dot of the ground before it has its color: the light (8 bits), the haze (8 bits), the ink (8 bits), and this, so that it is not 0.
+const COVERED: u32 = 1 << 30
+
+/// `deep` is false when nothing solid is in this band, and then nobody needs the depths.
+@inline(never) @overflow(wrap) fn Stage.draw_ground(s: Stage, number: u64, mut px: [u32], mut depth: [f32], deep: bool) {
+    let grain = (s.grain * 16.0).to_i32()
+    let firsts = s.ground.first[number * COLUMNS..(number + 1) * COLUMNS]
+    let top = (number * BAND).to_i32()
+    let spots = [0i32; 64]
+    let hazy = [0i32; 64]
+    for i in 0..64 {
+        spots[i] = (SPOTS[i] * grain.to_f32() + 8.0).to_i32()
+        // The other way round, so that haze and light do not fall on the same dots.
+        hazy[i] = 15 - std.num.clamp(spots[i], 0, 15)
+    }
+    let byte = std.simd.i32x8.splat(255)
+    let kinds = std.simd.i32x8.splat(s.ground.kinds.to_i32() * 16)
+    // Sixteen dots at a time in a small picture first: from column to column in the band itself, each step would push the lines out of the fast memory.
+    for block in 0..COLUMNS / 8 {
+        let dots = [0i32; 128]
+        let nears = [0f32; 128]
+        let least: i32 = 0
+        for n in 0u64..8 {
+            let column = block * 8 + n
+            let i = firsts[column].to_u64()
+            let many = s.ground.count[column].to_u64()
+            let line: i32 = 7
+            if i < many {
+                let notes = s.ground.notes[column * NOTES..column * NOTES + many]
+                while line >= 0 && i < many {
+                    let note = notes[i]
+                    i = i + 1
+                    let end = std.num.max((note & 1023).to_i32() - top, 0)
+                    if end > line { continue }
+                    let slice = ((note >> 18) & 127).to_u64()
+                    let near = s.ground.near[slice]
+                    let ink = s.ground.ink[slice]
+                    let dot = (COVERED | ((((ink >> 8) + (note >> 25)) & 255) << 16) | ((ink & 255) << 8) | ((note >> 10) & 255)).to_i32()
+                    while line >= end {
+                        let at = line.to_u64() * 16 + n * 2
+                        dots[at] = dot
+                        dots[at + 1] = dot
+                        if deep {
+                            nears[at] = near
+                            nears[at + 1] = near
+                        }
+                        line = line - 1
+                    }
+                }
+            }
+            least = std.num.max(least, line + 1)
+        }
+        for line in 0u64..8 {
+            let at = line * WIDE + block * 16
+            let spot = std.simd.i32x8.load_slice(spots, line * 8)
+            let haze_spot = std.simd.i32x8.load_slice(hazy, line * 8)
+            for half in 0u64..2 {
+                let dot = std.simd.i32x8.load_slice(dots, line * 16 + half * 8)
+                let tone = std.simd.i32x8.clamp(((dot & byte) + spot) >> 4, 0, 15)
+                let haze = (((dot >> 8) & byte) + haze_spot) >> 4
+                let color = s.colors((((dot >> 16) & byte) << 4) + haze * kinds + tone)
+                if line.to_i32() < least { color = std.simd.u32x8.select(dot == std.simd.i32x8.splat(0), std.simd.u32x8.load_slice(px, at + half * 8), color) }
+                std.simd.u32x8.store_slice(color, mut px, at + half * 8)
+                if deep { std.simd.f32x8.store_slice(std.simd.f32x8.load_slice(nears, line * 16 + half * 8), mut depth, at + half * 8) }
+            }
+        }
+    }
+}

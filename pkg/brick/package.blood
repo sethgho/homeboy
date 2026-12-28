@@ -1,0 +1,12 @@
+Package {
+    name: "brick"
+    version: "0.1.0"
+    caps: [.Stdio, .Scheduler, .Env]
+    deps: [Dep { name: "stage" }]
+    ffi: Ffi { symbols: [
+        "open", "fcntl", "close", "read", "write", "pwrite", "pread", "posix_fadvise", "fsync", "readlink", "rename", "unlink", "futimens", "mkdir", "access", "chmod", "stat",
+        "ioctl", "mmap", "mlockall", "memcpy", "shmget", "shmat", "nanosleep", "poll", "syscall", "sched_setaffinity",
+        "sigprocmask", "signalfd", "kill", "fork", "execl", "waitpid", "_exit", "setenv", "prctl",
+        "socket", "setsockopt", "bind", "sendto", "recvfrom", "brick_*",
+    ] }
+}

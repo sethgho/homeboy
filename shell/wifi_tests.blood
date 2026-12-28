@@ -1,0 +1,209 @@
+namespace shell
+
+const NEAR: str = "486f6d65 88 k k\n43616665 70 k -\n4f70656e 60 o -\n5363686f6f6c 50 u -\n4772616e646d61 40 k m\n4c616b65 0 a m\n"
+
+fn at_wifi() -> Shell {
+    let s = blank(1)
+    s.desk.room = Room.Settings
+    s.desk.row = WIFI_ROW
+    s.feel(0, [0; 4])
+    let _ = s.turn(0, 0)
+    let _ = press(mut s, 100, pixels.A)
+    s
+}
+fn near(mut s: Shell, text: str) {
+    let all = [0u8; 200]
+    for i in 0..text.len() { all[i] = text.byte(i) }
+    s.tell_nets(all[0..text.len()])
+}
+/// A press and its end. START comes only with `feel`.
+fn press(mut s: Shell, now: u32, key: u32) -> u32 {
+    s.feel(key, [0; 4])
+    let todo = s.turn(now, key & ~pixels.START)
+    s.feel(0, [0; 4])
+    let _ = s.turn(now + 16, 0)
+    todo
+}
+fn write(mut s: Shell, text: str) { for i in 0..text.len() { s.write_secret(text.byte(i)) } }
+fn asks(s: Shell, line: str) -> bool {
+    let out = [0u8; 224]
+    let size = s.wifi_question(mut out)
+    size == line.len() && is_word(out[0..size], line)
+}
+fn answer(mut s: Shell, number: str, word: str) {
+    let text = stage.bytes("$number $word\n")
+    s.tell_word(text[0..number.len() + word.len() + 2])
+}
+
+test "the row Wi-Fi opens the page, B closes it, and the radio looks only while it is open" {
+    let s = at_wifi()
+    assert s.desk.room == Room.Wifi && s.wifi_wants() == 1
+    let _ = press(mut s, 200, pixels.B)
+    assert s.desk.room == Room.Settings && s.wifi_wants() == 0
+}
+
+test "the list has what the radio saw, and the picked one stays picked when the order changes" {
+    let s = at_wifi()
+    near(mut s, NEAR)
+    assert s.wifi.count == 6 && s.wifi.nets[0].mark == Mark.Known && s.wifi.nets[3].lock == Lock.User && s.wifi.nets[4].mark == Mark.Added && s.wifi.nets[5].lock == Lock.Away
+    let _ = press(mut s, 200, pixels.DOWN)
+    assert is_word(s.picked_net().name[0..4], "Cafe")
+    near(mut s, "4f70656e 90 o -\n486f6d65 88 k k\n43616665 70 k -\n")
+    assert s.wifi.pick == 2
+    near(mut s, "4f70656e 90 o -\n")
+    assert s.wifi.pick == 0
+    near(mut s, "")
+    assert s.wifi.loaded && s.wifi.count == 0
+    let _ = press(mut s, 300, pixels.A)
+    let _ = press(mut s, 400, pixels.DOWN)
+    assert s.wifi.page == Page.List
+}
+
+test "a strange list does no harm" {
+    let s = at_wifi()
+    near(mut s, "\n \nzz\n41\n4142434445464748494a4b4c4d4e4f505152535455565758595a4142434445464748494a 999999999999 ? ?\n6")
+    assert s.wifi.count == 3 && s.wifi.nets[2].size == 32 && s.wifi.nets[2].strong == 100 && s.wifi.nets[1].lock == Lock.Strange
+    for i in 0..40 { near(mut s, NEAR) }
+    assert s.wifi.count == 6
+}
+
+test "an open one and a known one join at once, and the question goes out one time" {
+    let s = at_wifi()
+    near(mut s, NEAR)
+    let _ = press(mut s, 200, pixels.A)
+    assert s.wifi.page == Page.Waits && s.wifi_wants() == 2 && asks(s, "201 join 486f6d65\n")
+    // An answer from before says nothing.
+    s.wifi_carried()
+    assert asks(s, "")
+    answer(mut s, "7", "on")
+    assert s.wifi.page == Page.Waits
+    answer(mut s, "201", "joins")
+    assert s.wifi.page == Page.Waits
+    answer(mut s, "201", "on")
+    assert s.wifi.page == Page.Said && s.wifi.word == Word.On
+    let _ = press(mut s, 300, pixels.A)
+    assert s.wifi.page == Page.List
+}
+
+test "a locked one opens the letters, and START joins with 8 or more" {
+    let s = at_wifi()
+    near(mut s, NEAR)
+    let _ = press(mut s, 200, pixels.DOWN)
+    let _ = press(mut s, 300, pixels.A)
+    assert s.wifi.page == Page.Letters && s.wifi_wants() == 2
+    let _ = press(mut s, 400, pixels.A)
+    let _ = press(mut s, 500, pixels.X)
+    let _ = press(mut s, 600, pixels.A)
+    let _ = press(mut s, 700, pixels.X)
+    let _ = press(mut s, 800, pixels.A)
+    let _ = press(mut s, 900, pixels.Y)
+    assert is_word(s.wifi.secret[0..4], "gG\" ")
+    write(mut s, "abc")
+    let _ = press(mut s, 1000, pixels.START)
+    assert s.wifi.page == Page.Letters
+    write(mut s, "d")
+    let _ = press(mut s, 1100, pixels.START)
+    assert asks(s, "1101 join 43616665 6747222061626364\n")
+}
+
+test "a wrong password keeps what he wrote, and any other end drops it" {
+    let s = at_wifi()
+    near(mut s, NEAR)
+    s.wifi.pick = 1
+    let _ = press(mut s, 200, pixels.A)
+    write(mut s, "password")
+    let _ = press(mut s, 300, pixels.START)
+    s.wifi_carried()
+    answer(mut s, "301", "wrong")
+    assert s.wifi.page == Page.Letters && s.wifi.count_secret == 8 && s.wifi.word == Word.Wrong
+    let _ = press(mut s, 400, pixels.B)
+    assert s.wifi.count_secret == 7 && s.wifi.word == Word.None && s.wifi.secret[7] == 0
+    write(mut s, "D")
+    let _ = press(mut s, 500, pixels.START)
+    s.wifi_carried()
+    answer(mut s, "501", "login")
+    assert s.wifi.page == Page.Said && s.wifi.count_secret == 0 && s.wifi.secret[0] == 0
+}
+
+test "a network that we knew and that has a new password opens the letters" {
+    let s = at_wifi()
+    near(mut s, NEAR)
+    let _ = press(mut s, 200, pixels.A)
+    s.wifi_carried()
+    answer(mut s, "201", "wrong")
+    assert s.wifi.page == Page.Letters && s.wifi.count_secret == 0
+}
+
+test "a password has at most 63 letters, a long B takes them all, and one more B goes back" {
+    let s = at_wifi()
+    near(mut s, NEAR)
+    s.wifi.pick = 1
+    let _ = press(mut s, 200, pixels.A)
+    for i in 0..70 { s.write_secret(120) }
+    assert s.wifi.count_secret == 63
+    let out = [0u8; 224]
+    s.ask_radio(4294967294, false)
+    s.wifi.chosen.size = 32
+    assert s.wifi_question(mut out) == 208
+    s.wifi.page = Page.Letters
+    for i in 0u32..600 { let _ = s.turn(1000 + i * 16, pixels.B) }
+    assert s.wifi.count_secret == 0 && s.wifi.page == Page.Letters
+    let _ = press(mut s, 12000, 0)
+    let _ = press(mut s, 12100, pixels.B)
+    assert s.wifi.page == Page.List
+}
+
+test "the sheets have each sign of ASCII" {
+    for want in 33u8..127 {
+        let found = false
+        for sheet in 0u32..3 { for y in 0u32..4 { for x in 0u32..10 { if sheet_letter(sheet, x, y) == want { found = true } } } }
+        assert found
+    }
+}
+
+test "A does nothing on one that cannot work, that is not near, or that we are on" {
+    let s = at_wifi()
+    near(mut s, NEAR)
+    s.tell_wifi_on(stage.bytes("486f6d65\n")[0..9])
+    for i in [0u32, 3, 5] {
+        s.wifi.pick = i
+        let _ = press(mut s, 200 + i * 100, pixels.A)
+        assert s.wifi.page == Page.List
+    }
+}
+
+test "X forgets only what he added, after a question" {
+    let s = at_wifi()
+    near(mut s, NEAR)
+    let _ = press(mut s, 200, pixels.X)
+    assert s.wifi.page == Page.List
+    s.wifi.pick = 4
+    let _ = press(mut s, 300, pixels.X)
+    assert s.wifi.page == Page.Forget
+    let _ = press(mut s, 400, pixels.B)
+    assert s.wifi.page == Page.List && !s.wifi.waits
+    let _ = press(mut s, 500, pixels.X)
+    let _ = press(mut s, 600, pixels.A)
+    assert asks(s, "601 forget 4772616e646d61\n")
+    s.wifi_carried()
+    answer(mut s, "601", "forgot")
+    assert s.wifi.page == Page.List
+}
+
+test "a radio that says nothing does not hold the page for ever" {
+    let s = at_wifi()
+    near(mut s, NEAR)
+    let _ = press(mut s, 200, pixels.A)
+    let _ = s.turn(200 + ANSWER_AT_MOST, 0)
+    assert s.wifi.page == Page.Waits
+    let _ = s.turn(202 + ANSWER_AT_MOST, 0)
+    assert s.wifi.page == Page.Said && s.wifi.word == Word.Dead && !s.wifi.waits
+}
+
+test "a name with strange letters is readable" {
+    // Mémé’s, and a byte that is no letter.
+    let net = named(stage.bytes("4dc3a96dc3a9e2809973 e2".replace(" ", "20"))[0..24])
+    assert is_word(net.readable()[0..8], "Meme's ?")
+    let broken = named(stage.bytes("00ffc3")[0..6])
+    assert broken.size == 3 && is_word(broken.readable()[0..3], "???")
+}

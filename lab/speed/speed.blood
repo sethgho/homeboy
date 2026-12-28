@@ -1,0 +1,148 @@
+/// How fast the engine is on this machine. `speed` writes numbers, and `speed picture` writes a picture as PPM.
+namespace speed
+
+struct Mesh { points: Vec<f32>, normals: Vec<f32>, faces: Vec<u16> }
+
+/// A ring with `n` by `m` corners.
+fn ring(n: u64, m: u64, thin: f32, ink: u16) -> Mesh {
+    let mesh = Mesh { points: [], normals: [], faces: [] }
+    for i in 0..n {
+        let (s, c) = std.f32.sin_cos(i.to_f32() * 6.2831853 / n.to_f32())
+        for j in 0..m {
+            let (t, d) = std.f32.sin_cos(j.to_f32() * 6.2831853 / m.to_f32())
+            for v in [c * (1.0 + thin * d), s * (1.0 + thin * d), thin * t] { mesh.points.push(v) }
+            for v in [c * d, s * d, t] { mesh.normals.push(v) }
+            let a = (i * m + j).to_u16()
+            let b = (i * m + (j + 1) % m).to_u16()
+            let e = ((i + 1) % n * m + j).to_u16()
+            let f = ((i + 1) % n * m + (j + 1) % m).to_u16()
+            for v in [a, b, e, ink, b, f, e, ink] { mesh.faces.push(v) }
+        }
+    }
+    mesh
+}
+
+fn scene(mut s: stage.Stage, mesh: Mesh, many: u64, t: f32, smooth: bool) {
+    s.clear()
+    s.board(stage.vec(-9.0, 2.0, 14.0), stage.vec(9.0, 2.0, 14.0), stage.vec(9.0, 2.0, 1.0), stage.vec(-9.0, 2.0, 1.0), 0, 4, 4, 9.0, 6.0, 0)
+    for i in 0..many {
+        let x = (i % 5).to_f32() * 1.7 - 3.4
+        let y = (i / 5).to_f32() * 1.6 - 1.4
+        let at = stage.Place.at(x, y, 6.5 + (i % 3).to_f32()).turn(t + i.to_f32()).nod(t * 0.7 + i.to_f32() * 0.4)
+        if smooth { s.round(mesh.points, mesh.normals, mesh.faces, at.size(0.7, 0.7, 0.7)) } else { s.solid(mesh.points, mesh.faces, at.size(0.7, 0.7, 0.7)) }
+    }
+}
+
+fn say(text: str) needs { std.sys.Stdio } { try { std.sys.Stdio.write_out("$text\n")? } catch { _ => {} } }
+
+
+/// All that is flat: blocks, letters, drawings and shadows.
+fn poster(mut s: stage.Stage, t: f32) {
+    s.block(0.0, 0.0, 1024.0, 768.0, stage.with(3).fade(1.0, 0.55))
+    s.disc(780.0, 250.0, 150.0, stage.with(1).fade(1.0, 0.3))
+    s.disc(780.0, 250.0, 180.0, stage.with(4).edge(6.0))
+    for i in 0u32..6 {
+        let y = 330.0 + i.to_f32() * 64.0
+        s.block(66.0, y + 6.0, 520.0, 54.0, stage.with(4).round(16.0).soft(12.0).strong(0.4))
+        s.block(60.0, y, 520.0, 54.0, stage.with(if i == 1 { 2 } else { 5 }).round(16.0).fade(1.0, 0.7))
+        s.block(60.0, y, 520.0, 54.0, stage.with(4).round(16.0).edge(4.0))
+        s.write(stage.Type.Text, 140.0, y + 37.0, 34.0, "Nightowl flies at 2:49", stage.with(4))
+        s.drawing(stage.Drawing { from: 0, wide: 16, high: 16, frames: 1 }, 0, 100.0, y + 27.0, 2.5, stage.with(0).turned(t + i.to_f32()))
+    }
+    s.write(stage.Type.Sign, 56.0, 206.0, 150.0, "HOMEBOY", stage.with(2).over())
+    s.write(stage.Type.Sign, 50.0, 200.0, 150.0, "HOMEBOY", stage.with(4).fade(0.9, 0.2))
+    s.write(stage.Type.Text, 60.0, 270.0, 44.0, "Two dimensions, dot for dot", stage.with(4))
+    s.line(620.0, 700.0, 980.0, 480.0, 18.0, stage.with(2).over())
+    s.write(stage.Type.Sign, 640.0, 640.0, 90.0, "PLAY", stage.with(4).fat(8.0))
+    s.write(stage.Type.Sign, 640.0, 640.0, 90.0, "PLAY", stage.with(2))
+}
+
+fn draw(s: stage.Stage, art: [u8], mut px: [u32]) needs { std.tasks.Tasks } {
+    std.tasks.par_for_chunks_mut(mut px, stage.BAND_DOTS) { number, mut band => s.band(number, art, mut band) }
+}
+
+fn picture(px: [u32]) needs { std.sys.Stdio } {
+    let out: std.bytes.Bytes = std.bytes.Bytes.new()
+    out.push_str("P6 1024 768 255\n")
+    for p in px { for i in 0u32..3 { out.push_byte((p >> (i * 8)).to_u8()) } }
+    try { std.sys.Stdio.write_out(out)? } catch { _ => {} }
+}
+
+/// One core and one kind of thing over the whole screen: how long a dot takes.
+fn kernels(mut s: stage.Stage, art: [u8], mut px: [u32]) needs { std.sys.Stdio } {
+    for what in 0u32..7 {
+        s.clear()
+        let far: f32 = 4.0
+        let name = match what {
+            0 => "paper",
+            1 => { s.board(stage.vec(-3.0, -2.0, far), stage.vec(3.0, -2.0, far), stage.vec(3.0, 2.0, far), stage.vec(-3.0, 2.0, far), 0, 4, 4, 9.0, 6.0, 0); "drawing on a wall" }
+            2 => { s.solid([-9.0, -9.0, far, 9.0, -9.0, far, 9.0, 9.0, far, -9.0, 9.0, far], [0, 1, 2, 2, 0, 2, 3, 2], stage.Place.at(0.0, 0.0, 0.0)); "one ink on a wall" }
+            3 => { s.block(0.0, 0.0, 1024.0, 768.0, stage.with(2).fade(1.0, 0.0)); "straight block" }
+            4 => { s.block(-300.0, -300.0, 1600.0, 1400.0, stage.with(2).fade(1.0, 0.0).turned(0.3)); "turned block" }
+            5 => { s.drawing(stage.Drawing { from: 0, wide: 16, high: 16, frames: 1 }, 0, 512.0, 384.0, 64.0, stage.with(0)); "drawing" }
+            _ => { s.write(stage.Type.Sign, 0.0, 700.0, 900.0, "HO", stage.with(2)); "letters" }
+        }
+        s.close()
+        let from = std.perf.now_ns()
+        for i in 0..10 {
+            for number in 0..stage.BANDS {
+                let start = number * stage.BAND_DOTS
+                s.band(number, art, mut px[start..start + stage.BAND_DOTS])
+            }
+        }
+        let took = std.perf.now_ns() - from
+        say("$name: ${took / 10000} us, ${took * 100 / 7864320} hundredths of a ns for each dot")
+    }
+}
+
+pub fn main() needs { std.sys.Stdio, std.sys.Env } {
+    provide { std.tasks.PoolTasks } {
+        let s = stage.empty()
+        s.begin()
+        s.ink(1, 0xff181410, 0xffa87820, 0xfff4e8c0)
+        s.ink(2, 0xff181410, 0xff30c0d8, 0xffc8f8ff)
+        s.ink(3, 0xff30281c, 0xffb0a080, 0xffd2e8f2)
+        s.flat_ink(4, 0xff181410)
+        s.ink(5, 0xffd0c088, 0xffe8e0c0, 0xfff8f4ec)
+        let art: Vec<u8> = []
+        for y in 0u64..16 { for x in 0u64..16 { art.push(if (x < 8) == (y < 8) { 1 } else { 3 }) } }
+        let px = std.Vec.filled<u32>(stage.WIDE * stage.HIGH, 0)
+        if std.os.args().len() > 0 {
+            if std.os.args()[0] == "shapes" {
+                s.clear()
+                let turned = stage.Place.at(0.0, 0.0, 6.0).turn(0.6).nod(0.5)
+                s.shape(stage.box(1.4, 1.4, 1.4, 1), stage.Place { spot: stage.vec(-2.2, -1.2, 6.0), ..turned })
+                s.shape(stage.ball(0.9, 20, 2), stage.Place { spot: stage.vec(0.0, -1.2, 6.0), ..turned })
+                s.shape(stage.ring(0.7, 0.28, 2), stage.Place { spot: stage.vec(2.2, -1.2, 6.0), ..turned })
+                s.shape(stage.slab(1.5, 1.7, 0.4, 0.2, 0.05, 1, 2), stage.Place { spot: stage.vec(-1.4, 1.1, 6.0), ..turned })
+                s.shape(stage.slab(1.5, 1.7, 0.4, 0.2, 0.05, 1, 2), stage.Place { spot: stage.vec(1.4, 1.1, 6.0), ..turned.turn(3.0) })
+            } else if std.os.args()[0] == "flat" {
+                s.clear()
+                poster(mut s, 0.4)
+            } else { scene(mut s, ring(24, 12, 0.35, 2), 10, 0.7, true) }
+            s.close()
+            draw(s, art, mut px)
+            picture(px)
+            return
+        }
+        if std.os.args().len() == 0 { kernels(mut s, art, mut px) }
+        for (n, m, many, smooth) in [(24u64, 12u64, 1u64, true), (24, 12, 5, true), (24, 12, 10, true), (24, 12, 10, false), (0, 0, 0, false)] {
+            let mesh = ring(n, m, 0.35, 2)
+            let build: u64 = 0
+            let drawn: u64 = 0
+            for i in 0u64..60 {
+                let a = std.perf.now_ns()
+                if many == 0 {
+                    s.clear()
+                    poster(mut s, i.to_f32() * 0.05)
+                } else { scene(mut s, mesh, many, i.to_f32() * 0.05, smooth) }
+                s.close()
+                let b = std.perf.now_ns()
+                draw(s, art, mut px)
+                build = build + b - a
+                drawn = drawn + std.perf.now_ns() - b
+            }
+            say("$many rings, smooth $smooth: ${s.count} triangles drawn of ${n * m * 2 * many}, ${s.mark_count} marks; build ${build / 60000} us, draw ${drawn / 60000} us")
+        }
+    }
+}

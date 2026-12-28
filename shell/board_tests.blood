@@ -1,0 +1,408 @@
+namespace shell
+
+/// `ours` games of our own, `supers` for the Super NES and `megas` for the Genesis, with the letters from A on as names.
+fn shelf_of(ours: u32, supers: u32, megas: u32) -> Shell {
+    let s = blank(1)
+    for i in 0..ours + supers + megas {
+        let slot = plain_slot([65 + i.to_u8(); 16], 50, 10 + i)
+        slot.stand = if i < ours { OURS } else if i < ours + supers { 1 } else { 2 }
+        s.add(slot)
+    }
+    s.pick_at(0)
+    s
+}
+
+fn named_shelf(names: [str]) -> Shell {
+    let s = blank(1)
+    for i in 0..names.len() {
+        let slot = plain_slot(title_of(names[i]), 50, 10 + i.to_u32())
+        s.add(slot)
+    }
+    s.pick_at(0)
+    s
+}
+
+fn rest(mut s: Shell, from: u32, pictures: u32) -> u32 {
+    let now = from
+    for i in 0..pictures {
+        now += 16
+        let todo = s.turn(now, 0)
+        if todo != REST { return todo }
+    }
+    REST
+}
+
+test "a tab has the games of one system, R1 goes to the next tab with games, and each tab keeps its pick" {
+    let s = shelf_of(4, 0, 3)
+    let _ = tap(mut s, 100, pixels.RIGHT)
+    assert s.pick == 1
+    let _ = tap(mut s, 200, pixels.R1)
+    // There is no Super NES game, so that tab is not there.
+    assert s.board.tab == 2 && s.pick == 4
+    let _ = tap(mut s, 300, pixels.RIGHT)
+    assert s.pick == 5
+    let _ = tap(mut s, 400, pixels.R1)
+    assert s.board.tab == OURS && s.pick == 1
+    let _ = tap(mut s, 500, pixels.L1)
+    assert s.board.tab == 2 && s.pick == 5
+}
+
+test "START with L1 is the brightness, and no tab" {
+    let s = shelf_of(2, 2, 0)
+    s.feel(pixels.START | pixels.R1, [0; 4])
+    let _ = s.turn(16, pixels.R1)
+    assert s.board.tab == OURS
+}
+
+test "in the grid down goes a line, and stays when nothing is below" {
+    let s = shelf_of(5, 0, 0)
+    let _ = tap(mut s, 100, pixels.DOWN)
+    assert s.pick == 3
+    let _ = tap(mut s, 200, pixels.DOWN)
+    assert s.pick == 3
+    let _ = tap(mut s, 300, pixels.UP)
+    assert s.pick == 0
+    let _ = tap(mut s, 400, pixels.UP)
+    assert s.pick == 0
+    // Nothing is right under the third one, so the last one it is.
+    let _ = tap(mut s, 500, pixels.RIGHT)
+    let _ = tap(mut s, 600, pixels.RIGHT)
+    let _ = tap(mut s, 700, pixels.DOWN)
+    assert s.pick == 4
+}
+
+test "Y makes a list of it, where down is the next game and right is a page" {
+    let s = shelf_of(20, 0, 0)
+    assert tap(mut s, 100, pixels.Y) == NOTE && s.board.list
+    let _ = tap(mut s, 200, pixels.DOWN)
+    assert s.pick == 1
+    let _ = tap(mut s, 300, pixels.RIGHT)
+    assert s.pick == 9
+    let _ = rest(mut s, 400, 90)
+    // The picked one is on the screen, and its row is under it.
+    assert s.board.spots[9].y == s.board.line_y && s.board.line_y < BAR && s.board.line_y > TOP
+    let _ = tap(mut s, 3000, pixels.UP)
+    let _ = tap(mut s, 3100, pixels.LEFT)
+    assert s.pick == 0
+}
+
+test "all that flies comes to rest, and then no cartridge moves any more" {
+    let s = shelf_of(20, 5, 0)
+    let _ = tap(mut s, 100, pixels.DOWN)
+    let _ = tap(mut s, 200, pixels.DOWN)
+    let _ = tap(mut s, 300, pixels.R1)
+    let _ = rest(mut s, 400, 400)
+    let a = s.rack()
+    let _ = rest(mut s, 6800, 1)
+    let b = s.rack()
+    assert a.many == 5 && b.many == 5
+    for i in 0..5 { assert a.carts[i].x == b.carts[i].x && a.carts[i].y == b.carts[i].y && a.carts[i].turn == b.carts[i].turn && a.carts[i].wide == b.carts[i].wide }
+}
+
+test "the picked cartridge is the last one of the rack, and the ones that nobody sees are not in it" {
+    let s = shelf_of(20, 0, 0)
+    let _ = tap(mut s, 100, pixels.RIGHT)
+    let r = s.rack()
+    assert r.many < 12 && r.carts[r.many - 1].slot == 1
+    s.desk.room = Room.Settings
+    assert s.rack().many == 0
+}
+
+test "X on the page marks a game, X on the shelf shows only the marked ones, and B shows all again" {
+    let s = shelf_of(5, 0, 0)
+    s.pick_at(3)
+    let _ = tap(mut s, 100, pixels.A)
+    assert tap(mut s, 200, pixels.X) == NOTE && s.board.stars[3]
+    let _ = tap(mut s, 300, pixels.B)
+    let _ = tap(mut s, 400, pixels.X)
+    let (_, few) = s.row_of(OURS)
+    assert few == 1 && s.pick == 3
+    let _ = tap(mut s, 500, pixels.B)
+    let (_, all) = s.row_of(OURS)
+    assert all == 5 && s.pick == 3
+}
+
+test "with no favorites the shelf is empty and nothing starts" {
+    let s = shelf_of(3, 0, 0)
+    let _ = tap(mut s, 100, pixels.X)
+    let _ = tap(mut s, 200, pixels.A)
+    let _ = tap_start(mut s, 300)
+    assert s.desk.room == Room.Shelf && s.drops == 0
+}
+
+test "what he likes on his shelf is there again the next time" {
+    let s = shelf_of(5, 0, 0)
+    s.board.list = true
+    s.board.stars[2] = true
+    s.board.stars[4] = true
+    let text = [0u8; 400]
+    let size = s.shelf_note(mut text)
+    let next = shelf_of(5, 0, 0)
+    next.tell_shelf_note(text[0..size])
+    assert next.board.list && next.board.stars[2] && next.board.stars[4] && !next.board.stars[0] && !next.board.stars[3]
+    next.tell_shelf_note([])
+    assert !next.board.list
+}
+
+test "the page goes to the next game, and to its versions and back" {
+    let s = shelf_of(3, 0, 0)
+    s.shelf[1].version = 3
+    let _ = tap(mut s, 100, pixels.A)
+    let _ = tap(mut s, 200, pixels.R1)
+    assert s.pick == 1 && s.desk.room == Room.Page
+    let _ = tap(mut s, 300, pixels.DOWN)
+    assert tap(mut s, 400, pixels.A) == VERSIONS | 256
+    let cart = [0u8; 700]
+    for i in 0..8 { cart[692 + i] = LABEL_NAME[i] }
+    s.find_versions()
+    for i in 1u8..4 {
+        cart[36 + 592] = i
+        s.put_version(cart)
+    }
+    s.open_versions(500)
+    assert s.count == 3 && s.pick == 2 && s.shelf[0].version == 1 && s.game() == 1
+    // The newest is at the top.
+    let _ = tap(mut s, 600, pixels.UP)
+    assert s.pick == 2
+    let _ = tap(mut s, 700, pixels.DOWN)
+    let _ = tap(mut s, 800, pixels.A)
+    assert rest(mut s, 816, 40) == PLAY_VERSION | 256
+    // After the game one is on the shelf, and the versions open again from the page.
+    assert s.desk.room == Room.Shelf && s.pick == 1
+    let _ = tap(mut s, 2000, pixels.A)
+    s.open_versions(2100)
+    let _ = tap(mut s, 2200, pixels.B)
+    assert s.desk.room == Room.Page && s.pick == 1
+    s.open_versions(2300)
+    s.link.phase = link.Phase.Asked
+    s.link.title = [80; 16]
+    assert s.calls(2400)
+    assert s.count == 3 && s.pick == 1 && s.desk.room == Room.Page
+}
+
+test "a cartridge that was about to start does not start after a question of the friend" {
+    let s = shelf_of(3, 0, 0)
+    let _ = tap_start(mut s, 100)
+    assert s.drops != 0
+    s.link.phase = link.Phase.Asked
+    let _ = rest(mut s, 120, 3)
+    s.link.phase = link.Phase.Idle
+    assert rest(mut s, 200, 100) == REST && s.drops == 0
+}
+
+test "a game that the host picks is there at once, and what hides it goes away" {
+    let s = shelf_of(3, 3, 0)
+    s.board.only_stars = true
+    s.pick_at(4)
+    assert s.board.tab == 1 && !s.board.only_stars && s.picked() == 4
+    assert s.board.spots[4].wide == CART_WIDE
+}
+
+fn finds(s: Shell, words: str) -> u32 {
+    let one = s
+    one.sought(1000, stage.bytes(words)[0..words.len()])
+    if one.board.seek.count == 0 { NOBODY } else { one.pick }
+}
+
+test "a spoken name finds its game, also when the ears write it in another way" {
+    let s = named_shelf(["ASH LANE", "BABIES V DOGS", "CHESSFIGHT", "STICKFIGHT", "DRAWFIGHT", "KAIJU", "NIGHT OWL", "YEEHAW BRAWL", "ZOMBIE NIGHT", "HALFLINGS", "PUCK"])
+    for (words, slot) in [("Ashlane.", 0u32), ("ash lane", 0), ("Play ashland", 0), ("Babies versus dogs", 1), ("babies and dogs", 1), ("Chess fight!", 2), ("I want to play stick fight", 3), ("Let's play Draw Fight", 4), ("kaidju", 5), ("night owl", 6), ("Ye-haw brawl", 7), ("half lings", 9), ("puck", 10)] {
+        assert finds(s, words) == slot
+    }
+    assert finds(s, "chocolate cake") == NOBODY && finds(s, "Please") == NOBODY && finds(s, "") == NOBODY
+}
+
+test "the old games have other names than their titles, and numbers are words" {
+    let s = named_shelf(["DKCOUNTRY", "DKCOUNTRY2", "LINKTOTHEPAST", "FINALFANTASY3", "MEGAMANX", "F-ZERO", "STREETFIGHTER2", "STREETSOFRAGE2", "NBAJAM", "CASTLEVANIA4"])
+    for (words, slot) in [("donkey kong country", 0u32), ("Donkey Kong Country Two", 1), ("Zelda", 2), ("final fantasy three", 3), ("Mega Man X", 4), ("f zero", 5), ("Street Fighter two", 6), ("streets of rage", 7), ("NBA Jam", 8), ("castle vania four", 9)] {
+        assert finds(s, words) == slot
+    }
+}
+
+test "a search stays in its tab when the game is there, and else goes to the tab that has it" {
+    let s = named_shelf(["PUCK", "PUCK TWO", "RALLY"])
+    s.shelf[1].stand = 1
+    s.shelf[2].stand = 1
+    s.sought(100, stage.bytes("puck")[0..4])
+    assert s.board.tab == OURS && s.pick == 0
+    s.sought(200, stage.bytes("rally")[0..5])
+    assert s.board.tab == 1 && s.pick == 2
+    let (_, few) = s.row_of(1)
+    assert few == 1
+    // B ends the search.
+    let _ = tap(mut s, 300, pixels.B)
+    let (_, all) = s.row_of(1)
+    assert all == 2 && s.pick == 2
+}
+
+test "a game of another tab wins when it fits clearly better than what this tab has" {
+    let s = named_shelf(["CHESSFIGHT", "STICKFIGHT", "DRAWFIGHT", "STREETFIGHTER2", "STREETSOFRAGE2"])
+    s.shelf[3].stand = 1
+    s.shelf[4].stand = 1
+    for words in ["street fighter", "Street Fighter two", "I'm Street Fighter too."] {
+        s.pick_at(0)
+        s.sought(100, stage.bytes(words)[0..words.len()])
+        assert s.board.tab == 1 && s.pick == 3
+        let (_, few) = s.row_of(1)
+        assert few == 1
+    }
+    // The other way round, and what fits in both tabs stays here.
+    s.sought(200, stage.bytes("chess fight")[0..11])
+    assert s.board.tab == OURS && s.pick == 0
+    s.sought(300, stage.bytes("fight")[0..5])
+    assert s.board.tab == OURS
+}
+
+test "R2 hears as long as it is down, a short press hears until he is silent, and B stops it" {
+    let s = shelf_of(3, 0, 0)
+    s.desk.facts.ears = true
+    let _ = s.turn(16, 0)
+    let _ = s.turn(32, pixels.R2)
+    assert s.ear() == 1
+    let _ = s.turn(800, pixels.R2)
+    let _ = s.turn(816, 0)
+    assert s.ear() == 2
+    s.wrote(900, [66, 66, 66, 66])
+    assert s.ear() == 0 && s.pick == 1
+    // A short press.
+    let _ = tap(mut s, 1000, pixels.R2)
+    let _ = s.turn(1600, 0)
+    assert s.ear() == 1
+    s.loud(0.5)
+    let _ = s.turn(2000, 0)
+    s.loud(0.0)
+    assert s.ear() == 1
+    let _ = s.turn(2700, 0)
+    assert s.ear() == 2
+    let _ = tap(mut s, 2800, pixels.B)
+    assert s.ear() == 0
+    // The panel closes the microphone too.
+    let _ = tap(mut s, 3000, pixels.R2)
+    s.feel(pixels.MENU, [0; 4])
+    let _ = s.turn(3100, 0)
+    assert s.ear() == 0 && s.desk.room == Room.Side
+}
+
+test "with no ears R2 says so, and nothing listens" {
+    let s = shelf_of(3, 0, 0)
+    let _ = tap(mut s, 100, pixels.R2)
+    assert s.ear() == 0 && s.board.seek.deaf_at != 0
+}
+
+test "a game that starts from its page or its versions leaves no page open behind it, and its last picture stays dark" {
+    let s = shelf_of(4, 0, 0)
+    let _ = tap(mut s, 100, pixels.RIGHT)
+    let _ = tap(mut s, 200, pixels.A)
+    assert s.desk.room == Room.Page
+    let _ = tap(mut s, 300, pixels.A)
+    assert s.drops != 0
+    assert rest(mut s, 400, 60) == PLAY | (1 << 8)
+    // The host draws one picture before the game shows its own, and that one is as dark as the last.
+    assert s.drops != 0 && s.at_rest()
+    assert s.turn(9000, 0) == REST && s.drops == 0 && s.at_rest()
+}
+
+test "a version that starts leaves its game picked on the shelf" {
+    let s = shelf_of(4, 0, 0)
+    let _ = tap(mut s, 100, pixels.RIGHT)
+    let _ = tap(mut s, 200, pixels.A)
+    s.aside.shelf[0] = plain_slot([66; 16], 50, 1)
+    s.aside.shelf[1] = plain_slot([66; 16], 50, 2)
+    s.aside.count = 2
+    s.open_versions(300)
+    let _ = tap(mut s, 400, pixels.DOWN)
+    let _ = tap(mut s, 500, pixels.A)
+    assert rest(mut s, 600, 60) == PLAY_VERSION
+    assert s.at_rest() && s.count == 4 && s.pick == 1
+}
+
+test "B after the favorites picks a game of the tab that is open" {
+    let s = shelf_of(3, 3, 0)
+    s.board.stars[1] = true
+    let _ = tap(mut s, 100, pixels.X)
+    assert s.pick == 1
+    let _ = tap(mut s, 200, pixels.R1)
+    let _ = tap(mut s, 300, pixels.B)
+    assert s.board.tab == 1 && s.pick == 3 && !s.board.only_stars
+}
+
+test "a game that is no favorite any more stays on its page, and then the shelf picks another one" {
+    let s = shelf_of(4, 0, 0)
+    s.board.stars[1] = true
+    s.board.stars[3] = true
+    let _ = tap(mut s, 100, pixels.X)
+    let _ = tap(mut s, 200, pixels.A)
+    assert s.desk.room == Room.Page && s.pick == 1
+    let _ = tap(mut s, 300, pixels.X)
+    let _ = rest(mut s, 400, 60)
+    assert !s.board.stars[1] && s.board.spots[1].wide > 400.0
+    let _ = tap(mut s, 2000, pixels.B)
+    assert s.desk.room == Room.Shelf && s.pick == 3
+}
+
+test "the picked row of a page stays the same one when a row comes in above it" {
+    let acts = [Act.Play, Act.Star, Act.Play, Act.Play, Act.Play, Act.Play]
+    assert act_at(acts, 2, Act.Star) == 1
+    let more = [Act.Together, Act.Play, Act.Give, Act.Star, Act.Play, Act.Play]
+    assert act_at(more, 4, Act.Star) == 3 && act_at(more, 4, Act.Play) == 1
+    // The friend went away, and with him his rows.
+    assert act_at(acts, 2, Act.Give) == 1 && act_at(acts, 2, Act.Together) == 0
+}
+
+test "a press on GIVE IT TO does nothing when the friend went away in that moment" {
+    let s = shelf_of(3, 0, 0)
+    s.link.peer = 2
+    s.link.heard = 100
+    let _ = tap(mut s, 100, pixels.A)
+    let _ = tap(mut s, 200, pixels.DOWN)
+    assert s.board.act == Act.Give
+    s.link.peer = 0
+    assert tap(mut s, 300, pixels.A) == REST
+    assert s.drops == 0 && !s.board.stars[0] && s.board.act == Act.Star && s.desk.room == Room.Page
+}
+
+test "a game that somebody else picks is on the screen" {
+    let s = shelf_of(20, 0, 0)
+    s.pick_at(19)
+    let to = s.goal(19)
+    assert to.y > 150.0 && to.y < 700.0
+}
+
+test "the picked cartridge sways after a press, and then lies still" {
+    let s = shelf_of(4, 0, 0)
+    let _ = tap(mut s, 100, pixels.RIGHT)
+    let _ = rest(mut s, 200, 60)
+    assert s.board.spots[1].turn != 0.0
+    let _ = rest(mut s, 1200, 400)
+    assert s.board.spots[1].turn == 0.0
+}
+
+test "a fan in the room does not keep the microphone open after a short press" {
+    let s = shelf_of(3, 0, 0)
+    s.desk.facts.ears = true
+    let _ = tap(mut s, 100, pixels.R2)
+    let now: u32 = 200
+    for i in 0u32..100 {
+        now += 16
+        // The fan alone is louder than a quiet voice, and his voice is louder than the fan.
+        s.loud(if i < 40 { 0.7 } else { 0.15 })
+        let _ = s.turn(now, 0)
+    }
+    assert s.ear() == 2
+}
+
+test "the ears get ready on the shelf and on a page, and a game that starts has their memory" {
+    let s = shelf_of(3, 0, 0)
+    assert !s.may_seek()
+    s.desk.facts.ears = true
+    assert s.may_seek() && !s.may_talk() && !s.starts_or_answers()
+    let _ = tap(mut s, 100, pixels.A)
+    assert s.desk.room == Room.Page && s.may_seek()
+    let _ = tap(mut s, 200, pixels.A)
+    assert rest(mut s, 300, 60) == PLAY
+    assert !s.may_seek() && s.starts_or_answers()
+    let _ = s.turn(9000, 0)
+    assert s.may_seek()
+    s.link.phase = link.Phase.Asked
+    assert !s.may_seek() && s.starts_or_answers()
+}

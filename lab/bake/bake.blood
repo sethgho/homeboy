@@ -1,0 +1,138 @@
+/// Works out the light of a place that never changes, one time, on a large machine: `bake <in> <out> <rays for each point>`. carts/cellar/art/make.py writes the one file and reads the other.
+/// In: five numbers (faces, lights, points, looks, 0), the lamp (place, direction, the cosines where its light begins and ends, color), and then all faces (15 numbers: three corners, color, own light), lights (12: a corner, two sides, light), points (6: place, direction) and looks (6: place, direction).
+/// Out, for each point: the light that arrives there (3), and from where most of it comes (3). For each look: the light that it sees (3), and 3 zeros.
+/// The lamp moves in the game, so its own light is not in a point. What the room gives back of it is.
+namespace bake
+
+@derive(Copy) struct Lamp { spot: stage.Vec3, to: stage.Vec3, full: f32, none: f32, color: stage.Vec3 }
+@derive(Copy) struct Light { at: stage.Vec3, one: stage.Vec3, two: stage.Vec3, n: stage.Vec3, size: f32, color: stage.Vec3 }
+struct Place { faces: Vec<Face>, boxes: Vec<Box>, lights: Vec<Light>, lamp: Lamp }
+
+struct Dice { seed: u32 }
+@overflow(wrap) fn Dice.next(mut d: Dice) -> f32 {
+    d.seed = d.seed * 747796405 + 2891336453
+    let w = ((d.seed >> ((d.seed >> 28) + 4)) ^ d.seed) * 277803737
+    ((w >> 22) ^ w).to_f32() / 4294967296.0
+}
+@overflow(wrap) fn dice(n: u64) -> Dice { let d = Dice { seed: ((n * 2654435761 + 977) % 4294967296).to_u32() }; let _ = d.next(); d }
+
+/// The light that comes to a place straight from the lights, and from the lamp when `lamp` says so. `way` gets from where it comes.
+fn Place.direct(p: Place, at: stage.Vec3, n: stage.Vec3, lamp: bool, mut d: Dice, mut way: stage.Vec3) -> stage.Vec3 {
+    let sum = v(0.0, 0.0, 0.0)
+    for l in p.lights {
+        let to = l.at.plus(l.one.times(d.next())).plus(l.two.times(d.next())).minus(at)
+        let far = to.long()
+        let dir = to.times(1.0 / far)
+        let here = n.dot(dir)
+        let there = -l.n.dot(dir)
+        if here <= 0.0 || there <= 0.0 || hit(p.faces.view_of(), p.boxes.view_of(), at, dir, far - 0.002, true).face != NONE { continue }
+        let part = l.color.times(here * there * l.size / (far * far))
+        sum = sum.plus(part)
+        way = way.plus(dir.times(part.x + part.y + part.z))
+    }
+    if lamp {
+        let to = p.lamp.spot.minus(at)
+        let far = to.long()
+        let dir = to.times(1.0 / far)
+        let here = n.dot(dir)
+        let k = std.f32.clamp((-p.lamp.to.dot(dir) - p.lamp.none) / (p.lamp.full - p.lamp.none), 0.0, 1.0)
+        if here > 0.0 && k > 0.0 && hit(p.faces.view_of(), p.boxes.view_of(), at, dir, far - 0.02, true).face == NONE { sum = sum.plus(p.lamp.color.times(here * k * k * (3.0 - 2.0 * k) / (far * far))) }
+    }
+    sum
+}
+
+/// A direction around `n`, more often near it.
+fn near(n: stage.Vec3, mut d: Dice) -> stage.Vec3 {
+    let r = d.next()
+    let (s, c) = std.f32.sin_cos(d.next() * 6.2831853)
+    let side = (if std.f32.abs(n.x) > 0.6 { v(0.0, 1.0, 0.0) } else { v(1.0, 0.0, 0.0) }).cross(n).one_long()
+    let far = std.f32.sqrt(r)
+    side.times(c * far).plus(n.cross(side).times(s * far)).plus(n.times(std.f32.sqrt(1.0 - r))).one_long()
+}
+
+/// What one sees from `from` in the direction `to`: all light but that of a light itself, unless `own`.
+fn Place.seen(p: Place, from: stage.Vec3, to: stage.Vec3, own: bool, mut d: Dice) -> stage.Vec3 {
+    let sum = v(0.0, 0.0, 0.0)
+    let left = v(1.0, 1.0, 1.0)
+    let at = from
+    let dir = to
+    let nothing = v(0.0, 0.0, 0.0)
+    for turn in 0u32..5 {
+        let h = hit(p.faces.view_of(), p.boxes.view_of(), at, dir, FAR, false)
+        if h.face == NONE { break }
+        let f = p.faces[h.face.to_u64()]
+        if own && turn == 0 { sum = sum.plus(f.light) }
+        let n = if f.n.dot(dir) > 0.0 { f.n.times(-1.0) } else { f.n }
+        at = at.plus(dir.times(h.far)).plus(n.times(0.001))
+        left = mul(left, f.color)
+        sum = sum.plus(mul(left, p.direct(at, n, true, mut d, mut nothing)).times(0.31830989))
+        dir = near(n, mut d)
+    }
+    sum
+}
+
+fn number(bytes: [u8], at: u64) -> f32 { std.f32.from_bits(bytes[at * 4].to_u32() | (bytes[at * 4 + 1].to_u32() << 8) | (bytes[at * 4 + 2].to_u32() << 16) | (bytes[at * 4 + 3].to_u32() << 24)) }
+fn three(bytes: [u8], at: u64) -> stage.Vec3 { v(number(bytes, at), number(bytes, at + 1), number(bytes, at + 2)) }
+
+pub fn main() needs { std.sys.Stdio, std.sys.Env, std.sys.Fs } {
+    let a = std.os.args()
+    if a.len() < 3 { return }
+    let file: Vec<u8> = []
+    try { file = std.sys.Fs.read(a[0])? } catch { _ => { return } }
+    let b = file.view_of()
+    let rays = std.num.parse_u64(a[2]) ?? 64
+    let many = [0u64; 4]
+    for i in 0..4 { many[i] = number(b, i).to_u64() }
+    let p = Place { faces: [], boxes: [], lights: [], lamp: Lamp { spot: three(b, 5), to: three(b, 8), full: number(b, 11), none: number(b, 12), color: three(b, 13) } }
+    let at: u64 = 16
+    for _ in 0..many[0] {
+        let (one, two, tri) = (three(b, at), three(b, at + 3), three(b, at + 6))
+        let (ab, ac) = (two.minus(one), tri.minus(one))
+        p.faces.push(Face { a: one, ab, ac, n: ab.cross(ac).one_long(), color: three(b, at + 9), light: three(b, at + 12) })
+        at += 15
+    }
+    for _ in 0..many[1] {
+        let (one, two) = (three(b, at + 3), three(b, at + 6))
+        let n = one.cross(two)
+        p.lights.push(Light { at: three(b, at), one, two, n: n.one_long(), size: n.long(), color: three(b, at + 9) })
+        at += 12
+    }
+    p.boxes = grow(mut p.faces)
+    let all = many[2] + many[3]
+    let out = std.Vec.filled<f32>(all * 6, 0.0)
+    let points = many[2]
+    let over = 1.0 / rays.to_f32()
+    provide { std.tasks.PoolTasks } {
+        std.tasks.par_for_chunks_mut(mut out, 6 * 64) { part, mut line =>
+            for i in 0..line.len() / 6 {
+                let n = part * 64 + i
+                let d = dice(n)
+                let spot = three(b, at + n * 6)
+                let to = three(b, at + n * 6 + 3).one_long()
+                let sum = v(0.0, 0.0, 0.0)
+                let way = v(0.0, 0.0, 0.0)
+                for _ in 0..rays {
+                    if n >= points {
+                        sum = sum.plus(p.seen(spot, to, true, mut d))
+                        continue
+                    }
+                    let start = spot.plus(to.times(0.002))
+                    sum = sum.plus(p.direct(start, to, false, mut d, mut way))
+                    let dir = near(to, mut d)
+                    // One very bright way must not own the point.
+                    let s = p.seen(start, dir, false, mut d)
+                    let one = s.times(3.1415927 * low(1.0, 6.0 / high(s.x + s.y + s.z, 0.0001)))
+                    sum = sum.plus(one)
+                    way = way.plus(dir.times(one.x + one.y + one.z))
+                }
+                let light = sum.times(over)
+                way = way.times(over)
+                for (k, x) in [(0u64, light.x), (1, light.y), (2, light.z), (3, way.x), (4, way.y), (5, way.z)] { line[i * 6 + k] = x }
+            }
+        }
+    }
+    let done: Vec<u8> = Vec.with_capacity(out.len() * 4)
+    for f in out { let w = std.f32.to_bits(f); for i in 0u32..4 { done.push(((w >> (i * 8)) & 255).to_u8()) } }
+    try { std.sys.Fs.write(a[1], done)? } catch { _ => {} }
+    try { std.sys.Stdio.write_out("${many[0]} faces, $all points and looks\n")? } catch { _ => {} }
+}

@@ -1,0 +1,386 @@
+/// The mixer of the host for a game of the graphics chip: recordings at their own rate, 48000 times in a second in two channels, each from its place, through walls, with the echo of a room.
+/// The recordings come out of the pack packed at 3.2 bits for each sample (lab/pack/qoa.c), and they are unpacked one time, at the start.
+namespace sound
+
+pub const FULL_RATE: u32 = 48000
+/// So many sounds at the same time. A new one takes the place of the quietest one that does not go round.
+const VOICES: u64 = 32
+/// One part in 2 to the 32.
+const PART: f32 = 0.00000000023283064
+
+/// A recording, unpacked: `many` samples for each channel, from `from` in `Bank.samples`.
+@derive(Copy) struct Clip { from: u64, many: u64, rate: u32, two: bool, round: bool }
+
+pub struct Bank { clips: Vec<Clip>, samples: Vec<i16> }
+
+pub fn Bank.none() -> Bank { Bank { clips: [], samples: [] } }
+pub fn Bank.size(b: Bank) -> u64 { b.clips.len() }
+
+fn u32_of(b: [u8], at: u64) -> u32 { b[at].to_u32() | (b[at + 1].to_u32() << 8) | (b[at + 2].to_u32() << 16) | (b[at + 3].to_u32() << 24) }
+fn u64_of(b: [u8], at: u64) -> u64 { u32_of(b, at).to_u64() | (u32_of(b, at + 4).to_u64() << 32) }
+
+/// `table` has 16 bytes for each recording: where it begins in `data`, its samples for each channel, its rate, and its kind (the channels, and 256 when it goes round).
+pub fn Bank.open(table: [u8], data: [u8]) -> Bank {
+    let b = Bank.none()
+    let count = table.len() / 16
+    let all: u64 = 0
+    for i in 0..count { if Bank.fits(table, data, i) { all = all + u32_of(table, i * 16 + 4).to_u64() * (u32_of(table, i * 16 + 12) & 255).to_u64() } }
+    b.samples = std.Vec.with_capacity<i16>(all + 2)
+    for i in 0..count {
+        let (from, many, rate, kind) = (u32_of(table, i * 16).to_u64(), u32_of(table, i * 16 + 4).to_u64(), u32_of(table, i * 16 + 8), u32_of(table, i * 16 + 12))
+        let channels = std.num.max((kind & 255).to_u64(), 1)
+        let size = (many + 19) / 20 * channels * 8
+        let clip = Clip { from: b.samples.len(), many, rate, two: channels == 2, round: kind & 256 != 0 }
+        if !Bank.fits(table, data, i) {
+            b.clips.push(Clip { many: 0, ..clip })
+            continue
+        }
+        unpack(data[from..from + size], channels, many, mut b.samples)
+        b.clips.push(clip)
+    }
+    b
+}
+
+/// If a recording of the table lies inside of the data, with one or two channels, a rate, and samples.
+fn Bank.fits(table: [u8], data: [u8], i: u64) -> bool {
+    let (from, many, rate, channels) = (u32_of(table, i * 16).to_u64(), u32_of(table, i * 16 + 4).to_u64(), u32_of(table, i * 16 + 8), (u32_of(table, i * 16 + 12) & 255).to_u64())
+    channels >= 1 && channels <= 2 && many > 0 && rate > 0 && rate <= 192000 && from + (many + 19) / 20 * channels * 8 <= data.len()
+}
+
+/// The table of QOA: what each of the 8 numbers of a slice is worth, for each of the 16 scales.
+fn worth(scale: u64, q: u64) -> i32 {
+    let s = [1i32, 7, 21, 45, 84, 138, 211, 304, 421, 562, 731, 928, 1157, 1419, 1715, 2048][scale]
+    let base = [3i32, -3, 10, -10, 18, -18, 28, -28][q]
+    let v = s * base
+    if v >= 0 { (v + 2) / 4 } else { (v - 2) / 4 }
+}
+
+fn clamp16(v: i64) -> i64 { std.num.min(std.num.max(v, -32768), 32767) }
+
+/// Slices of 20 samples in 64 bits each, the channels one after the other; a predictor of four for each channel, as in QOA.
+@overflow(wrap) fn unpack(bytes: [u8], channels: u64, many: u64, mut out: Vec<i16>) {
+    let table = [0i32; 128]
+    for scale in 0u64..16 { for q in 0u64..8 { table[scale * 8 + q] = worth(scale, q) } }
+    let first = out.len()
+    for _ in 0..many * channels { out.push(0) }
+    let history = [0i64; 8]
+    let weights = [0i64; 8]
+    for c in 0u64..2 {
+        weights[c * 4 + 2] = -(1i64 << 13)
+        weights[c * 4 + 3] = 1i64 << 14
+    }
+    let slices = (many + 19) / 20
+    for k in 0..slices {
+        for c in 0..channels {
+            let slice = u64_of(bytes, (k * channels + c) * 8)
+            let scale = (slice >> 60) & 15
+            let h = c * 4
+            for j in 0u64..20 {
+                let at = k * 20 + j
+                if at >= many { break }
+                let q = (slice >> (57 - j * 3)) & 7
+                let predicted = (weights[h] * history[h] + weights[h + 1] * history[h + 1] + weights[h + 2] * history[h + 2] + weights[h + 3] * history[h + 3]) >> 13
+                let r = table[scale * 8 + q].to_i64()
+                let sample = clamp16(predicted + r)
+                let delta = r >> 4
+                for i in 0u64..4 { weights[h + i] = weights[h + i] + (if history[h + i] < 0 { -delta } else { delta }) }
+                history[h] = history[h + 1]
+                history[h + 1] = history[h + 2]
+                history[h + 2] = history[h + 3]
+                history[h + 3] = sample
+                out[first + at * channels + c] = sample.to_i16()
+            }
+        }
+    }
+}
+
+/// One sound that plays. `at` and `step` count samples of the recording, with 32 bits after the point.
+@derive(Copy) struct Track {
+    clip: u64, key: u32, live: bool, seen: bool,
+    at: u64, step: u64,
+    left: f32, right: f32, to_left: f32, to_right: f32,
+    /// How much of the highs stays (0 to 1), now and where it goes, and what the filter had.
+    cut: f32, to_cut: f32, low_left: f32, low_right: f32,
+    /// How much goes into the echo.
+    send: f32, to_send: f32,
+    /// Where a sound that began is, so that it stays there when the ear turns or walks, and the key of the game that moves it (0 for none).
+    x: f32, y: f32, z: f32, loud: f32, muffle: f32, flat: bool, follow: u32,
+}
+
+/// How much of the way to its new loudness a round goes in one picture, and how much of it stays in each picture when the game does not name it.
+const COMES: f32 = 0.25
+const GOES: f32 = 0.8
+
+const QUIET: Track = Track { clip: 0, key: 0, live: false, seen: false, at: 0, step: 0, left: 0.0, right: 0.0, to_left: 0.0, to_right: 0.0, cut: 1.0, to_cut: 1.0, low_left: 0.0, low_right: 0.0, send: 0.0, to_send: 0.0, x: 0.0, y: 0.0, z: 0.0, loud: 0.0, muffle: 0.0, flat: true, follow: 0 }
+
+/// The echo: four combs and two passes for each side, as Freeverb has them, at 48000.
+const COMBS: [u64; 8] = [1687, 1601, 1491, 1422, 1710, 1624, 1514, 1445]
+const PASSES: [u64; 4] = [605, 480, 628, 503]
+
+pub struct Mixer {
+    bank: Bank,
+    voices: [Track; 32],
+    combs: Vec<f32>, comb_from: [u64; 8], comb_at: [u64; 8], comb_low: [f32; 8],
+    passes: Vec<f32>, pass_from: [u64; 4], pass_at: [u64; 4], echo_empty: bool,
+    feedback: f32, to_feedback: f32, wet: f32, to_wet: f32, volume: f32, to_volume: f32,
+    /// What the limiter lets through now, from 0 to 1, and the sum of one filling before it.
+    gain: f32, mix: Vec<f32>,
+    /// How many sounds took the place of another one, for the log.
+    pub pushed: u32,
+}
+
+pub fn Mixer.new(move bank: Bank) -> Mixer {
+    let m = Mixer { bank, voices: [QUIET; 32], combs: [], comb_from: [0; 8], comb_at: [0; 8], comb_low: [0.0; 8], passes: [], pass_from: [0; 4], pass_at: [0; 4], echo_empty: true, feedback: 0.8, to_feedback: 0.8, wet: 0.0, to_wet: 0.0, volume: 1.0, to_volume: 1.0, gain: 1.0, mix: [], pushed: 0 }
+    let all: u64 = 0
+    for i in 0u64..8 { m.comb_from[i] = all; all = all + COMBS[i] }
+    m.combs = std.Vec.filled<f32>(all, 0.0)
+    all = 0
+    for i in 0u64..4 { m.pass_from[i] = all; all = all + PASSES[i] }
+    m.passes = std.Vec.filled<f32>(all, 0.0)
+    m
+}
+
+pub fn Mixer.works(m: Mixer) -> bool { m.bank.clips.len() > 0 }
+
+/// Where a sound is for the ear: how loud on each side, how much of the highs, how much echo.
+fn Mixer.aim(m: Mixer, c: Cue, e: Ear) -> (f32, f32, f32, f32) {
+    let loud = std.f32.max(c.loud, 0.0)
+    if c.flat { return (loud, loud, 1.0, 0.05) }
+    let (dx, dy, dz) = (c.x - e.x, c.y - e.y, c.z - e.z)
+    let far = std.f32.sqrt(dx * dx + dy * dy + dz * dz)
+    let long = std.f32.max(far, 0.05)
+    let side = std.f32.clamp((dx * e.right_x + dy * e.right_y + dz * e.right_z) / long, -1.0, 1.0)
+    let ahead = (dx * e.away_x + dy * e.away_y + dz * e.away_z) / long
+    // Half as loud at 5 metres, a third at 9. Walls take half, and most of the highs.
+    let near = 1.0 / (1.0 + 0.25 * std.f32.max(far - 1.0, 0.0))
+    let muffle = std.f32.clamp(c.muffle, 0.0, 1.0)
+    let much = loud * near * (1.0 - 0.5 * muffle)
+    // Not all to one side: the two small speakers are close together, and the other ear hears a little too.
+    let turn = (side * 0.75 + 1.0) * 0.7853982
+    let (sin, cos) = std.f32.sin_cos(turn)
+    let highs = (1.0 - 0.93 * muffle) * (if ahead < -0.3 { 0.7 } else { 1.0 }) / (1.0 + far / 30.0)
+    let send = 0.12 + 0.45 * std.f32.min(far / 12.0, 1.0) + 0.3 * muffle
+    (much * cos * 1.4142135, much * sin * 1.4142135, std.f32.clamp(highs, 0.03, 1.0), send)
+}
+
+/// The filter of one pole, for how much of the highs stays: from 16 kHz down.
+fn filter_of(highs: f32) -> f32 {
+    let hz = 120.0 + 15880.0 * highs * highs
+    1.0 - std.f32.exp(-6.2831853 * hz / 48000.0)
+}
+
+fn Mixer.step_of(m: Mixer, clip: Clip, pitch: f32) -> u64 {
+    let speed = clip.rate.to_f32() / 48000.0 * std.f32.clamp(pitch, 0.25, 4.0)
+    (speed * 4294967296.0).to_u64()
+}
+
+/// The voice for a new sound: a free one, or the quietest that does not go round.
+fn Mixer.free_voice(mut m: Mixer) -> u64 {
+    let (best, least) = (VOICES, 1000000000.0f32)
+    for i in 0..VOICES {
+        let v = m.voices[i]
+        if !v.live { return i }
+        if v.key != 0 { continue }
+        let much = std.f32.max(v.to_left, v.to_right)
+        if much < least { best = i; least = much }
+    }
+    if best < VOICES { m.pushed = m.pushed + 1 }
+    best
+}
+
+/// A number that is a number: one place that is not ends all sound in the echo, so such a sound is left out.
+fn Cue.real(c: Cue) -> bool { c.x == c.x && c.y == c.y && c.z == c.z && c.loud == c.loud && c.pitch == c.pitch && c.muffle == c.muffle && std.f32.abs(c.x) + std.f32.abs(c.y) + std.f32.abs(c.z) < 1000000.0 }
+
+/// What the game wants now. Call it one time in each picture, before `fill`.
+pub fn Mixer.hear(mut m: Mixer, h: Hearing) {
+    // The room changes slowly too, as one walks from one into another.
+    let room = if h.room == h.room { std.f32.clamp(h.room, 0.0, 1.0) } else { 0.4 }
+    let wet = if h.wet == h.wet { std.f32.clamp(h.wet, 0.0, 1.0) } else { 0.3 }
+    m.to_feedback = m.feedback + (0.70 + 0.27 * room - m.feedback) * COMES
+    m.to_wet = m.wet + (wet - m.wet) * COMES
+    m.to_volume = if h.volume == h.volume { std.f32.clamp(h.volume, 0.0, 2.0) } else { 1.0 }
+    for i in 0..VOICES { m.voices[i].seen = false }
+    // A sound that the game moves goes there; a sound that began stays where it began. Both are heard from where the ear is now.
+    for i in 0..std.num.min(h.many_moves.to_u64(), MOVES) {
+        let c = h.moves[i]
+        if c.key == 0 || !c.real() { continue }
+        for k in 0..VOICES { if m.voices[k].live && m.voices[k].key == 0 && m.voices[k].follow == c.key { m.voices[k] = Track { x: c.x, y: c.y, z: c.z, muffle: std.f32.clamp(c.muffle, 0.0, 1.0), ..m.voices[k] } } }
+    }
+    for k in 0..VOICES {
+        let v = m.voices[k]
+        if !v.live || v.key != 0 || v.flat { continue }
+        let (l, r, highs, send) = m.aim(Cue { which: 0, key: 0, x: v.x, y: v.y, z: v.z, loud: v.loud, pitch: 1.0, muffle: v.muffle, flat: false }, h.ear)
+        m.voices[k] = Track { to_left: v.left + (l - v.left) * COMES, to_right: v.right + (r - v.right) * COMES, to_cut: v.cut + (filter_of(highs) - v.cut) * COMES, to_send: send, ..v }
+    }
+    for i in 0..std.num.min(h.many_loops.to_u64(), LOOPS) {
+        let c = h.loops[i]
+        if c.which == 0 || !c.real() { continue }
+        let clip = (c.which - 1).to_u64()
+        if clip >= m.bank.clips.len() || m.bank.clips[clip].many == 0 { continue }
+        let (l, r, highs, send) = m.aim(c, h.ear)
+        let found = VOICES
+        for k in 0..VOICES { if m.voices[k].live && m.voices[k].key == c.key && m.voices[k].clip == clip { found = k } }
+        if found == VOICES {
+            found = m.free_voice()
+            if found == VOICES { continue }
+            // It comes in softly, and each key begins at another place of the recording, so that two of the same do not sound as one.
+            let start = (c.key.to_u64() * 7919) % m.bank.clips[clip].many
+            m.voices[found] = Track { clip, key: c.key, live: true, seen: true, at: start << 32, step: m.step_of(m.bank.clips[clip], c.pitch), cut: filter_of(highs), to_cut: filter_of(highs), send, to_send: send, ..QUIET }
+        }
+        let v = m.voices[found]
+        // A round changes slowly: it comes in over about a tenth of a second, and it moves with no jump.
+        m.voices[found] = Track { seen: true, to_left: v.left + (l - v.left) * COMES, to_right: v.right + (r - v.right) * COMES, to_cut: v.cut + (filter_of(highs) - v.cut) * COMES, to_send: send, step: m.step_of(m.bank.clips[clip], c.pitch), ..v }
+    }
+    for i in 0..std.num.min(h.many_cues.to_u64(), CUES) {
+        let c = h.cues[i]
+        if c.which == 0 || !c.real() { continue }
+        let clip = (c.which - 1).to_u64()
+        if clip >= m.bank.clips.len() || m.bank.clips[clip].many == 0 { continue }
+        let k = m.free_voice()
+        if k == VOICES { continue }
+        let (l, r, highs, send) = m.aim(c, h.ear)
+        // A sound that begins is there at once, with no fade, so that a blow is sharp.
+        m.voices[k] = Track { clip, key: 0, live: true, seen: true, at: 0, step: m.step_of(m.bank.clips[clip], c.pitch), left: l, right: r, to_left: l, to_right: r, cut: filter_of(highs), to_cut: filter_of(highs), low_left: 0.0, low_right: 0.0, send, to_send: send, x: c.x, y: c.y, z: c.z, loud: std.f32.max(c.loud, 0.0), muffle: std.f32.clamp(c.muffle, 0.0, 1.0), flat: c.flat, follow: c.key }
+    }
+    // What goes round and was not named fades away, in about half a second.
+    for i in 0..VOICES { if m.voices[i].live && m.voices[i].key != 0 && !m.voices[i].seen { m.voices[i].to_left = m.voices[i].left * GOES; m.voices[i].to_right = m.voices[i].right * GOES } }
+}
+
+/// The sound of the next samples, left and right one after the other, over what was in `out`. The changes of `hear` go over this time with no step.
+pub fn Mixer.fill(mut m: Mixer, mut out: [i16]) {
+    let frames = out.len() / 2
+    if frames == 0 { return }
+    if m.mix.len() < frames * 3 { m.mix = std.Vec.filled<f32>(frames * 3, 0.0) }
+    for i in 0..frames * 3 { m.mix[i] = 0.0 }
+    let part = 1.0 / frames.to_f32()
+    for i in 0..VOICES {
+        let v = m.voices[i]
+        if !v.live { continue }
+        let clip = m.bank.clips[v.clip]
+        let (dl, dr, dc, ds) = ((v.to_left - v.left) * part, (v.to_right - v.right) * part, (v.to_cut - v.cut) * part, (v.to_send - v.send) * part)
+        let end = clip.many << 32
+        // A sound that the game keeps goes round, also when its recording was not made for it. One that only began ends, also when its recording could go round.
+        let round = v.key != 0
+        for f in 0..frames {
+            if v.at >= end {
+                if !round {
+                    v.live = false
+                    break
+                }
+                v.at = v.at % end
+            }
+            let n = (v.at >> 32)
+            let next = if n + 1 < clip.many { n + 1 } else if round { 0 } else { n }
+            let t = (v.at & 0xffffffff).to_f32() * PART
+            let (a, b) = if clip.two { (clip.from + n * 2, clip.from + next * 2) } else { (clip.from + n, clip.from + next) }
+            let sl = m.bank.samples[a].to_f32() + (m.bank.samples[b].to_f32() - m.bank.samples[a].to_f32()) * t
+            let sr = if clip.two { m.bank.samples[a + 1].to_f32() + (m.bank.samples[b + 1].to_f32() - m.bank.samples[a + 1].to_f32()) * t } else { sl }
+            v.low_left = v.low_left + (sl - v.low_left) * v.cut
+            v.low_right = v.low_right + (sr - v.low_right) * v.cut
+            m.mix[f * 3] = m.mix[f * 3] + v.low_left * v.left
+            m.mix[f * 3 + 1] = m.mix[f * 3 + 1] + v.low_right * v.right
+            m.mix[f * 3 + 2] = m.mix[f * 3 + 2] + (v.low_left * v.left + v.low_right * v.right) * v.send
+            v.left = v.left + dl
+            v.right = v.right + dr
+            v.cut = v.cut + dc
+            v.send = v.send + ds
+            v.at = v.at + v.step
+        }
+        v.left = v.to_left
+        v.right = v.to_right
+        v.cut = v.to_cut
+        v.send = v.to_send
+        // A round that faded out is over.
+        if v.key != 0 && !v.seen && v.left < 0.0005 && v.right < 0.0005 { v.live = false }
+        m.voices[i] = v
+    }
+    if m.wet > 0.0 || m.to_wet > 0.0 { m.echo(frames); m.echo_empty = false } else if !m.echo_empty {
+        // A room with no echo forgets its tail, so that an old one does not come back with the next echo.
+        for i in 0..m.combs.len() { m.combs[i] = 0.0 }
+        for i in 0..m.passes.len() { m.passes[i] = 0.0 }
+        m.comb_low = [0.0; 8]
+        m.echo_empty = true
+    }
+    m.wet = m.to_wet
+    m.feedback = m.to_feedback
+    // The limiter: what would go over the knee of `soft` is made quieter at once, and it comes back in about 150 ms. So a loud moment does not crush all else.
+    let (dv, peak) = ((m.to_volume - m.volume) * part, 0.0f32)
+    for f in 0..frames { peak = std.f32.max(peak, std.f32.max(std.f32.abs(m.mix[f * 3]), std.f32.abs(m.mix[f * 3 + 1]))) }
+    peak = peak * std.f32.max(m.volume, m.to_volume)
+    let target = if peak > LIMIT { LIMIT / peak } else { 1.0 }
+    let gain = std.f32.min(if target < m.gain { target } else { m.gain + (target - m.gain) * frames.to_f32() / 7200.0 }, 1.0)
+    // Down in a millisecond, so that the loud start of the filling is quieter too. Up over the whole filling.
+    let (from, ramp) = (m.gain, if gain < m.gain { std.num.min(ATTACK, frames) } else { frames })
+    for f in 0..frames {
+        let g = if f < ramp { from + (gain - from) * (f + 1).to_f32() / ramp.to_f32() } else { gain }
+        for side in 0u64..2 {
+            let value = m.mix[f * 3 + side] * m.volume * g + out[f * 2 + side].to_f32()
+            out[f * 2 + side] = soft(value)
+        }
+        m.volume = m.volume + dv
+    }
+    m.volume = m.to_volume
+    m.gain = gain
+}
+
+/// Over this the limiter takes the sound down: the knee of `soft`.
+const LIMIT: f32 = 24000.0
+/// Frames for the limiter to go down.
+const ATTACK: u64 = 48
+
+/// After this the sound fades out in the next filling: before a pause, so that it does not stop in the middle of a wave.
+pub fn Mixer.hush(mut m: Mixer) { m.to_volume = 0.0 }
+
+/// The sound comes back from silence, after a pause.
+pub fn Mixer.wake(mut m: Mixer) { m.volume = 0.0 }
+
+/// The echo of the room, from what each sound gave into it, onto both sides.
+fn Mixer.echo(mut m: Mixer, frames: u64) {
+    let (damp, dw, df) = (0.28f32, (m.to_wet - m.wet) / frames.to_f32(), (m.to_feedback - m.feedback) / frames.to_f32())
+    let (wet, feedback) = (m.wet, m.feedback)
+    for f in 0..frames {
+        let input = m.mix[f * 3 + 2] * 0.03
+        for side in 0u64..2 {
+            let sum: f32 = 0.0
+            for k in 0u64..4 {
+                let c = side * 4 + k
+                let at = m.comb_from[c] + m.comb_at[c]
+                let y = m.combs[at]
+                m.comb_low[c] = y * (1.0 - damp) + m.comb_low[c] * damp
+                m.combs[at] = input + m.comb_low[c] * feedback
+                m.comb_at[c] = if m.comb_at[c] + 1 == COMBS[c] { 0 } else { m.comb_at[c] + 1 }
+                sum = sum + y
+            }
+            for k in 0u64..2 {
+                let p = side * 2 + k
+                let at = m.pass_from[p] + m.pass_at[p]
+                let b = m.passes[at]
+                m.passes[at] = sum + b * 0.5
+                sum = b - sum
+                m.pass_at[p] = if m.pass_at[p] + 1 == PASSES[p] { 0 } else { m.pass_at[p] + 1 }
+            }
+            m.mix[f * 3 + side] = m.mix[f * 3 + side] + sum * wet
+        }
+        wet = wet + dw
+        feedback = feedback + df
+    }
+    // Very small numbers are slow on many processors: a silent echo becomes 0.
+    for c in 0u64..8 { if std.f32.abs(m.comb_low[c]) < 0.00001 { m.comb_low[c] = 0.0 } }
+}
+
+/// Loud sounds bend at the top, and nothing breaks at the edge.
+fn soft(value: f32) -> i16 {
+    let edge: f32 = 24000.0
+    let a = std.f32.abs(value)
+    if a <= edge { return value.to_i32().to_i16() }
+    let over = (a - edge) / (32767.0 - edge)
+    let bent = edge + (32767.0 - edge) * over / (1.0 + over)
+    (if value < 0.0 { -bent } else { bent }).to_i32().to_i16()
+}
+
+/// How many sounds play now, for the log.
+pub fn Mixer.playing(m: Mixer) -> u32 {
+    let n: u32 = 0
+    for i in 0..VOICES { if m.voices[i].live { n = n + 1 } }
+    n
+}

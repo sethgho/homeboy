@@ -1,0 +1,80 @@
+namespace sound
+
+/// How many times the wave goes up through the middle.
+fn turns(out: [i16]) -> u32 {
+    let count: u32 = 0
+    for i in 1..out.len() { if out[i - 1] <= 0 && out[i] > 0 { count = count + 1 } }
+    count
+}
+
+fn loudest(out: [i16]) -> i32 {
+    let most: i32 = 0
+    for i in 0..out.len() { most = std.num.max(most, std.num.max(out[i].to_i32(), 0 - out[i].to_i32())) }
+    most
+}
+
+test "a note has the right tone" {
+    let s = Sound.new()
+    let out = [0i16; 24000]
+    s.note(0, Shape.Square, 69, 1000, 100)
+    s.fill(mut out)
+    let heard = turns(out)
+    assert heard >= 438 && heard <= 441
+}
+
+test "a note fades and ends" {
+    let s = Sound.new()
+    let out = [0i16; 2400]
+    s.note(1, Shape.Triangle, 60, 200, 100)
+    assert s.busy(1) && !s.busy(0) && !s.busy(9)
+    s.fill(mut out)
+    let first = loudest(out)
+    s.fill(mut out)
+    assert first > 6000 && loudest(out) < first
+    assert !s.busy(1)
+    s.fill(mut out)
+    assert loudest(out) == 0
+}
+
+test "all voices at their loudest do not turn over" (key: u8) {
+    let s = Sound.new()
+    let out = [0i16; 2400]
+    s.note(0, Shape.Square, key.to_u32(), 500, 100)
+    s.note(1, Shape.Saw, key.to_u32() + 200, 500, 100)
+    s.slide(2, Shape.Thin, 119, key.to_u32(), 90, 100)
+    s.note(3, Shape.Noise, key.to_u32(), 500, 100)
+    s.play(1, 100)
+    let bang = [255u8; 1200]
+    s.fill(mut out)
+    s.mix(mut out, 1, bang)
+    assert loudest(out) <= 32768
+}
+
+test "a recording plays one time" {
+    let s = Sound.new()
+    let out = [0i16; 1000]
+    let bang = [228u8; 600]
+    s.play(7, 100)
+    s.fill(mut out)
+    s.mix(mut out, 7, bang)
+    assert out[0] == 20000 && out[999] == 20000
+    s.fill(mut out)
+    s.mix(mut out, 7, bang)
+    assert out[199] == 20000 && out[200] == 0
+    s.fill(mut out)
+    s.mix(mut out, 7, bang)
+    assert loudest(out) == 0
+}
+
+test "the number of samples does not matter" {
+    let a = Sound.new()
+    let b = Sound.new()
+    a.slide(0, Shape.Noise, 80, 40, 50, 80)
+    b.slide(0, Shape.Noise, 80, 40, 50, 80)
+    let whole = [0i16; 800]
+    let part = [0i16; 400]
+    a.fill(mut whole)
+    b.fill(mut part)
+    b.fill(mut part)
+    for i in 0..400 { assert whole[400 + i] == part[i] }
+}

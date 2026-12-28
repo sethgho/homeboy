@@ -1,0 +1,75 @@
+/// The labels of the cartridges, from `room/<GAME>.label` beside the shelf: bin/labels makes them. Each beat reads a piece of one, the nearest to the picked game first, and hands it to the graphics chip when it is whole. The painted menu takes only the colors out of them, at its start.
+/// A label is numbers of 32 bits: LABEL, the place of its color in `rack.COLORS`, how wide and how high, the block of its ASTC, how many levels, two that are 0, and then the levels.
+namespace menu
+
+const LABEL: u32 = 0x4c424c48
+const LABEL_AT_MOST: i64 = 0x100000
+const HEAD: u64 = 8
+/// Numbers that come from the card in one picture: 128 KB.
+const AT_A_TIME: u64 = 32768
+/// After the games of the shelf come the two portraits.
+const SECOND: u64 = shell.SLOTS
+const FIRST: u64 = shell.SLOTS + 1
+const NO_SLOT: u64 = 999
+
+struct Labels { done: [bool; 62], slot: u64, pieces: brick.Pieces }
+
+fn no_labels() -> Labels { Labels { done: [false; 62], slot: NO_SLOT, pieces: brick.no_pieces() } }
+
+fn Menu.label_file(m: Menu, slot: u64) -> brick.Name {
+    let name = m.own_file("/../room/")
+    if slot == SECOND { name.text("PLAYER-2") } else if slot == FIRST { name.text("PLAYER-1") } else { name.add(m.shelf[slot].file.stem()) }
+    name.text(".label")
+    name
+}
+
+/// The colors of all labels, at the start: then no cartridge changes its color later.
+fn Menu.learn_colors(mut m: Menu) needs { brick.Kernel } {
+    for i in 0..std.num.min(m.shelf.len(), SECOND) { m.learn_color(i) }
+}
+
+fn Menu.learn_color(mut m: Menu, slot: u64) needs { brick.Kernel } {
+    let head = brick.no_pieces()
+    if head.open(m.label_file(slot), LABEL_AT_MOST) && head.whole.len() > HEAD && head.more(HEAD) && head.whole[0] == LABEL { m.shell.tell_color(slot.to_u32(), head.whole[1]) }
+    head.close()
+}
+
+/// The next label to read: the nearest to the picked game, and the portraits after all of them, or before when a give is on the screen.
+fn Menu.next_label(m: Menu) -> u64 {
+    let best = NO_SLOT
+    let least: u32 = 0xffffffff
+    for i in 0..FIRST + 1 {
+        if m.labels.done[i] || (i < SECOND && i >= m.shelf.len()) { continue }
+        let far = if i < SECOND { m.shell.waits(i.to_u32()) } else if m.shell.phase() != 0 { 0 } else { 500 }
+        if best == NO_SLOT || far < least { least = far; best = i }
+    }
+    best
+}
+
+/// A game has another version, or a game is new: its label can be another one.
+fn Menu.forget_label(mut m: Menu, slot: u64) needs { brick.Kernel } {
+    if slot >= SECOND { return }
+    m.labels.done[slot] = false
+    if m.labels.slot == slot { m.labels.pieces.close(); m.labels.slot = NO_SLOT }
+}
+
+/// Reads a piece. Returns the slot of the label that is whole now, or `rack.NOBODY`.
+fn Menu.load_label(mut m: Menu) -> u32 needs { brick.Kernel } {
+    if m.labels.slot != NO_SLOT && m.labels.pieces.is_whole() { m.labels.pieces.close(); m.labels.slot = NO_SLOT }
+    if m.labels.slot == NO_SLOT {
+        let slot = m.next_label()
+        if slot == NO_SLOT { return rack.NOBODY }
+        m.labels.done[slot] = true
+        if !m.labels.pieces.open(m.label_file(slot), LABEL_AT_MOST) { return rack.NOBODY }
+        m.labels.slot = slot
+    }
+    let slot = m.labels.slot
+    if !m.labels.pieces.more(AT_A_TIME) {
+        m.labels.pieces.close()
+        m.labels.slot = NO_SLOT
+        return rack.NOBODY
+    }
+    if !m.labels.pieces.is_whole() || m.labels.pieces.whole.len() <= HEAD || m.labels.pieces.whole[0] != LABEL { return rack.NOBODY }
+    if slot < SECOND { m.shell.tell_color(slot.to_u32(), m.labels.pieces.whole[1]) }
+    if slot == SECOND { rack.TWO } else if slot == FIRST { rack.ONE } else { slot.to_u32() }
+}

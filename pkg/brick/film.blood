@@ -1,0 +1,103 @@
+/// A film is the picture of another machine: up to 512 by 256 dots, and new sixty times in a second. The lens says where it is on the screen and how large.
+/// A dot of the film is rarely a whole number of dots of the screen. So a dot of the screen that covers two of them gets a part of both, and all others stay sharp.
+namespace brick
+
+pub const FILM_LINE: u64 = 512
+pub const FILM: u64 = 131072
+/// Around the picture.
+const DARKNESS: u32 = 0xff000000
+
+@derive(Copy)
+pub struct Lens {
+    left: u64, top: u64, wide: u64, high: u64,
+    /// For each dot of the screen in the box: the first dot of the film that it covers, and how much of the next one, up to 256.
+    across: [u16; 1024], across_next: [u16; 1024],
+    down: [u16; 768], down_next: [u16; 768],
+}
+
+pub fn Lens.new() -> Lens { Lens { left: 0, top: 0, wide: 0, high: 0, across: [0; 1024], across_next: [0; 1024], down: [0; 768], down_next: [0; 768] } }
+
+/// Where dot `at` of `many` begins on a film with `film` dots, and its part of the next one.
+fn cover(at: u64, many: u64, film: u64) -> (u16, u16) {
+    let first = at * film / many
+    let last = ((at + 1) * film - 1) / many
+    if first == last || last >= film { return (first.to_u16(), 0) }
+    (first.to_u16(), (((at + 1) * film - last * many) * 256 / film).to_u16())
+}
+
+/// Shows the first `film_wide` by `film_high` dots of the film in the middle of the screen, `wide` by `high` dots large.
+pub fn Lens.set(mut l: Lens, film_wide: u64, film_high: u64, wide: u64, high: u64) {
+    l.wide = std.num.clamp(wide, 1, 1024)
+    l.high = std.num.clamp(high, 1, 768)
+    l.left = (1024 - l.wide) / 2
+    l.top = (768 - l.high) / 2
+    for x in 0..l.wide {
+        let (first, next) = cover(x, l.wide, std.num.clamp(film_wide, 1, FILM_LINE))
+        l.across[x] = first
+        l.across_next[x] = next
+    }
+    for y in 0..l.high {
+        let (first, next) = cover(y, l.high, std.num.clamp(film_high, 1, 256))
+        l.down[y] = first
+        l.down_next[y] = next
+    }
+}
+
+/// The lines of the film that a band shows, from the first one to before the last one.
+fn Lens.lines(l: Lens, number: u64) -> (u64, u64) {
+    let from = std.num.max(number * 8, l.top)
+    let to = std.num.min(number * 8 + 8, l.top + l.high)
+    if from >= to { return (0, 0) }
+    let last = to - 1 - l.top
+    (l.down[from - l.top].to_u64(), l.down[last].to_u64() + (if l.down_next[last] > 0 { 2 } else { 1 }))
+}
+
+fn blend(a: u32, b: u32, part: u32) -> u32 {
+    let rest = 256 - part
+    ((((a & 0xff00ff) * rest + (b & 0xff00ff) * part) >> 8) & 0xff00ff) | ((((a >> 8) & 0xff) * rest + ((b >> 8) & 0xff) * part) & 0xff00) | DARKNESS
+}
+
+/// One line of the film, as wide as the box.
+@inline(never) fn Lens.widen(l: Lens, line: [u32], mut out: [u32]) {
+    for x in 0..l.wide {
+        let at = l.across[x].to_u64()
+        let part = l.across_next[x].to_u32()
+        out[l.left + x] = if part == 0 { line[at] } else { blend(line[at], line[at + 1], part) }
+    }
+}
+
+fn Lens.band(l: Lens, film: [u32], number: u64, mut px: [u32]) {
+    // Two lines of the film wait here, the even ones and the odd ones.
+    let wide = [[DARKNESS; 1024]; 2]
+    let has = [0xffffu64; 2]
+    let black = std.simd.u32x8.splat(DARKNESS)
+    let odd = std.simd.u32x8.splat(0xff00ff)
+    for row in 0u64..8 {
+        let y = number * 8 + row
+        let to = row * 1024
+        if y < l.top || y >= l.top + l.high {
+            for i in 0..128 { std.simd.u32x8.store_slice(black, mut px, to + i * 8) }
+            continue
+        }
+        let first = l.down[y - l.top].to_u64()
+        let part = l.down_next[y - l.top].to_u32()
+        for line in first..first + (if part > 0 { 2 } else { 1 }) {
+            if has[line & 1] == line { continue }
+            has[line & 1] = line
+            l.widen(film[line * FILM_LINE..(line + 1) * FILM_LINE], mut wide[line & 1])
+        }
+        if part == 0 {
+            copy(wide[first & 1], mut px[to..to + 1024])
+            continue
+        }
+        let next_part = std.simd.u32x8.splat(part)
+        let first_part = std.simd.u32x8.splat(256 - part)
+        for i in 0..128 {
+            let a = std.simd.u32x8.load_slice(wide[first & 1], i * 8)
+            let b = std.simd.u32x8.load_slice(wide[(first + 1) & 1], i * 8)
+            let sides = (((a & odd) * first_part + (b & odd) * next_part) >> 8) & odd
+            let middle = (((a >> 8) & odd) * first_part + ((b >> 8) & odd) * next_part) & (odd << 8)
+            std.simd.u32x8.store_slice(sides | middle | black, mut px, to + i * 8)
+        }
+    }
+}

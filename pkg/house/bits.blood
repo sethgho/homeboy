@@ -1,0 +1,58 @@
+/// Bits of paper that fly away from something that happened: a catch, a crash, a coin.
+namespace house
+
+@repr(C) @derive(Copy)
+struct Bit {
+    /// Where it began in the world. Then `x` and `y` are dots from there, and else dots of the screen.
+    from: stage.Vec3, in_world: u32,
+    x: f32, y: f32, dx: f32, dy: f32, turn: f32, left: f32, ink: u32,
+}
+
+/// Up to 48 bits in the air. It is plain, so it can be a part of the state of a game.
+@repr(C) @derive(Copy)
+pub struct Bits { all: [Bit; 48], next: u32, dice: u32 }
+
+pub fn Bits.new() -> Bits { Bits { all: [Bit { from: stage.vec(0.0, 0.0, 0.0), in_world: 0, x: 0.0, y: 0.0, dx: 0.0, dy: 0.0, turn: 0.0, left: 0.0, ink: 0 }; 48], next: 0, dice: 1 } }
+
+@overflow(wrap) fn Bits.roll(mut b: Bits) -> f32 {
+    b.dice = b.dice * 1664525 + 1013904223
+    ((b.dice >> 16) % 1000).to_f32() / 1000.0
+}
+
+/// `count` bits fly from a place on the screen, `hard` dots in the first picture.
+pub fn Bits.burst(mut b: Bits, x: f32, y: f32, count: u32, hard: f32, ink: u32, other: u32) {
+    b.fly(stage.vec(0.0, 0.0, 0.0), 0, x, y, count, hard, ink, other)
+}
+
+/// The same from a place in the world, for `cart_step`, where there is no stage. The bits stay with that place when the eye moves.
+pub fn Bits.burst_at(mut b: Bits, from: stage.Vec3, count: u32, hard: f32, ink: u32, other: u32) {
+    b.fly(from, 1, 0.0, 0.0, count, hard, ink, other)
+}
+
+fn Bits.fly(mut b: Bits, from: stage.Vec3, in_world: u32, x: f32, y: f32, count: u32, hard: f32, ink: u32, other: u32) {
+    for i in 0..count {
+        let (sin, cos) = std.f32.sin_cos(b.roll() * 6.2831853)
+        let speed = hard * (0.35 + b.roll() * 0.65)
+        b.all[(b.next % 48).to_u64()] = Bit { from, in_world, x, y, dx: cos * speed, dy: sin * speed - hard * 0.5, turn: b.roll() * 6.0, left: 0.7 + b.roll() * 0.5, ink: if i % 2 == 0 { ink } else { other } }
+        b.next = (b.next + 1) % 48
+    }
+}
+
+/// One picture later.
+pub fn Bits.step(mut b: Bits) {
+    for i in 0..48 {
+        let p = b.all[i]
+        if p.left <= 0.0 { continue }
+        b.all[i] = Bit { from: p.from, in_world: p.in_world, x: p.x + p.dx, y: p.y + p.dy, dx: p.dx * 0.985, dy: p.dy + 0.55, turn: p.turn + 0.16, left: p.left - 0.0166, ink: p.ink }
+    }
+}
+
+pub fn Bits.show(b: Bits, mut st: stage.Stage) {
+    for p in b.all { if p.left > 0.0 {
+        let size = std.f32.min(p.left * 3.0, 1.0)
+        let (x, y, near) = if p.in_world == 0 { (0.0f32, 0.0f32, 1.0f32) } else { st.spot(p.from) }
+        // Behind the eye.
+        if near <= 0.0 { continue }
+        st.block(x + p.x - 11.0 * size, y + p.y - 7.0 * size, 22.0 * size, 14.0 * size, stage.with(p.ink).turned(p.turn))
+    } }
+}

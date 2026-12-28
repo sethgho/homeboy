@@ -1,0 +1,7 @@
+Package {
+    name: "shell"
+    version: "0.1.0"
+    caps: []
+    deps: [Dep { name: "pixels" }, Dep { name: "link" }, Dep { name: "sound" }, Dep { name: "stage" }, Dep { name: "house" }, Dep { name: "face" }, Dep { name: "rack" }, Dep { name: "players" }]
+    ffi: Ffi { symbols: ["shell_*"] }
+}

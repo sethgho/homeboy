@@ -1,0 +1,234 @@
+/// The look of the menu: loud flat inks on a dark aubergine ground with the dots of a print, wide plain bars, and tight capitals. All pages take their parts from here. docs/menu.md has the rules.
+namespace shell
+
+/// Words on something loud, and the loud plain words on the ground.
+const BLACK: u32 = 1
+const PAPER: u32 = 2
+/// The ink of this handheld and the one of the friend: the second player is cyan and the first one is pink.
+const MINE: u32 = 3
+const THEIRS: u32 = 4
+/// Something that lies on the ground: a key of the letters, a card.
+const DARK: u32 = 5
+const RED: u32 = 8
+/// Words on a page, the page itself, and what Homeboy says on it.
+const WORDS: u32 = 13
+const SHEET: u32 = 14
+const BUBBLE: u32 = 15
+/// The pictures of the games have sixteen inks each from here on, and eleven of them can be on the screen.
+const ICONS: u32 = 16
+const SEEN: u32 = 11
+const GROUND: u32 = 210
+const GOLD: u32 = 211
+/// The six loud inks, in the order of pkg/rack, and the same as a solid thing has them, with a dark and a light side.
+const LOUD: u32 = 212
+const PLASTIC: u32 = 220
+const CYAN: u32 = 212
+const PINK: u32 = 213
+const YELLOW: u32 = 214
+const MINT: u32 = 217
+
+const GROUND_COLOR: u32 = 0xff220c21
+const DEEP_COLOR: u32 = 0xff1e0b16
+/// The dots of the ground.
+const DOT_COLOR: u32 = 0xff3e2448
+
+/// The bar at the top ends here, and the one with the keys begins there. `KEYS_AT` is the middle of the keys.
+const TOP: f32 = 82.0
+const BAR: f32 = 710.0
+const KEYS_AT: f32 = 739.0
+
+/// The first handheld is the white one, and the second one the black one. `serial` in home.json says which machine has which number.
+fn is_second(me: u32) -> bool { me % 2 == 0 }
+
+/// Gives the stage its inks.
+pub fn Shell.dress(s: Shell, mut st: stage.Stage) {
+    house.dress(mut st)
+    st.zoom = 1000.0
+    st.paper = GROUND_COLOR
+    let (cyan, pink) = (rack.COLORS[rack.CYAN.to_u64()], rack.COLORS[rack.PINK.to_u64()])
+    let mint = rack.COLORS[rack.MINT.to_u64()]
+    st.flat_ink(BLACK, DEEP_COLOR)
+    st.flat_ink(PAPER, mint)
+    st.flat_ink(MINE, if is_second(s.link.me) { cyan } else { pink })
+    st.flat_ink(THEIRS, if is_second(s.link.me) { pink } else { cyan })
+    st.ink(DARK, 0xff220c21, 0xff3a1838, 0xff4e2750)
+    st.flat_ink(RED, 0xff3c48ff)
+    st.flat_ink(WORDS, mint)
+    st.ink(SHEET, DEEP_COLOR, 0xff2c112b, 0xff3a1838)
+    st.flat_ink(BUBBLE, 0xff4e2750)
+    // Only the last tones have the dots, so a light of 0.47 prints two small ones on each eight.
+    st.ink(GROUND, GROUND_COLOR, GROUND_COLOR, DOT_COLOR)
+    for i in 8u64..16 { st.inks_at(GROUND, i, DOT_COLOR) }
+    st.flat_ink(GOLD, 0xff51b6ef)
+    for i in 0u32..6 {
+        let color = rack.COLORS[i.to_u64()]
+        st.flat_ink(LOUD + i, color)
+        st.ink(PLASTIC + i, stage.mix(color, GROUND_COLOR, 5, 10), color, stage.mix(color, 0xffffffff, 5, 10))
+    }
+}
+
+/// The ground with its dots, from `top` to `bottom`.
+fn draw_dots_on(mut st: stage.Stage, top: f32, bottom: f32) { st.block(0.0, top, 1024.0, bottom - top, stage.with(GROUND).lit(0.475)) }
+
+/// Words with their middle at `x`, and words that end at `x`.
+fn words_mid(mut st: stage.Stage, f: stage.Font, x: f32, y: f32, size: f32, text: [u8], look: stage.Look) { st.words(f, x - f.wide(text, size) * 0.5, y, size, text, look) }
+fn words_to(mut st: stage.Stage, f: stage.Font, x: f32, y: f32, size: f32, text: [u8], look: stage.Look) { st.words(f, x - f.wide(text, size), y, size, text, look) }
+fn say(mut st: stage.Stage, f: stage.Font, x: f32, y: f32, size: f32, text: str, look: stage.Look) { st.words(f, x, y, size, stage.bytes(text), look) }
+
+/// Words that get smaller when `wide` is not enough for them. Returns how wide they are.
+fn words_in(mut st: stage.Stage, f: stage.Font, x: f32, y: f32, size: f32, wide: f32, text: [u8], look: stage.Look) -> f32 {
+    let full = f.wide(text, size)
+    let fits = if full > wide { size * wide / full } else { size }
+    st.words(f, x, y - (size - fits) * 0.3, fits, text, look)
+    std.f32.min(full, wide)
+}
+
+/// The capitals of a text: names and titles have no other letters.
+fn capitals(text: [u8]) -> [u8; 64] {
+    let out = [0u8; 64]
+    for i in 0..std.num.min(text.len(), 64) { out[i] = if text[i] >= 97 && text[i] <= 122 { text[i] - 32 } else { text[i] } }
+    out
+}
+
+/// The bar at the top: our name, whose handheld it is, the battery, and what is on: the tabs or the name of a page.
+fn Shell.draw_top(s: Shell, near: bool, mut st: stage.Stage) {
+    st.block(0.0, 0.0, 1024.0, TOP, stage.with(BLACK))
+    st.block(0.0, TOP, 1024.0, 3.0, stage.with(PAPER))
+    say(mut st, face.MARK, 28.0, 65.0, 60.0, "HOMEBOY", stage.with(PAPER))
+    // From the right: the battery, the sound when it is off, and who is here.
+    let x = s.draw_battery(mut st)
+    if s.desk.facts.quiet {
+        x -= 36.0
+        draw_quiet(mut st, x, 28.0, 26.0, PAPER)
+        x -= 16.0
+    }
+    let mine = players.LOUD[1 - players.other(s.link.me)]
+    let left = x - face.MONO.wide(stage.bytes(mine), 21.0)
+    say(mut st, face.MONO, left, 49.0, 21.0, mine, stage.with(MINE))
+    st.disc(left - 16.0, 42.0, 6.0, stage.with(MINE))
+    // The friend is near: his light is beside mine.
+    if near { st.disc(left - 32.0, 42.0, 6.0, stage.with(THEIRS)) }
+}
+
+/// Red under 15 percent. While it charges the bar is yellow. Returns where it begins.
+fn Shell.draw_battery(s: Shell, mut st: stage.Stage) -> f32 {
+    if s.battery == NO_BATTERY { return 996.0 }
+    let low = s.battery < 15 && !s.charges
+    let ink = if low { RED } else if s.charges { YELLOW } else { PAPER }
+    st.block(966.0, 34.0, 27.0, 16.0, stage.with(PAPER).edge(2.5))
+    st.block(993.0, 38.0, 3.0, 8.0, stage.with(PAPER))
+    st.block(970.0, 38.0, std.f32.max(19.0 * s.battery.to_f32() / 100.0, 2.0), 8.0, stage.with(ink))
+    let text = with_percent(s.battery)
+    let left = 958.0 - face.MONO.wide(text, 21.0)
+    st.words(face.MONO, left, 49.0, 21.0, text, stage.with(ink))
+    left - 26.0
+}
+
+fn with_percent(value: u32) -> [u8; 5] {
+    let out = [0u8; 5]
+    let number = number_of(value)
+    let at: u64 = 0
+    while at < 4 && number[at] != 0 { out[at] = number[at]; at += 1 }
+    out[at] = 37
+    out
+}
+
+/// The name of a page in the place of the tabs.
+fn draw_page_name(mut st: stage.Stage, name: str) {
+    let wide = face.HEAD.wide(stage.bytes(name), 34.0)
+    st.block(266.0, 15.0, wide + 36.0, 52.0, stage.with(YELLOW))
+    say(mut st, face.HEAD, 284.0, 53.0, 34.0, name, stage.with(BLACK))
+}
+
+/// What is behind a page: the ground, the bar at the top with the name of the page, and the bar for the keys.
+fn Shell.draw_ground(s: Shell, name: str, mut st: stage.Stage) {
+    draw_dots_on(mut st, TOP, BAR)
+    s.draw_top(s.link.near(s.now), mut st)
+    draw_page_name(mut st, name)
+    draw_bar(0.0, mut st)
+}
+
+/// The bar for the keys. `away` is how far it is below its place.
+fn draw_bar(away: f32, mut st: stage.Stage) { st.block(0.0, BAR + away, 1024.0, 768.0 - BAR, stage.with(PAPER)) }
+
+/// The ground of a picked row.
+fn draw_pick(x: f32, y: f32, wide: f32, high: f32, mut st: stage.Stage) { st.block(x, y, wide, high, stage.with(YELLOW)) }
+
+/// A dark block with the name of a button in it, and what it does. Returns where the next one begins. A key that does nothing now is weak.
+fn key_at(mut st: stage.Stage, x: f32, y: f32, letter: str, word: str, on: bool) -> f32 {
+    let strong = if on { 1.0 } else { 0.3 }
+    let wide = std.f32.max(face.MONO.wide(stage.bytes(letter), 20.0) + 14.0, 28.0)
+    st.block(x, y - 15.0, wide, 30.0, stage.with(BLACK).round(5.0).strong(strong))
+    say(mut st, face.MONO, x + (wide - face.MONO.wide(stage.bytes(letter), 20.0)) * 0.5, y + 7.0, 20.0, letter, stage.with(PAPER))
+    x + wide + key_word(mut st, x + wide, y, word, strong)
+}
+fn key(mut st: stage.Stage, x: f32, letter: str, word: str, on: bool) -> f32 { key_at(mut st, x, KEYS_AT, letter, word, on) }
+
+/// The word after a key, and how much room it takes.
+fn key_word(mut st: stage.Stage, x: f32, y: f32, word: str, strong: f32) -> f32 {
+    if word.len() == 0 { return 6.0 }
+    let text = capitals(stage.bytes(word))
+    st.words(face.MONO, x + 8.0, y + 7.0, 20.0, text, stage.with(BLACK).strong(strong))
+    8.0 + face.MONO.wide(text, 20.0) + 26.0
+}
+
+/// How much room a key takes, for the ones that stand at the right.
+fn room_of(letter: str, word: str) -> f32 { std.f32.max(face.MONO.wide(stage.bytes(letter), 20.0) + 14.0, 28.0) + 8.0 + face.MONO.wide(stage.bytes(word), 20.0) }
+
+/// As `key_at`, for a button that has an icon and no letter: MENU is 14, SELECT 15 and START 16.
+fn icon_key(mut st: stage.Stage, x: f32, y: f32, i: u64, word: str) -> f32 {
+    st.block(x, y - 15.0, 34.0, 30.0, stage.with(BLACK).round(5.0))
+    print_icon(mut st, i, x + 17.0, y, 1.45, stage.with(PAPER))
+    x + 34.0 + key_word(mut st, x + 34.0, y, word, 1.0)
+}
+
+/// As `key_at`, for a letter and a button with an icon that do the same.
+fn two_keys(mut st: stage.Stage, x: f32, y: f32, letter: str, i: u64, word: str) -> f32 {
+    let next = key_at(mut st, x, y, letter, "", true)
+    icon_key(mut st, next, y, i, word)
+}
+
+/// A and START go on.
+fn go_key(mut st: stage.Stage, x: f32, y: f32, word: str) -> f32 { two_keys(mut st, x, y, "A", 16, word) }
+
+/// The large words of a page that asks or tells one thing.
+fn draw_head(y: f32, words: str, mut st: stage.Stage) {
+    let text = capitals(stage.bytes(words))
+    let size = std.f32.min(56.0, 940.0 / std.f32.max(face.HEAD.wide(text, 1.0), 0.1))
+    words_mid(mut st, face.HEAD, 512.0, y + 44.0, size, text, stage.with(PAPER))
+}
+
+/// Two persons, each in his own ink: the friend can play along.
+fn draw_people(x: f32, y: f32, mut st: stage.Stage) {
+    for i in 0u32..2 {
+        let look = stage.with(if i == 0 { MINE } else { THEIRS })
+        st.disc(x + 9.0 + i.to_f32() * 22.0, y - 9.0, 6.0, look)
+        st.block(x + i.to_f32() * 22.0, y - 1.0, 18.0, 11.0, look.round(5.0))
+    }
+}
+
+/// A star, `size` from its middle to a point.
+fn draw_star(mut st: stage.Stage, x: f32, y: f32, size: f32, look: stage.Look) {
+    // Five long kites from the middle.
+    for i in 0u32..5 {
+        let turn = i.to_f32() * 1.2566371 - 1.5707963
+        for part in 0u32..5 {
+            let far = part.to_f32() / 5.0
+            let thick = size * (0.78 - far * 0.72)
+            st.block(x + std.f32.cos(turn) * size * (far + 0.1) - size * 0.11, y + std.f32.sin(turn) * size * (far + 0.1) - thick * 0.5, size * 0.22, thick, look.turned(turn))
+        }
+    }
+}
+
+fn number_of(value: u32) -> [u8; 4] {
+    let out = [0u8; 4]
+    let v = std.num.min(value, 999)
+    let at: u64 = 0
+    if v >= 100 { out[0] = 48 + (v / 100).to_u8(); at = 1 }
+    if v >= 10 { out[at] = 48 + (v / 10 % 10).to_u8(); at = at + 1 }
+    out[at] = 48 + (v % 10).to_u8()
+    out
+}
+
+/// As `number_of`, with a 0 in front of a small one.
+fn two_digits(value: u32) -> [u8; 4] { if value < 10 { [48, 48 + value.to_u8(), 0, 0] } else { number_of(value) } }

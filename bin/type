@@ -1,0 +1,55 @@
+#!/usr/bin/env python3
+"""bin/type: makes pkg/stage/type.blood, the letters of the engine, from the two fonts in pkg/stage/type.
+
+Each byte says how far a dot is from the edge of its letter: 128 is on the edge, more is inside. So one small drawing gives a sharp letter at each size.
+Run it only after a change of a font or of this file. The fonts have the SIL Open Font License, which is beside them."""
+from pathlib import Path
+import numpy as np
+from PIL import Image, ImageDraw, ImageFont
+
+HERE = Path(__file__).resolve().parent.parent / "pkg/stage"
+REACH, FINE = 6, 8  # how many dots an edge reaches, and how much larger we look at it
+FONTS = [("SIGN", "Bungee-Regular.ttf", 40), ("TEXT", "BarlowSemiCondensed-Bold.ttf", 36)]
+
+
+def glyph(font, code, em):
+    """The drawing of one letter, with its size, its place from the pen, and the step to the next one."""
+    box = font.getbbox(chr(code), anchor="ls")
+    step = font.getlength(chr(code)) / FINE
+    if box[2] <= box[0] or box[3] <= box[1]:
+        return b"", 0, 0, 0, 0, step
+    left, top = box[0] // FINE - REACH, box[1] // FINE - REACH
+    wide, high = -(-box[2] // FINE) + REACH - left, -(-box[3] // FINE) + REACH - top
+    edge = REACH * FINE
+    big = Image.new("L", (wide * FINE + 2 * edge, high * FINE + 2 * edge))
+    ImageDraw.Draw(big).text((edge - left * FINE, edge - top * FINE), chr(code), font=font, fill=255, anchor="ls")
+    full = np.asarray(big) > 127
+    y, x = np.mgrid[-edge:edge, -edge:edge] + 0.5
+    away = np.sqrt(x * x + y * y)
+    out = np.empty((high, wide), np.uint8)
+    for r in range(high):
+        for c in range(wide):
+            cy, cx = edge + r * FINE + FINE // 2, edge + c * FINE + FINE // 2
+            near = full[cy - edge:cy + edge, cx - edge:cx + edge]
+            inside = np.where(near, edge, away).min()
+            outside = np.where(near, away, edge).min()
+            here = bool(full[cy, cx])
+            far = (inside if here else -outside) / FINE
+            out[r, c] = np.clip(round(128 + far * 127 / REACH), 0, 255)
+    return out.tobytes(), wide, high, left, top, step
+
+
+lines = ["/// The letters of the engine. bin/type makes this file from the fonts in type/, which are under the SIL Open Font License.", "namespace stage", ""]
+dots, tables = b"", []
+for name, file, em in FONTS:
+    font = ImageFont.truetype(HERE / "type" / file, em * FINE)
+    rows = []
+    for code in range(32, 127):
+        data, wide, high, left, top, step = glyph(font, code, em)
+        rows.append(f"    Glyph {{ from: {len(dots)}, wide: {wide}, high: {high}, left: {left}.0, top: {top}.0, step: {step:.3f} }},")
+        dots += data
+    tables += [f"const {name}_EM: f32 = {em}.0", f"const {name}_GLYPHS: [Glyph; 95] = [", *rows, "]", ""]
+lines += tables + [f"const TYPE_DOTS: [u8; {len(dots)}] = ["]
+lines += ["    " + ",".join(map(str, dots[i:i + 40])) + "," for i in range(0, len(dots), 40)] + ["]", ""]
+(HERE / "type.blood").write_text("\n".join(lines))
+print(len(dots), "bytes")

@@ -1,0 +1,82 @@
+namespace scene
+
+test "a full scene says what it lost" {
+    let s = Scene.new()
+    let at = stage.Place.at(1.0, 0.0, 2.0)
+    for i in 0u32..130 { s.put(i, at) }
+    assert s.many_sets == 128 && s.lost == 2
+    for i in 0u32..9 { s.put_body(Body.two(i, at, STILL, STILL)) }
+    assert s.many_bodies == 8 && s.lost == 3
+}
+
+test "a new picture is empty and keeps the pace" {
+    let s = Scene.new()
+    s.pace = THIRTY
+    s.put(1, stage.Place.at(0.0, 0.0, 0.0))
+    s.lamp.on = true
+    s.clear()
+    assert s.many_sets == 0 && !s.lamp.on && s.beats() == 2
+    s.pace = 7
+    assert s.beats() == 1
+}
+
+test "a scene is one that the chip can draw, whatever a game wrote" {
+    let s = Scene.new()
+    let at = stage.Place.at(0.0, 0.0, 0.0)
+    s.close()
+    assert s.lamp.full > s.lamp.none && s.lamp.to.dot(s.lamp.to) > 0.9
+    let red = stage.vec(9.0, 0.0, 0.0)
+    s.lamp = Lamp { on: false, at: red, to: red, color: red, full: 0.7, none: 0.4, dust: 1.0, held: 0 }
+    s.close()
+    assert s.lamp.color.x == 0.0 && s.lamp.dust == 0.0
+    s.lamp = Lamp { on: true, at: red, to: NOWHERE, color: red, full: 0.5, none: 0.5, dust: 1.0, held: 0 }
+    let zero: f32 = 0.0
+    s.put_body(Body.two(0, at, Move { clip: 0, time: 1.0 / zero, much: 3.0 }, Move { clip: 1, time: zero / zero, much: 1.0 }))
+    s.put_body(Body.two(0, at, Move { clip: 0, time: 1.0, much: zero / zero }, STILL))
+    s.many_sets = 4000
+    s.close()
+    assert s.lamp.full - s.lamp.none > 0.0005 && s.lamp.to.y == 1.0 && s.lamp.color.x == 9.0
+    assert s.bodies[0].moves[0].time == LONGEST && s.bodies[0].moves[0].much == 0.75 && s.bodies[0].moves[1].time == 0.0 && s.many_sets == 128
+    assert s.bodies[1].moves[0].much == 1.0
+    s.many_bodies = 4000
+    s.close()
+    assert s.many_bodies == 8
+}
+
+test "a cell that one sees is a bit, and a number that is too large is none" {
+    let s = Scene.new()
+    s.see(0); s.see(33); s.see(4095); s.see(4096)
+    assert s.sees(0) && s.sees(33) && s.sees(4095) && !s.sees(1) && !s.sees(4096)
+    s.clear()
+    assert !s.sees(33)
+}
+
+test "at most three impact frames come in a second, and one that stands is one" {
+    let f = new_flashes()
+    // One that lasts six pictures.
+    for _ in 0..6 { assert f.pass(1, 1) == 1 }
+    assert f.pass(0, 1) == 0
+    // A game that flashes in every second picture for ten seconds.
+    let g = new_flashes()
+    let shown = [0u32; 600]
+    for i in 0u32..600 { shown[i.to_u64()] = g.pass(if i % 2 == 0 { 1 + (i / 2) % 2 } else { 0 }, 1) }
+    for from in 0..541 {
+        let many: u32 = 0
+        for i in from..from + 60 { if shown[i] != 0 && (i == 0 || shown[i - 1] != shown[i]) { many += 1 } }
+        assert many <= 3
+    }
+    // The same at 30 pictures in a second: a picture is two beats long.
+    let h = new_flashes()
+    let all: u32 = 0
+    for i in 0u32..300 { if h.pass(i % 2, 2) != 0 { all += 1 } }
+    assert all >= 27 && all <= 30
+}
+
+test "hard dots and impact frames keep to what the chip can do" {
+    let s = Scene.new()
+    assert s.chunk == 0 && s.stark == 0
+    s.chunk = 90
+    s.stark = 7
+    s.close()
+    assert s.chunk == 8 && s.stark == 0
+}

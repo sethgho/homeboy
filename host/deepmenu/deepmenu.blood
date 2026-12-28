@@ -1,0 +1,137 @@
+/// The new menu on the graphics chip: host/menu, with its pages and its cartridges drawn by pkg/chip. A page that the chip cannot draw, and a page over a game, the menu paints itself.
+/// `room <number of this handheld> <folder for what the games keep> <folder of the shelf> <cart>...`, as the painted menu. It ends as that one does, and with 5 when the chip or its driver does not open: device/run.sh then takes the painted menu.
+namespace deepmenu
+
+const NO_CHIP: i32 = 5
+/// One beat of the panel, in microseconds.
+const BEAT_US: i64 = 16667
+
+/// What the chip has: the driver, the picture of the menu, and whether its picture went out one time.
+struct Room { d: chip.Driver, shelf: chip.Shelf, shown: bool, broken: bool }
+
+/// One picture of the menu. It says to the menu what came of it: `menu.PAINTED` for a picture that the menu paints itself.
+fn picture(mut r: Room, mut times: Times, seen: menu.Seen, label: [u32], st: stage.Stage, art: [u8]) -> menu.Went needs { brick.Kernel, chip.Egl, chip.Gl, std.sys.Stdio } {
+    if label.len() > 0 && !r.shelf.take_label(seen.label, label) { brick.say("a label that the chip does not take, for slot ${seen.label}") }
+    if r.broken || !chip.can_draw(st) {
+        r.shelf.forget()
+        went_out(mut r)
+        return menu.Went { did: menu.PAINTED, told_at: 0 }
+    }
+    let from = brick.now_us()
+    // Nothing changed: the panel keeps what it has, and the menu waits for the next beat.
+    if !r.shelf.paint(seen.rack, st, art) {
+        times.rested += 1
+        return menu.Went { did: menu.KEPT, told_at: brick.now_us() }
+    }
+    let painted = brick.now_us()
+    let after_rest = times.on && times.rested >= 10
+    // The beats that kept their picture are no part of the gap since the last picture.
+    let kept = times.rested
+    times.rested = 0
+    // For the times of the first picture after a rest, and of each with HOMEBOY_ROOM_TIMES=finish: the chip ends that picture before it goes out, so we know when it ended.
+    if after_rest || times.finish { chip.finish() }
+    let done = brick.now_us()
+    if times.finish { times.chip_most = std.num.max(times.chip_most, done - painted); times.chip_all += done - painted }
+    if !r.d.show() {
+        brick.say("no picture of the menu went out: the menu paints itself from now on")
+        tell("painted did not show")
+        r.broken = true
+        return menu.Went { did: menu.PAINTED, told_at: 0 }
+    }
+    let out = brick.now_us()
+    went_out(mut r)
+    if after_rest { brick.say("after a rest, in us: buttons read at ${seen.pad_at}, to the chip at $from, last call at $painted, chip ended at $done, out at $out") }
+    times.late(seen, r.shelf.marks(), from, painted, out, kept)
+    times.count(seen.rack.many, from, painted, out)
+    menu.Went { did: menu.WENT_OUT, told_at: painted }
+}
+
+/// The file that says that the first picture went out: device/run.sh waits for it.
+fn went_out(mut r: Room) needs { brick.Kernel } {
+    if r.shown { return }
+    r.shown = true
+    put_line("/tmp/homeboy-shown", "1")
+    tell("chip")
+}
+
+/// With HOMEBOY_ROOM_TIMES set, a line each second on what the pictures of the chip took: to tell the chip and to show. The cost line of the menu does not have that time.
+/// And a line with the times of the first picture after a rest: `rested` counts the beats with no new picture.
+/// And a line for each late picture: `out` is when the last picture went out.
+struct Times { on: bool, finish: bool, chip_most: i64, chip_all: i64, since: i64, pictures: u32, paint_most: i64, show_most: i64, slow: u32, rested: u32, out: i64 }
+
+/// A picture is late when more than a beat and a half lies between it and the last one, less the `kept` beats between them that kept their picture. After a long rest that is no motion, so only pictures that follow each other count.
+fn Times.late(mut t: Times, seen: menu.Seen, marks: u64, from: i64, painted: i64, out: i64, kept: u32) needs { brick.Kernel, std.sys.Stdio } {
+    let whole = out - t.out
+    let gap = whole - kept.to_i64() * BEAT_US
+    let last = t.out
+    t.out = out
+    if !t.on || gap < 25000 || whole > 200000 { return }
+    brick.say("late: ${gap / 100} tenths ms after the last one, ${marks} marks, ${seen.rack.many} cartridges; before the chip ${(from - last) / 100} (shell ${seen.parts[0] / 100}, card ${seen.parts[1] / 100}, signs ${seen.parts[2] / 100}), tell ${(painted - from) / 100}, show ${(out - painted) / 100}")
+}
+
+fn Times.count(mut t: Times, carts: u64, from: i64, painted: i64, shown: i64) needs { brick.Kernel, std.sys.Stdio } {
+    if !t.on { return }
+    t.pictures += 1
+    t.paint_most = std.num.max(t.paint_most, painted - from)
+    t.show_most = std.num.max(t.show_most, shown - painted)
+    if shown - from > 16600 { t.slow += 1 }
+    if shown - t.since < 1000000 { return }
+    brick.say("times: ${t.pictures} pictures, ${t.slow} over a beat, tell at most ${t.paint_most / 100} tenths ms, show at most ${t.show_most / 100}, ${carts} cartridges")
+    if t.finish { brick.say("chip: at most ${t.chip_most / 100} tenths ms, ${t.chip_all / 100 / t.pictures.to_i64()} in the mean") }
+    t.chip_most = 0
+    t.chip_all = 0
+    t.since = shown
+    t.pictures = 0
+    t.paint_most = 0
+    t.show_most = 0
+    t.slow = 0
+}
+
+/// What the menu shows now, for the health looks of the crib: `chip`, or `painted` and why. device/run.sh writes the same file.
+fn tell(words: str) needs { brick.Kernel } { put_line("/tmp/homeboy-hall", words) }
+
+/// A new file with one line.
+fn put_line(path: str, words: str) needs { brick.Kernel } {
+    let name = brick.Name.new()
+    name.text(path)
+    let line: Vec<u8> = []
+    for i in 0..words.len() { line.push(words.byte(i)) }
+    line.push(10)
+    let _ = brick.write_file(name, line.view_of(), 420)
+}
+
+fn run(number: u32, kept: str, shelf: str) -> i32 needs { brick.Kernel, brick.Page, chip.Egl, chip.Gl, chip.Memory, std.sys.Env, std.sys.Stdio, std.tasks.Tasks } {
+    // HOMEBOY_CHIP_LOOKS: how many looks for each dot, for measures.
+    let looks = match std.sys.Env.var("HOMEBOY_CHIP_LOOKS") { .Some(v) => (std.num.parse_u64(v) ?? 2).to_i32(), .None => 2 }
+    let d = chip.Driver.open(true, looks, 1024, 768)
+    if !d.works() { brick.say("no driver for the chip"); tell("painted did not open"); return NO_CHIP }
+    let s = chip.open_shelf(!d.is_handheld(), 4)
+    if !s.works { brick.say("the chip cannot draw the menu"); tell("painted did not open"); d.close(); return NO_CHIP }
+    // For measures: HOMEBOY_CHIP_LEAVE is a number with the parts of the picture to leave out, as Shelf.leave_out has them.
+    match std.sys.Env.var("HOMEBOY_CHIP_LEAVE") { .Some(v) => s.leave_out((std.num.parse_u64(v) ?? 0).to_u32()), .None => {} }
+    d.pace(1)
+    let r = Room { d, shelf: s, shown: false, broken: false }
+    let finish = match std.sys.Env.var("HOMEBOY_ROOM_TIMES") { .Some(v) => v == "finish", .None => false }
+    let times = Times { on: std.sys.Env.var("HOMEBOY_ROOM_TIMES") is .Some(_), finish, chip_most: 0, chip_all: 0, since: 0, pictures: 0, paint_most: 0, show_most: 0, slow: 0, rested: 0, out: 0 }
+    let code = menu.run(number, kept, shelf, true) { seen, label, st, art => picture(mut r, mut times, seen, label, st, art) }
+    d.close()
+    code
+}
+
+/// The other end of `brick.Page`.
+@export("brick_put") pub fn put(px: [u32], mut page: [u32]) { brick.put(px, mut page) }
+
+pub fn main() needs { std.sys.Stdio, std.sys.Env } {
+    let args = std.os.args()
+    provide { brick.Kernel, brick.Page, std.tasks.PoolTasks, chip.Egl, chip.Gl, chip.Memory } {
+        // The chip takes a second or more to open. A signal in that time must wait, and not end the program.
+        brick.hold_calls()
+        let nothing = [0u32; 1]
+        put([], mut nothing)
+        let code: i32 = 1
+        if args.len() < 3 || args[0].len() == 0 { brick.say("usage: room <number> <kept> <shelf> <cart>...") } else {
+            code = run((args[0].byte(0) - 48).to_u32(), args[1], args[2])
+        }
+        brick.leave(code)
+    }
+}

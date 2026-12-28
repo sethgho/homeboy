@@ -1,0 +1,56 @@
+#!/usr/bin/env python3
+"""bin/retro [--two] GAME TITLE [PICTURE]: makes a cart of a game of an old machine, build/retro/TITLE.run, for `bin/crib put`. GAME is its file (.nes .sfc .smc .md .gen .smd .sms .gg .gb .gbc .gba), and a zip with one such file is good too. PICTURE goes on its label.
+With --two the shelf asks if the friend plays along, each on his own handheld: for a game where two play. The one of handheld 1 is player 1.
+The cart has the game, then what sort it is, then the label. So it goes on the shelf and through the air as every cart, and the system has the machine that plays it: bin/cores."""
+import re, struct, sys, zipfile
+from pathlib import Path
+
+NAMES = {"nes": "NES", "sfc": "Super Nintendo", "smc": "Super Nintendo", "md": "Genesis", "gen": "Genesis", "smd": "Genesis", "sms": "Master System", "gg": "Game Gear", "gb": "Game Boy", "gbc": "Game Boy Color", "gba": "Game Boy Advance"}
+people = 2 if "--two" in sys.argv else 1
+if people == 2:
+    sys.argv.remove("--two")
+if len(sys.argv) not in (3, 4):
+    sys.exit(__doc__)
+path, title = Path(sys.argv[1]), sys.argv[2]
+out = Path(__file__).resolve().parent.parent / "build/retro" / f"{title.replace(' ', '')}.run"
+if not re.fullmatch(r"[A-Z0-9][A-Z0-9 -]{0,15}", title):
+    sys.exit("the title has 1 to 16 capitals, digits, spaces and lines")
+name, game = path.name, path.read_bytes() if path.suffix.lower() != ".zip" else b""
+if path.suffix.lower() == ".zip":
+    with zipfile.ZipFile(path) as pack:
+        inside = [n for n in pack.namelist() if n.rsplit(".", 1)[-1].lower() in NAMES]
+        if len(inside) != 1:
+            sys.exit(f"{path.name}: {len(inside)} games in it, and it must be one")
+        name, game = inside[0], pack.read(inside[0])
+sort = name.rsplit(".", 1)[-1].lower()
+if sort not in NAMES:
+    sys.exit(f"{name}: no core for .{sort}")
+# A dump of a Super Nintendo game can have 512 bytes of the copy machine in front.
+if sort in ("sfc", "smc") and len(game) % 1024 == 512:
+    game = game[512:]
+# An .smd has a head of 512 bytes, and in each block of 16 KB the odd bytes come first and then the even ones.
+if sort == "smd":
+    turned, sort = bytearray(), "md"
+    if len(game) % 16384 == 512:
+        game = game[512:]
+        for at in range(0, len(game), 16384):
+            block = game[at:at + 16384]
+            half = len(block) // 2
+            both = bytearray(len(block))
+            both[1::2], both[0::2] = block[:half], block[half:]
+            turned += both
+        game = bytes(turned)
+picture = bytes(576)
+if len(sys.argv) == 4:
+    # 32 by 32 with 15 colors, from the middle of the picture. bin/label has the shape of it.
+    from PIL import Image, ImageOps
+    few = ImageOps.fit(Image.open(sys.argv[3]).convert("RGB"), (32, 32), Image.LANCZOS).quantize(15, method=Image.Quantize.MEDIANCUT, dither=Image.Dither.NONE)
+    dots, flat = [dot + 1 for dot in few.tobytes()], few.getpalette()[:45] + [0] * 45
+    colors = [0] + [0xFF000000 | flat[i * 3 + 2] << 16 | flat[i * 3 + 1] << 8 | flat[i * 3] for i in range(15)]
+    picture = bytes(dots[i] | dots[i + 1] << 4 for i in range(0, 1024, 2)) + struct.pack("<16I", *colors)
+label = title.encode().ljust(16, b"\0") + picture + struct.pack("<2H", 1, people) + NAMES[sort].encode().ljust(60, b"\0") + b"HBCART03"
+assert len(label) == 664
+out.parent.mkdir(parents=True, exist_ok=True)
+out.write_bytes(game + sort.encode().ljust(8, b"\0") + struct.pack("<Q", len(game)) + b"HBRETRO1" + label)
+out.chmod(0o755)
+print(f"{out}: {title}, {NAMES[sort]}, {out.stat().st_size} bytes")

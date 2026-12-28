@@ -1,0 +1,173 @@
+/// The flat things of a stage, drawn by the chip: each mark is one face, and its dots come out of the formulas of pkg/stage/band.blood in glsl/flat.frag.glsl. So a page costs the processor nothing to paint, and it is smooth at each picture.
+/// Blocks, discs, lines, letters and drawings. A page with more than that is for the painter: `can_draw`.
+/// First the inside of each block that covers its dots wholly goes in, with no blend and with its depth: then the chip shades no dot twice under it. The depth of a mark comes from its place in the stage, and the cartridges are between the marks under and over them. Then the rest of each mark goes in its order, with the blend, a program for each kind.
+namespace chip
+
+/// As many as a stage has.
+const FLAT_MARKS: i32 = 2048
+/// A line of a picture of bytes: the dots of the letters and the art.
+const BYTE_LINE: u64 = 4096
+
+/// A program for one kind of mark, and its places.
+@derive(Copy)
+struct Kind { program: u32, first: i32, grain: i32, split: i32 }
+
+pub struct Flat {
+    /// Blocks, letters, drawings, and the inside of blocks.
+    kinds: [Kind; 4],
+    /// The pictures: the numbers of the marks, the tones of the inks, the letters of the engine, and the art.
+    marks: u32, inks: u32, type_dots: u32, art: u32,
+    art_size: u64,
+    numbers: Vec<f32>,
+    tones: Vec<u32>,
+    /// How many marks are in the picture of the marks now.
+    many: u64,
+    /// On this computer the chip draws into a frame of our own, and `take` reads it.
+    canvas: u32, flat_canvas: u32,
+    pub works: bool,
+}
+
+/// Can the chip draw all of this page? GLOW, STACK, solid things, fields, the ground, sparks and a mark `over` another are for the painter.
+pub fn can_draw(st: stage.Stage) -> bool { st.flat_only() }
+
+/// `own`: draw into a frame of our own, with `looks` for each dot, as on this computer, where nobody sees a window.
+pub fn open_flat(own: bool, looks: i32) -> Flat needs { Gl, Memory, std.sys.Stdio } {
+    let f = Flat { kinds: [Kind { program: 0, first: -1, grain: -1, split: -1 }; 4], marks: 0, inks: 0, type_dots: 0, art: 0, art_size: 0, numbers: std.Vec.filled<f32>(FLAT_MARKS.to_u64() * stage.CHIP_NUMBERS, 0.0), tones: std.Vec.filled<u32>(4096, 0), many: 0, canvas: 0, flat_canvas: 0, works: false }
+    for k in 0u64..4 {
+        let steps = if k == 3 { "#define KIND 0\n#define INNER 1\n" } else { "#define KIND ${k}\n#define INNER 0\n" }
+        let program = build(steps, FLAT_VERT, FLAT_FRAG)
+        if program == 0 { return f }
+        f.kinds[k] = Kind { program, first: Gl.place(program, c"first"), grain: Gl.place(program, c"grain"), split: Gl.place(program, c"split") }
+        Gl.use_program(program)
+        for (name, unit) in [(c"inks", 0i32), (c"type_dots", 1), (c"art_dots", 2), (c"marks", 3)] { Gl.set_int(Gl.place(program, name), unit) }
+    }
+    f.marks = picture(0x0de1, true, false, false)
+    Gl.picture(0x0de1, 0, 0x8814, 7, FLAT_MARKS, 0, 0x1908, 0x1406, 0)
+    f.inks = picture(0x0de1, true, false, false)
+    Gl.picture(0x0de1, 0, 0x8058, 16, 256, 0, 0x1908, 0x1401, 0)
+    f.type_dots = bytes_picture(stage.type_dots())
+    if own { f.flat_canvas = own_frame(0, 1024, 768); f.canvas = own_frame(looks, 1024, 768) }
+    f.works = Gl.error() == 0
+    f
+}
+
+/// A picture of bytes, BYTE_LINE in a line.
+fn bytes_picture(bytes: [u8]) -> u32 needs { Gl } {
+    let id = picture(0x0de1, true, false, false)
+    let lines = (bytes.len() + BYTE_LINE - 1) / BYTE_LINE
+    Gl.picture(0x0de1, 0, 0x8229, BYTE_LINE.to_i32(), std.num.max(lines, 1).to_i32(), 0, 0x1903, 0x1401, 0)
+    Gl.store_how(0x0cf5, 1)
+    let whole = bytes.len() / BYTE_LINE
+    if whole > 0 { Gl.part_of_bytes(0x0de1, 0, 0, 0, BYTE_LINE.to_i32(), whole.to_i32(), 0x1903, 0x1401, bytes[0..whole * BYTE_LINE]) }
+    let rest = bytes.len() - whole * BYTE_LINE
+    if rest > 0 { Gl.part_of_bytes(0x0de1, 0, 0, whole.to_i32(), rest.to_i32(), 1, 0x1903, 0x1401, bytes[whole * BYTE_LINE..bytes.len()]) }
+    Gl.store_how(0x0cf5, 4)
+    id
+}
+
+/// The art of the program: the drawings, and the letters of its own. Call it again only when the art changed.
+pub fn Flat.use_art(mut f: Flat, art: [u8]) needs { Gl } {
+    if f.art != 0 { Gl.drop_pictures(1, [f.art]) }
+    f.art = bytes_picture(art)
+    f.art_size = art.len()
+}
+
+/// The numbers of the marks and the inks of a stage, for the next `begin`. Returns their sum, which is the same when the stage is.
+pub fn Flat.prepare(mut f: Flat, st: stage.Stage) -> u64 {
+    f.many = st.chip_marks(mut f.numbers)
+    st.chip_inks(mut f.tones)
+    let sum = fold(fold(0, f.many), st.paper.to_u64() | (std.f32.to_bits(st.grain).to_u64() << 32))
+    for i in 0..f.many * stage.CHIP_NUMBERS { sum = fold(sum, std.f32.to_bits(f.numbers[i]).to_u64()) }
+    for tone in f.tones { sum = fold(sum, tone.to_u64()) }
+    fold(sum, st.split_at.to_u64())
+}
+
+@inline(always) @overflow(wrap) fn fold(sum: u64, n: u64) -> u64 {
+    let next = (sum ^ n) * 0x9e3779b97f4a7c15
+    next ^ (next >> 29)
+}
+
+/// The start of a picture: the frame, the paper of the stage, and the marks and inks of `prepare` for the chip.
+pub fn Flat.begin(mut f: Flat, st: stage.Stage) needs { Gl } {
+    Gl.bind_frame(0x8d40, f.canvas)
+    Gl.area(0, 0, 1024, 768)
+    let p = st.paper
+    Gl.clear_color((p & 255).to_f32() / 255.0, ((p >> 8) & 255).to_f32() / 255.0, ((p >> 16) & 255).to_f32() / 255.0, 1.0)
+    Gl.clear(0x4500)
+    Gl.unit(0x84c3)
+    Gl.bind_picture(0x0de1, f.marks)
+    if f.many > 0 { Gl.part_of_numbers(0x0de1, 0, 0, 0, 7, f.many.to_i32(), 0x1908, 0x1406, f.numbers.view_of()[0..f.many * stage.CHIP_NUMBERS]) }
+    Gl.unit(0x84c0)
+    Gl.bind_picture(0x0de1, f.inks)
+    Gl.part_of(0x0de1, 0, 0, 0, 16, 256, 0x1908, 0x1401, f.tones)
+}
+
+fn Flat.bind(f: Flat, k: Kind, st: stage.Stage) needs { Gl } {
+    Gl.use_program(k.program)
+    Gl.set_one(k.grain, st.grain)
+    Gl.set_int(k.split, st.split_at.to_i32())
+    for (unit, id) in [(0u32, f.inks), (1, f.type_dots), (2, f.art), (3, f.marks)] {
+        Gl.unit(0x84c0 + unit)
+        Gl.bind_picture(0x0de1, id)
+    }
+    Gl.bind_list(0)
+}
+
+/// The inside of the blocks that cover it wholly, of all marks: no blend, and the depth goes in.
+pub fn Flat.draw_inside(f: Flat, st: stage.Stage) needs { Gl } {
+    if f.many == 0 { return }
+    Gl.off(0x0be2)
+    Gl.on(0x0b71)
+    Gl.nearer(0x0201)
+    Gl.unwritten(1)
+    let k = f.kinds[3]
+    f.bind(k, st)
+    Gl.set_int(k.first, 0)
+    Gl.draw_many(5, 0, 4, f.many.to_i32())
+}
+
+/// Draws the marks from `from` up to `to`, in their order, with the blend, after `draw_inside`. Each row of marks of one kind is one call.
+pub fn Flat.draw(f: Flat, st: stage.Stage, from: u64, to: u64) needs { Gl } {
+    let last = std.num.min(to, f.many)
+    if from >= last { return }
+    Gl.on(0x0b71)
+    Gl.nearer(0x0201)
+    Gl.unwritten(0)
+    Gl.on(0x0be2)
+    Gl.mix(0x0302, 0x0303)
+    let at = from
+    let was: u64 = 9
+    while at < last {
+        let kind = std.num.min(f.numbers[at * stage.CHIP_NUMBERS + 7].to_u64(), 2)
+        let end = at + 1
+        while end < last && std.num.min(f.numbers[end * stage.CHIP_NUMBERS + 7].to_u64(), 2) == kind { end += 1 }
+        let k = f.kinds[kind]
+        if kind != was { f.bind(k, st); was = kind }
+        Gl.set_int(k.first, at.to_i32())
+        Gl.draw_many(5, 0, 4, (end - at).to_i32())
+        at = end
+    }
+    Gl.off(0x0be2)
+    Gl.unwritten(1)
+}
+
+/// The end of a picture on the panel: its depth is of no use after it, so the chip need not keep it.
+pub fn Flat.end(f: Flat) needs { Gl } { if f.canvas == 0 { Gl.forget(0x8d40, 2, [0x1801, 0x1802]) } }
+
+/// How many marks the stage gave in this picture.
+pub fn Flat.marks(f: Flat) -> u64 { f.many }
+
+/// The picture as it is on the screen, line by line from the top, red in the lowest byte: only with a frame of our own.
+pub fn Flat.take(f: Flat) -> Vec<u32> needs { Gl } {
+    if f.canvas != 0 {
+        Gl.bind_frame(0x8ca8, f.canvas)
+        Gl.bind_frame(0x8ca9, f.flat_canvas)
+        Gl.copy(0, 0, 1024, 768, 0, 0, 1024, 768, 0x4000, 0x2600)
+        Gl.bind_frame(0x8d40, f.flat_canvas)
+    }
+    let dots = std.Vec.filled<u8>(1024 * 768 * 4, 0)
+    Gl.read(0, 0, 1024, 768, 0x1908, 0x1401, mut dots)
+    let out: Vec<u32> = []
+    for y in 0u64..768 { for x in 0u64..1024 { out.push(u32_at(dots, ((767 - y) * 1024 + x) * 4)) } }
+    out
+}

@@ -1,0 +1,199 @@
+/// A cart for two that the graphics chip draws. When the menu says so, the friend plays on the other handheld, and else the game plays the second one itself. The rules of the radio are those of host/duo, and the picture is that of deep.blood.
+/// After a late picture both games take up to nine steps of the rules for one picture, so nine steps and the picture must fit into one beat.
+namespace deep
+
+fn copy(mut to: [u64], from: [u64]) { for i in 0..to.len() { to[i] = from[i] } }
+
+/// Keeps the first fault of the game in `code`. Each call into the cart forgets the fault of the call before it, so this comes after each call that changes the game.
+fn ask(mut code: i32) needs { Cart } { if code == 0 { code = Cart.fault() } }
+
+fn play_two(move pack: Vec<u8>, seconds: u64, name: brick.Name) needs { brick.Kernel, chip.Egl, chip.Gl, chip.Memory, Cart, std.sys.Env, std.sys.Stdio } {
+    let p = brick.Player.for_chip(name)
+    if !p.pad.works() { return say("no buttons") }
+    let d = chip.Driver.open(true, chip.looks_for(pack), 1024, 768)
+    if !d.works() { return }
+    let ears = Ears.open(pack)
+    let hears = Cart.hears() != 0
+    let c = chip.Chip.open(pack, false, 4)
+    if !c.works() { d.close(); return }
+    c.in_time = true
+    d.pace(1)
+    let game = new_game()
+    let words = std.num.min((Cart.moving().to_u64() + 7) / 8, game.len())
+    let states = std.Vec.filled<u64>(words * pair.STATES.to_u64(), 0)
+    let art = std.Vec.filled<u8>(Cart.art_size().to_u64(), 0)
+    Cart.art(mut art)
+    let (s, st, yard) = (scene.Scene.new(), stage.empty(), Yard.new())
+    st.begin()
+    let order = brick.pair_order()
+    let two = order.session != 0
+    let (code, keeps) = (0i32, !two)
+    Cart.start(mut game, if two { order.session } else { brick.now_ms() | 1 })
+    ask(mut code)
+    Cart.seats(mut game, if two { 2 } else { 1 })
+    ask(mut code)
+    let kept = [0u8; 64]
+    if !two {
+        kept = p.load()
+        Cart.load(mut game, kept)
+        if Cart.fault() != 0 {
+            // What the player has stays for a version that can read it. Until then each game is a new one.
+            say("the game cannot read what it kept: ${Cart.fault()}")
+            keeps = false
+            for i in 0..game.len() { game[i] = 0 }
+            Cart.start(mut game, brick.now_ms() | 1)
+            Cart.seats(mut game, 1)
+        }
+    }
+    Cart.begin(mut game, mut st)
+    ask(mut code)
+    let radio = brick.Radio.to_game(order.seat + 1, 2 - order.seat)
+    let both = pair.Pair.new(order.seat, order.session, brick.now_ms())
+    let voices = sound.Sound.new()
+    let made = [0i16; 2048]
+    let packet = [0u8; 256]
+    let (count, gone, back, most_back, waited, apart) = (0u32, 0u32, 0u32, 0u32, 0u32, false)
+    let aims = Cart.aims() != 0
+    // The house is made before the first picture, so that the first one is not late.
+    Cart.view(game, order.seat, mut s)
+    ask(mut code)
+    if code == 0 && !yard.keep_up(game, s, mut c) { code = 99 }
+    p.begin()
+    let (all, late, shown, new) = (0u32, 0u32, 0u32, 0u32)
+    let end = brick.now_us() + seconds.to_i64() * 1000000
+    let (last, second, most, work, heavy, worst) = (brick.now_us(), brick.now_us(), 0i64, 0i64, 0i64, 0i64)
+    let why = "MENU"
+    loop {
+        let from_us = brick.now_us()
+        let held = p.buttons()
+        if p.calls.stopped { why = "a signal"; break }
+        if seconds > 0 && (from_us > end || held & brick.MENU != 0) { why = "the time was over, or MENU"; break }
+        if p.calls.rested { new = 0 }
+        let pad = held & ~brick.MENU
+        if aims {
+            let at = p.pad.leans()
+            pad = pixels.with_aim(pad, at[2], at[3])
+        }
+        let now = brick.now_ms()
+        let still = p.stands_still()
+        let heard: u32 = 0
+        let steps = false
+        if two {
+            loop {
+                let size = radio.hear(now, mut packet)
+                if size == 0 { break }
+                let _ = both.hear(now, packet[0..size])
+            }
+            let was = both.now
+            let (from, to) = both.turn(now, pad, still)
+            if from < was {
+                let at = (from % pair.STATES).to_u64() * words
+                copy(mut game[0..words], states[at..at + words])
+                back = back + 1
+                most_back = std.num.max(most_back, was - from)
+            }
+            for picture in from..to {
+                let at = (picture % pair.STATES).to_u64() * words
+                copy(mut states[at..at + words], game[0..words])
+                let (first, other) = both.pads(picture)
+                Cart.pair(mut game, first, other)
+                ask(mut code)
+                heard = heard | both.fresh(picture, Cart.news(game))
+            }
+            if both.to_prove() is .Some(picture) {
+                let at = (picture % pair.STATES).to_u64() * words
+                both.proved(picture, pair.sum(states[at..at + words]))
+            }
+            steps = to > was
+            if !steps { waited = waited + 1 }
+            count = both.now
+            radio.send(now, packet[0..both.speak(mut packet)])
+        } else if !still {
+            Cart.pair(mut game, pad, 0)
+            ask(mut code)
+            heard = Cart.news(game)
+            steps = true
+            count = count + 1
+        }
+        if hears {
+            // The eye is that of the last picture: a sixtieth of a second is not heard.
+            ears.picture(game, order.seat, count, heard, s.eye, still, steps || heard != 0, mut p.speaker, p.calls.rested)
+            ask(mut code)
+        } else {
+            if steps || heard != 0 {
+                Cart.ring(mut voices, count, heard)
+                ask(mut code)
+            }
+            let wants = std.num.min(p.speaker.wants(p.calls.rested), 2048)
+            if wants > 0 {
+                if still { made = [0; 2048] } else {
+                    voices.fill(mut made[0..wants])
+                    Cart.mix(mut voices, mut made[0..wants])
+                    ask(mut code)
+                }
+                p.speaker.play(made[0..wants])
+            }
+        }
+        s.clear()
+        if code == 0 { Cart.view(game, order.seat, mut s); ask(mut code) }
+        if code == 0 && !yard.keep_up(game, s, mut c) { code = 99 }
+        // What it kept the last time stays. The menu comes back, and the log says why.
+        if code != 0 { why = "a fault"; break }
+        if keeps && p.time_to_keep() {
+            Cart.keep(game, mut kept)
+            if Cart.fault() == 0 { p.keep(kept, false) }
+        }
+        st.clear()
+        // As in host/duo: a fault in the words ends no game.
+        Cart.look(game, order.seat, mut st)
+        if two {
+            let mood = both.mood(now)
+            if pair.words(mood, order.seat) is .Some(words) { house.bubble_of(mut st, 300.0, words) }
+            if mood == pair.Mood.Left || mood == pair.Mood.Lost || mood == pair.Mood.Apart {
+                if gone == 0 {
+                    gone = now | 1
+                    apart = mood == pair.Mood.Apart
+                }
+                if brick.since(now | 1, gone) > pair.GONE_FOR { why = "the friend went"; break }
+            }
+        }
+        p.add_signs(mut st)
+        // Two play one step in each picture, so a game that asks for 30 pictures gets the light for 60.
+        s.pace = scene.SIXTY
+        c.draw(mut s, st, art)
+        let ready = brick.now_us()
+        work += ready - from_us
+        heavy = std.num.max(heavy, ready - from_us)
+        if !d.show() { why = "no picture went out"; break }
+        let done = brick.now_us()
+        p.went_out(mut st, ready, done, 1)
+        let took = done - last
+        last = done
+        shown += 1
+        new += 1
+        most = std.num.max(most, took)
+        if new > WARM && !still {
+            all += 1
+            worst = std.num.max(worst, took)
+            if took > brick.BEAT + SPARE { late += 1 }
+        }
+        if done - second >= 1000000 {
+            say("$shown pictures in ${ms(done - second)} ms, the longest ${ms(most)}, ${ms(work / shown.to_i64())} for the rules and to tell the chip, at most ${ms(heavy)}")
+            second = done; shown = 0; most = 0; work = 0; heavy = 0
+        }
+    }
+    d.close()
+    if two {
+        both.leave()
+        for _ in 0..8 {
+            radio.send(brick.now_ms(), packet[0..both.speak(mut packet)])
+            brick.sleep_us(4000)
+        }
+        say("$count pictures with the friend: went back $back times, at most $most_back pictures, and waited $waited${if apart { ", and the two games were not the same" } else { "" }}")
+    } else if code == 0 && keeps {
+        Cart.keep(game, mut kept)
+        if Cart.fault() == 0 { p.keep(kept, true) }
+    }
+    say("it ended by: $why${if code != 0 { " $code" } else { "" }}. $all pictures, $late late, the longest ${ms(worst)}, ${s.lost} things did not fit, ${c.unknown()} not in the pack, ${p.speaker.gaps} gaps in the sound${if hears { ", ${ears.told()}" } else { "" }}")
+    p.close()
+}

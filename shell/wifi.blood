@@ -1,0 +1,362 @@
+/// The page "Wi-Fi" of the settings: what is near, the letters for a password, and what came of it. This file has the rules, and wifi_draw.blood shows them.
+/// The host carries files between this page and device/wifi.sh, which has the radio. That file says what is in them.
+namespace shell
+
+/// 20 that are near, and 12 that he added.
+const MOST_NETS: u64 = 32
+const LONGEST_NAME: u64 = 32
+const LEAST_SECRET: u32 = 8
+const MOST_SECRET: u32 = 63
+
+@repr(C, u32) @derive(Copy, Eq)
+enum Page { List, Letters, Waits, Said, Forget }
+
+/// What came of a question to the radio. `Dead` is ours: nobody answered.
+@repr(C, u32) @derive(Copy, Eq)
+enum Word { None, Joins, On, NoNet, Login, Wrong, Mute, Gone, Forgot, Dead }
+
+/// `User`: it wants the name of a person too. `Strange`: a lock that we cannot open. `Away`: he added it, and it is not near.
+@repr(C, u32) @derive(Copy, Eq)
+enum Lock { Open, Key, User, Strange, Away }
+
+/// `Known`: from the crib or from the stock menu. `Added`: by him, so he can forget it.
+@repr(C, u32) @derive(Copy, Eq)
+enum Mark { New, Known, Added }
+
+@repr(C) @derive(Copy)
+struct Net { name: [u8; 32], size: u32, strong: u32, lock: Lock, mark: Mark }
+
+const NO_NET: Net = Net { name: [0; 32], size: 0, strong: 0, lock: Lock.Open, mark: Mark.New }
+
+@repr(C) @derive(Copy)
+struct Wifi {
+    page: Page,
+    /// The strongest is first.
+    nets: [Net; 32],
+    count: u32,
+    pick: u32,
+    /// The radio looked around since the page is open, and since when it is open.
+    loaded: bool,
+    opened_at: u32,
+    /// The name of the Wi-Fi that we are on, or nothing.
+    on: Net,
+    /// What he picked: the letters and the question are about this one.
+    chosen: Net,
+    /// The password that he writes.
+    secret: [u8; 63],
+    count_secret: u32,
+    sheet: u32,
+    x: u32,
+    y: u32,
+    undo_at: u32,
+    /// The number of the last question, when it was, what it is, and if the host still has to carry it.
+    number: u32,
+    asked_at: u32,
+    forgets: bool,
+    waits: bool,
+    word: Word,
+}
+
+fn new_wifi() -> Wifi {
+    Wifi {
+        page: Page.List, nets: [NO_NET; 32], count: 0, pick: 0, loaded: false, opened_at: 0, on: NO_NET, chosen: NO_NET, secret: [0; 63], count_secret: 0, sheet: 0, x: 4, y: 2, undo_at: 0,
+        number: 0, asked_at: 0, forgets: false, waits: false, word: Word.None,
+    }
+}
+
+/// Three sheets of letters, and X goes to the next one. Together they have each sign that a password can have. Y is the space.
+const SHEETS: [str; 12] = [
+    "1234567890", "qwertyuiop", "asdfghjkl'", "zxcvbnm,.?",
+    "1234567890", "QWERTYUIOP", "ASDFGHJKL'", "ZXCVBNM,.?",
+    "!@#$%^&*()", "-_=+[]{}\\|", "~`;:\"'<>/?", "zxcvbnm,.?",
+]
+const SHEET_NAMES: [str; 3] = ["abc", "ABC", "#+="]
+
+fn sheet_letter(sheet: u32, x: u32, y: u32) -> u8 { SHEETS[(sheet * 4 + y).to_u64()].byte(x.to_u64()) }
+
+/// With a slow network, a slow address and no internet it takes most of a minute.
+const ANSWER_AT_MOST: u32 = 80000
+
+fn same_net(a: Net, b: Net) -> bool {
+    if a.size != b.size { return false }
+    for i in 0..LONGEST_NAME { if a.name[i] != b.name[i] { return false } }
+    true
+}
+fn Shell.is_on(s: Shell, net: Net) -> bool { s.wifi.on.size > 0 && same_net(s.wifi.on, net) }
+fn Shell.picked_net(s: Shell) -> Net { if s.wifi.pick < s.wifi.count { s.wifi.nets[s.wifi.pick.to_u64()] } else { NO_NET } }
+fn Net.can_join(n: Net) -> bool { n.size > 0 && (n.lock == Lock.Open || n.lock == Lock.Key) }
+
+fn Shell.open_wifi(mut s: Shell, now: u32) {
+    s.go_to(now, Room.Wifi)
+    s.desk.raw_was = s.desk.raw
+    let on = s.wifi.on
+    s.wifi = new_wifi()
+    s.wifi.on = on
+    s.wifi.opened_at = now
+}
+
+/// The password does not stay in memory longer than the page needs it.
+fn Shell.drop_secret(mut s: Shell) {
+    s.wifi.secret = [0; 63]
+    s.wifi.count_secret = 0
+}
+
+fn Shell.turn_page(mut s: Shell, page: Page) {
+    if page == Page.List { s.drop_secret() }
+    s.wifi.page = page
+}
+
+fn Shell.ask_radio(mut s: Shell, now: u32, forgets: bool) {
+    s.wifi.number = now | 1
+    s.wifi.asked_at = now
+    s.wifi.forgets = forgets
+    s.wifi.waits = true
+    s.wifi.word = Word.None
+    s.wifi.page = Page.Waits
+    s.sound.slide(1, sound.Shape.Triangle, 60, 72, 160, 45)
+}
+
+fn Shell.step_wifi(mut s: Shell, now: u32, pad: u32, press: u32) {
+    let fresh = s.desk.raw & ~s.desk.raw_was
+    s.desk.raw_was = s.desk.raw
+    let yes = pixels.down(press, pixels.A)
+    let no = pixels.down(press, pixels.B)
+    match s.wifi.page {
+        Page.List => s.step_nets(now, pad, press),
+        Page.Letters => s.step_secret(now, pad, press, fresh),
+        Page.Waits => {
+            if since(now, s.wifi.asked_at) > ANSWER_AT_MOST { s.hear_word(Word.Dead) }
+            // The radio finishes what it does, and the list shows it.
+            if no { s.turn_page(Page.List) }
+        }
+        Page.Said => if yes || no { s.turn_page(Page.List) },
+        Page.Forget => {
+            if yes { s.ask_radio(now, true) }
+            if no { s.turn_page(Page.List) }
+        }
+    }
+}
+
+fn Shell.step_nets(mut s: Shell, now: u32, pad: u32, press: u32) {
+    if pixels.down(press, pixels.B | pixels.SELECT) { return s.go_to(now, Room.Settings) }
+    if s.wifi.count == 0 { return }
+    let way = s.again(now, pad, press, pixels.DOWN, pixels.UP)
+    if way != 0 {
+        s.wifi.pick = (s.wifi.pick + (if way > 0 { 1 } else { s.wifi.count - 1 })) % s.wifi.count
+        s.sound.note(0, sound.Shape.Triangle, if way > 0 { 79 } else { 76 }, 45, 35)
+        return
+    }
+    let net = s.picked_net()
+    if pixels.down(press, pixels.X) && net.mark == Mark.Added {
+        s.wifi.chosen = net
+        s.wifi.page = Page.Forget
+        s.sound.note(0, sound.Shape.Triangle, 67, 60, 40)
+        return
+    }
+    if !pixels.down(press, pixels.A) { return }
+    // The words beside the list say why.
+    if !net.can_join() || s.is_on(net) { return s.sound.slide(0, sound.Shape.Triangle, 60, 52, 160, 45) }
+    s.wifi.chosen = net
+    s.drop_secret()
+    if net.lock == Lock.Key && net.mark == Mark.New {
+        s.wifi.word = Word.None
+        s.wifi.page = Page.Letters
+        s.wifi.undo_at = now
+        s.sound.note(0, sound.Shape.Triangle, 72, 60, 40)
+    } else { s.ask_radio(now, false) }
+}
+
+/// As the letters of a talk: the cross goes round, A writes, B takes one away, Y is a space and START sends. X has the next sheet. B with nothing written goes back.
+fn Shell.step_secret(mut s: Shell, now: u32, pad: u32, press: u32, fresh: u32) {
+    if pad & pixels.B == 0 { s.wifi.undo_at = now }
+    if pixels.down(press, pixels.B) && s.wifi.count_secret == 0 {
+        s.sound.note(0, sound.Shape.Triangle, 64, 60, 35)
+        return s.turn_page(Page.List)
+    }
+    if pixels.down(fresh, pixels.START) {
+        // This START is used, so its way up does not open anything.
+        s.desk.start = false
+        if s.wifi.count_secret >= LEAST_SECRET { return s.ask_radio(now, false) }
+        s.sound.slide(0, sound.Shape.Triangle, 60, 52, 160, 45)
+    }
+    let side = s.again(now, pad, press, pixels.RIGHT | pixels.DOWN, pixels.LEFT | pixels.UP)
+    if side != 0 {
+        if pad & (pixels.LEFT | pixels.RIGHT) != 0 { s.wifi.x = (s.wifi.x + (if side > 0 { 1 } else { 9 })) % 10 } else { s.wifi.y = (s.wifi.y + (if side > 0 { 1 } else { 3 })) % 4 }
+        s.sound.note(0, sound.Shape.Triangle, 76, 30, 25)
+    }
+    if pixels.down(press, pixels.X) {
+        s.wifi.sheet = (s.wifi.sheet + 1) % 3
+        s.sound.note(0, sound.Shape.Triangle, 72 + s.wifi.sheet * 4, 40, 35)
+    }
+    if pixels.down(press, pixels.A) { s.write_secret(sheet_letter(s.wifi.sheet, s.wifi.x, s.wifi.y)) }
+    if pixels.down(press, pixels.Y) { s.write_secret(32) }
+    if pixels.down(press, pixels.B) {
+        s.wifi.undo_at = now
+        s.undo_secret()
+    } else if pad & pixels.B != 0 && s.wifi.count_secret > 0 && since(now, s.wifi.undo_at) >= UNDO_WORDS_AFTER {
+        // A password has no words, so a long B takes one after the other.
+        s.wifi.undo_at = now - (UNDO_WORDS_AFTER - UNDO_NEXT)
+        s.undo_secret()
+    }
+}
+
+fn Shell.write_secret(mut s: Shell, letter: u8) {
+    if s.wifi.count_secret >= MOST_SECRET { return s.sound.slide(0, sound.Shape.Triangle, 60, 52, 160, 45) }
+    s.wifi.secret[s.wifi.count_secret.to_u64()] = letter
+    s.wifi.count_secret = s.wifi.count_secret + 1
+    s.wifi.word = Word.None
+    s.sound.note(0, sound.Shape.Square, 84, 25, 20)
+}
+
+fn Shell.undo_secret(mut s: Shell) {
+    s.wifi.count_secret = s.wifi.count_secret - 1
+    s.wifi.secret[s.wifi.count_secret.to_u64()] = 0
+    s.wifi.word = Word.None
+    s.sound.note(0, sound.Shape.Triangle, 64, 40, 35)
+}
+
+/// The end of a question.
+fn Shell.hear_word(mut s: Shell, word: Word) {
+    s.wifi.word = word
+    s.wifi.waits = false
+    if word == Word.Joins { return }
+    if word == Word.Forgot { return s.turn_page(Page.List) }
+    if word == Word.On || word == Word.NoNet {
+        s.sound.note(0, sound.Shape.Triangle, 76, 60, 40)
+        s.sound.note(1, sound.Shape.Triangle, 83, 160, 45)
+    } else { s.sound.slide(0, sound.Shape.Triangle, 64, 52, 220, 45) }
+    // What he wrote is still there, so that he can find the wrong letter. It is also here for a network that we knew and that has a new password.
+    s.wifi.page = if word == Word.Wrong { Page.Letters } else { Page.Said }
+    if word != Word.Wrong { s.drop_secret() }
+}
+
+/// What the page wants of the radio: 0 when it is closed, 1 for a look now and then, and 2 for no more looks while he writes or reads.
+pub fn Shell.wifi_wants(s: Shell) -> u32 { if s.desk.room != Room.Wifi { 0 } else if s.wifi.page == Page.List && !s.link.busy() { 1 } else { 2 } }
+
+/// The question that the host must carry to the radio. Returns how long it is, or 0 for none. Call `wifi_carried` when that worked.
+pub fn Shell.wifi_question(s: Shell, mut out: [u8]) -> u64 {
+    if !s.wifi.waits || s.desk.room != Room.Wifi { return 0 }
+    let line = Line { at: 0 }
+    line.number(s.wifi.number, mut out)
+    line.text(if s.wifi.forgets { " forget " } else { " join " }, mut out)
+    line.hex(s.wifi.chosen.name[0..s.wifi.chosen.size.to_u64()], mut out)
+    if !s.wifi.forgets && s.wifi.count_secret > 0 {
+        line.text(" ", mut out)
+        line.hex(s.wifi.secret[0..s.wifi.count_secret.to_u64()], mut out)
+    }
+    line.text("\n", mut out)
+    line.at
+}
+pub fn Shell.wifi_carried(mut s: Shell) { s.wifi.waits = false }
+
+@derive(Copy)
+struct Line { at: u64 }
+fn Line.byte(mut l: Line, c: u8, mut out: [u8]) {
+    out[l.at] = c
+    l.at = l.at + 1
+}
+fn Line.text(mut l: Line, text: str, mut out: [u8]) { for i in 0..text.len() { l.byte(text.byte(i), mut out) } }
+fn Line.hex(mut l: Line, bytes: [u8], mut out: [u8]) { for c in bytes { for half in [c / 16, c % 16] { l.byte(if half < 10 { 48 + half } else { 87 + half }, mut out) } } }
+fn Line.number(mut l: Line, value: u32, mut out: [u8]) {
+    let one: u32 = 1000000000
+    while one > 1 && value / one == 0 { one = one / 10 }
+    while one > 0 {
+        l.byte(48 + (value / one % 10).to_u8(), mut out)
+        one = one / 10
+    }
+}
+
+/// Always, also when the page is closed: the name of the Wi-Fi that we are on, in hex.
+pub fn Shell.tell_wifi_on(mut s: Shell, name: [u8]) { s.wifi.on = named(word_at(name, 0)) }
+
+/// The radio looked around.
+pub fn Shell.tell_nets(mut s: Shell, text: [u8]) {
+    let was = s.picked_net()
+    s.wifi.loaded = true
+    s.wifi.count = 0
+    s.wifi.pick = 0
+    let from: u64 = 0
+    while from < text.len() && s.wifi.count.to_u64() < MOST_NETS {
+        let to = from
+        while to < text.len() && text[to] != 10 { to = to + 1 }
+        let line = text[from..to]
+        from = to + 1
+        let net = named(word_at(line, 0))
+        if net.size == 0 { continue }
+        net.strong = std.num.min(number_in(word_at(line, 1)), 100)
+        net.lock = match first_of(word_at(line, 2)) { 111 => Lock.Open, 107 => Lock.Key, 117 => Lock.User, 97 => Lock.Away, _ => Lock.Strange }
+        net.mark = match first_of(word_at(line, 3)) { 109 => Mark.Added, 107 => Mark.Known, _ => Mark.New }
+        // What he has picked stays picked, wherever it is now.
+        if same_net(net, was) { s.wifi.pick = s.wifi.count }
+        s.wifi.nets[s.wifi.count.to_u64()] = net
+        s.wifi.count = s.wifi.count + 1
+    }
+}
+
+/// The answer of the radio. An answer to an older question says nothing.
+pub fn Shell.tell_word(mut s: Shell, text: [u8]) {
+    if s.wifi.page != Page.Waits || s.wifi.waits || number_in(word_at(text, 0)) != s.wifi.number { return }
+    let said = word_at(text, 1)
+    for (name, word) in [("joins", Word.Joins), ("on", Word.On), ("none", Word.NoNet), ("login", Word.Login), ("wrong", Word.Wrong), ("mute", Word.Mute), ("gone", Word.Gone), ("forgot", Word.Forgot)] {
+        if is_word(said, name) && s.wifi.word != word { return s.hear_word(word) }
+    }
+}
+
+fn is_word(text: [u8], word: str) -> bool {
+    if text.len() != word.len() { return false }
+    for i in 0..text.len() { if text[i] != word.byte(i) { return false } }
+    true
+}
+
+/// The word with this number, from 0, in a line.
+fn word_at(line: [u8], number: u32) -> [u8] {
+    let from: u64 = 0
+    let left = number
+    while left > 0 && from < line.len() {
+        if line[from] == 32 { left = left - 1 }
+        from = from + 1
+    }
+    let to = from
+    while to < line.len() && line[to] > 32 { to = to + 1 }
+    line[from..to]
+}
+
+fn first_of(word: [u8]) -> u8 { if word.len() > 0 { word[0] } else { 0 } }
+
+@overflow(wrap) fn number_in(word: [u8]) -> u32 {
+    let value: u32 = 0
+    for c in word { if c >= 48 && c <= 57 { value = value * 10 + (c - 48).to_u32() } }
+    value
+}
+
+fn half_of(c: u8) -> u8 { if c >= 48 && c <= 57 { c - 48 } else if c >= 97 && c <= 102 { c - 87 } else { 0 } }
+
+/// A name of a network from its hex.
+fn named(hex: [u8]) -> Net {
+    let net = NO_NET
+    for i in 0..std.num.min(hex.len() / 2, LONGEST_NAME) { net.name[i] = half_of(hex[i * 2]) * 16 + half_of(hex[i * 2 + 1]) }
+    net.size = std.num.min(hex.len() / 2, LONGEST_NAME).to_u32()
+    net
+}
+
+/// The letters from À to ÿ without what is over and under them.
+const PLAIN: str = "AAAAAAACEEEEIIIIDNOOOOOxOUUUUYTsaaaaaaaceeeeiiiidnooooo/ouuuuyty"
+
+/// The name as our type can write it: a letter that it does not have gets the nearest one, or `?`.
+fn Net.readable(n: Net) -> [u8; 33] {
+    let out = [0u8; 33]
+    let at: u64 = 0
+    let i: u64 = 0
+    let size = n.size.to_u64()
+    while i < size {
+        let c = n.name[i]
+        let next = if i + 1 < size { n.name[i + 1] } else { 0 }
+        let last = if i + 2 < size { n.name[i + 2] } else { 0 }
+        i = i + 1
+        if c >= 32 && c < 127 { out[at] = c } else if c == 0xc3 && next >= 0x80 && next < 0xc0 { out[at] = PLAIN.byte((next - 0x80).to_u64()) } else if c == 0xe2 && next == 0x80 && (last == 0x98 || last == 0x99) { out[at] = 39 } else { out[at] = 63 }
+        // The other bytes of one letter.
+        if c >= 0xc0 { while i < size && n.name[i] >= 0x80 && n.name[i] < 0xc0 { i = i + 1 } }
+        at = at + 1
+    }
+    out
+}

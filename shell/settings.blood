@@ -1,0 +1,372 @@
+/// The settings: a list with the sound, the light of the screen, the lights and what this handheld is, and the page that shows each button on a model.
+namespace shell
+
+@repr(C, u32) @derive(Copy, Eq)
+enum Room { Shelf, Page, Settings, Buttons, Side, Versions, Wifi, Blue, News }
+
+/// What the host knows about the handheld.
+@repr(C) @derive(Copy)
+pub struct Facts {
+    /// From 0 to 20.
+    pub volume: u32,
+    /// The light of the screen, from 0 to 10.
+    pub light: u32,
+    /// The colored lights, from 0 for off to 3.
+    pub lights: u32,
+    /// The color of the lights: its place in LAMPS.
+    pub color: u32,
+    /// 1 when both are on the home Wi-Fi, and 0 when they have only each other.
+    pub home: u32,
+    /// The first letters of the name of our version.
+    pub version: [u8; 8],
+    /// This handheld has ears: it can write down what a player says.
+    pub ears: bool,
+    /// The switch at the side has the loudspeaker off.
+    pub quiet: bool,
+}
+
+@repr(C) @derive(Copy)
+struct Desk {
+    room: Room,
+    row: u32,
+    facts: Facts,
+    /// Every button there is, also those that the menu itself has no use for, and the two sticks.
+    raw: u32,
+    raw_was: u32,
+    sticks: [i32; 4],
+    /// The host tells the buttons with `feel`. A host that does not has only what comes with `turn`.
+    feels: bool,
+    /// The button that the page speaks of: its place in KEYS, and since when.
+    spoken: u32,
+    spoken_at: u32,
+    /// Since when B is down, and 0 when it is up.
+    back_from: u32,
+    /// How far the model is turned: 0 shows the front and 1 the back.
+    turned: f32,
+    came_at: u32,
+    /// START went down, and no key at the back came with it: that would be the brightness. And if it was down in the last picture.
+    start: bool,
+    start_was: bool,
+    /// The settings stand over a game with no panel under them, so the way back is the game.
+    over: bool,
+}
+
+const NO_KEY: u32 = 99
+const HOLD_BACK: u32 = 800
+/// With no press the model shows its front this long, and then its back.
+const EACH_SIDE: u32 = 6000
+
+const ROWS: [str; 8] = ["Buttons", "Sound", "Screen", "Lights", "Color", "Wi-Fi", "Bluetooth", "What is new"]
+const BUTTONS_ROW: u32 = 0
+const SOUND_ROW: u32 = 1
+const SCREEN_ROW: u32 = 2
+const LIGHTS_ROW: u32 = 3
+const COLOR_ROW: u32 = 4
+const WIFI_ROW: u32 = 5
+const BLUE_ROW: u32 = 6
+const NEWS_ROW: u32 = 7
+
+/// What the lights can be: orange, green, blue, yellow, red, purple, pink and white. These are the inks for it, and the host knows what the lights need for each.
+const LAMPS: [u32; 8] = [0xff2080ff, 0xff50d040, 0xfff08020, 0xff28dce6, 0xff3040e8, 0xffe060a0, 0xffb080ff, 0xfff8f8f8]
+/// The first of eight inks for them.
+const LAMP_INKS: u32 = 200
+/// The color of a handheld that nobody changed: the first one is orange, and the second one is green.
+pub fn first_color(me: u32) -> u32 { if is_second(me) { 1 } else { 0 } }
+
+/// What the host must do, as in `step`. The next byte is 1 for more and 0 for less.
+pub const VOLUME: u32 = 3
+pub const LIGHT: u32 = 4
+/// The next byte is the new number.
+pub const LIGHTS: u32 = 5
+pub const COLOR: u32 = 10
+
+fn new_desk() -> Desk {
+    Desk {
+        room: Room.Shelf, row: 0, facts: Facts { volume: 0, light: 0, lights: 2, color: 0, home: 0, version: [0; 8], ears: false, quiet: false }, raw: 0, raw_was: 0, sticks: [0; 4], feels: false, spoken: NO_KEY, spoken_at: 0,
+        back_from: 0, turned: 0.0, came_at: 0, start: false, start_was: false, over: false,
+    }
+}
+
+pub fn Shell.tell(mut s: Shell, facts: Facts) { s.desk.facts = facts }
+
+/// Every button and the sticks, before `turn`.
+pub fn Shell.feel(mut s: Shell, raw: u32, sticks: [i32; 4]) {
+    s.desk.feels = true
+    s.desk.raw = raw
+    s.desk.sticks = sticks
+}
+
+fn Shell.go_to(mut s: Shell, now: u32, room: Room) {
+    s.desk.room = room
+    s.desk.came_at = now
+    s.desk.spoken = NO_KEY
+    s.desk.back_from = 0
+    s.desk.raw_was = s.desk.raw
+    s.sound.slide(1, sound.Shape.Triangle, if room == Room.Shelf { 72 } else { 60 }, if room == Room.Shelf { 60 } else { 72 }, 90, 40)
+}
+
+/// True in the picture in which START goes up after a press of its own. `hears` is false while a question is too new.
+fn Shell.starts(mut s: Shell, hears: bool) -> bool {
+    let down = s.desk.raw & pixels.START != 0
+    if down && !s.desk.start_was { s.desk.start = hears }
+    if s.desk.raw & (pixels.L1 | pixels.L2 | pixels.R1 | pixels.R2) != 0 { s.desk.start = false }
+    s.desk.start_was = down
+    let goes = s.desk.start && !down
+    if goes { s.desk.start = false }
+    goes
+}
+
+/// On the shelf and on the page of a game START plays, and A does not. The panel and the letters have a START of their own, the page of the buttons only says its name, and nothing goes away with START.
+fn Shell.start_is_a(s: Shell) -> bool {
+    if s.link.phase != link.Phase.Idle { return true }
+    match s.desk.room {
+        Room.Shelf | Room.Page | Room.Side | Room.Buttons => false,
+        Room.Wifi => s.wifi.page == Page.List || s.wifi.page == Page.Said,
+        Room.Blue => s.blue.page != BluePage.Forget,
+        _ => true,
+    }
+}
+
+/// The switch at the side is a slide with two ends. This is the end where the loudspeaker is off, as the maker has it. It was the other end for one evening, and in the hand it was backwards.
+const QUIET_END: i32 = 1
+/// What the switch does, in one place. `end` is what `brick.Ear.switch` says: with -1 nobody knows, and then the sound stays on.
+pub fn wants_quiet(end: i32) -> bool { end == QUIET_END }
+
+/// SELECT over a game: the settings, with no panel. The host then has the screen until `at_rest`.
+pub fn Shell.open_settings(mut s: Shell, now: u32) {
+    s.leave_versions(now)
+    s.go_to(now, Room.Settings)
+    s.desk.over = true
+    // SELECT is still down, and that press must not close them again.
+    s.was = 0xffffffff
+    s.desk.start_was = true
+}
+
+/// The last picture of the settings over a game. Without it the shelf would be there for one beat.
+fn Shell.leaves_over(s: Shell) -> bool { s.desk.over && s.desk.room == Room.Shelf }
+
+/// One picture in the settings. Returns what the host must do.
+fn Shell.step_settings(mut s: Shell, now: u32, pad: u32, press: u32) -> u32 {
+    if pixels.down(press, pixels.B | pixels.SELECT) {
+        // Back to where they came from: the panel is still there under them.
+        s.go_to(now, if s.side.slid > 0.0 { Room.Side } else { Room.Shelf })
+        return REST
+    }
+    let way = s.again(now, pad, press, pixels.DOWN, pixels.UP)
+    if way != 0 {
+        let rows = ROWS.len().to_u32()
+        s.desk.row = (s.desk.row + (if way > 0 { 1 } else { rows - 1 })) % rows
+        s.sound.note(0, sound.Shape.Triangle, if way > 0 { 79 } else { 76 }, 45, 35)
+        return REST
+    }
+    if s.desk.row == BUTTONS_ROW {
+        if pixels.down(press, pixels.A | pixels.RIGHT) { s.go_to(now, Room.Buttons) }
+        return REST
+    }
+    if s.desk.row == WIFI_ROW {
+        if pixels.down(press, pixels.A | pixels.RIGHT) { s.open_wifi(now) }
+        return REST
+    }
+    if s.desk.row == BLUE_ROW {
+        if pixels.down(press, pixels.A | pixels.RIGHT) { s.open_blue(now) }
+        return REST
+    }
+    if s.desk.row == NEWS_ROW {
+        if pixels.down(press, pixels.A | pixels.RIGHT) { s.go_to(now, Room.News) }
+        return REST
+    }
+    let turn = s.again(now, pad, press, pixels.RIGHT, pixels.LEFT)
+    if turn == 0 { return REST }
+    let more = if turn > 0 { 1u32 } else { 0 }
+    let f = s.desk.facts
+    // The sound of the step has the new loudness, so one hears what one does.
+    s.sound.note(0, sound.Shape.Triangle, 72 + more * 7, 60, 45)
+    if s.desk.row == SOUND_ROW { return VOLUME | (more << 8) }
+    if s.desk.row == SCREEN_ROW { return LIGHT | (more << 8) }
+    if s.desk.row == LIGHTS_ROW {
+        s.desk.facts.lights = if turn > 0 { std.num.min(f.lights + 1, 3) } else if f.lights > 0 { f.lights - 1 } else { 0 }
+        return LIGHTS | (s.desk.facts.lights << 8)
+    }
+    if s.desk.row == COLOR_ROW {
+        s.desk.facts.color = (f.color + (if turn > 0 { 1 } else { 7 })) % 8
+        return COLOR | (s.desk.facts.color << 8)
+    }
+    REST
+}
+
+/// The page of the buttons: a press only says what that button is. So B goes back only when it stays down.
+fn Shell.step_buttons(mut s: Shell, now: u32, press: u32) {
+    let raw = s.desk.raw
+    // The switch stays where it is, so it speaks only when somebody moves it.
+    let moved = (raw ^ s.desk.raw_was) & pixels.SWITCH != 0
+    s.desk.raw_was = raw
+    for i in 0..KEYS.len() {
+        if if KEYS[i].bits == pixels.SWITCH { !moved } else { raw & KEYS[i].bits == 0 } { continue }
+        if s.desk.spoken != i.to_u32() { s.sound.note(0, sound.Shape.Triangle, 60 + i.to_u32(), 70, 40) }
+        s.desk.spoken = i.to_u32()
+        s.desk.spoken_at = now
+        break
+    }
+    for i in 0..4 { if s.desk.sticks[i] > 40 || s.desk.sticks[i] < -40 {
+        s.desk.spoken = if i < 2 { 4 } else { 11 }
+        s.desk.spoken_at = now
+    } }
+    if s.desk.spoken != NO_KEY && since(now, s.desk.spoken_at) > EACH_SIDE {
+        s.desk.spoken = NO_KEY
+        s.desk.came_at = now
+    }
+    if raw & pixels.B == 0 { s.desk.back_from = 0 } else {
+        if pixels.down(press, pixels.B) { s.desk.back_from = now | 1 }
+        if s.desk.back_from != 0 && since(now | 1, s.desk.back_from) >= HOLD_BACK { s.go_to(now, Room.Settings) }
+    }
+}
+
+fn Desk.shows_back(d: Desk, now: u32) -> bool {
+    if d.spoken != NO_KEY { return match KEYS[d.spoken.to_u64()].side { Face.Back => true, _ => false } }
+    (since(now, d.came_at) / EACH_SIDE) % 2 == 1
+}
+
+fn Shell.draw_desk(mut s: Shell, now: u32, t: f32, mut st: stage.Stage) {
+    match s.desk.room {
+        Room.Buttons => s.draw_buttons(now, t, mut st),
+        Room.Wifi => s.draw_wifi(now, t, mut st),
+        Room.Blue => s.draw_blue(now, t, mut st),
+        Room.News => s.draw_news(mut st),
+        _ => s.draw_settings(now, t, mut st),
+    }
+}
+
+const ROW_STEP: f32 = 74.0
+
+fn Shell.draw_settings(s: Shell, now: u32, t: f32, mut st: stage.Stage) {
+    s.draw_ground("SETTINGS", mut st)
+    s.dress_model(mut st)
+    draw_model(mut st, stage.Place.at(2.85, 0.1, 10.2).turn(std.f32.sin(t * 0.8) * 0.55).nod(-0.1), s.desk.raw, s.desk.sticks)
+    let f = s.desk.facts
+    for i in 0u32..ROWS.len().to_u32() {
+        let y = 102.0 + i.to_f32() * ROW_STEP
+        let on = i == s.desk.row
+        let ink = if on { BLACK } else { PAPER }
+        if on { draw_pick(28.0, y, 560.0, 66.0, mut st) }
+        st.words(face.HEAD, 48.0, y + 48.0, 40.0, capitals(stage.bytes(ROWS[i.to_u64()])), stage.with(ink))
+        if i == SOUND_ROW { if f.quiet {
+            draw_quiet(mut st, 352.0, y + 20.0, 28.0, ink)
+            words_to(mut st, face.MONO, 568.0, y + 42.0, 22.0, stage.bytes("OFF: SWITCH"), stage.with(ink))
+        } else { steps(mut st, y, f.volume, 20, on) } }
+        if i == SCREEN_ROW { steps(mut st, y, f.light, 10, on) }
+        if i == LIGHTS_ROW { steps(mut st, y, f.lights, 3, on) }
+        if i == WIFI_ROW { s.draw_wifi_row(568.0, y + 45.0, ink, mut st) }
+        if i == BLUE_ROW { s.draw_blue_row(568.0, y + 45.0, ink, mut st) }
+        if i == COLOR_ROW { for c in 0u32..8 {
+            let x = 357.0 + c.to_f32() * 28.0
+            if c == f.color { st.block(x - 14.0, y + 19.0, 28.0, 28.0, stage.with(ink)) }
+            st.block(x - 9.0, y + 24.0, 18.0, 18.0, stage.with(LAMP_INKS + c))
+        } }
+        if i == NEWS_ROW { words_to(mut st, face.MONO, 568.0, y + 42.0, 22.0, f.version, stage.with(ink)) }
+    }
+    let next = two_keys(mut st, 28.0, KEYS_AT, "B", 15, if s.desk.over { "PLAY ON" } else { "BACK" })
+    if s.desk.row == BUTTONS_ROW { let _ = go_key(mut st, next, KEYS_AT, "SHOW THEM") }
+    if s.desk.row >= SOUND_ROW && s.desk.row <= COLOR_ROW { let _ = key(mut st, next, "< >", "CHANGE IT", true) }
+    if s.desk.row == WIFI_ROW { let _ = go_key(mut st, next, KEYS_AT, "LOOK AROUND") }
+    if s.desk.row == BLUE_ROW { let _ = go_key(mut st, next, KEYS_AT, "HEADPHONES") }
+    if s.desk.row == NEWS_ROW { let _ = go_key(mut st, next, KEYS_AT, "WHAT EACH UPDATE BROUGHT") }
+}
+
+/// A bar of steps, at the right of its row. On the yellow ground it is dark.
+fn steps(mut st: stage.Stage, y: f32, value: u32, most: u32, on: bool) {
+    let wide = 224.0 / most.to_f32()
+    for i in 0..most {
+        let there = i < value
+        st.block(344.0 + i.to_f32() * wide, y + 18.0, wide - 3.0, 30.0, stage.with(if on { BLACK } else if there { MINE } else { PAPER }).strong(if there { 1.0 } else { 0.2 }))
+    }
+}
+
+/// Where the words of a button stand, and at which side of them the line begins: -1 for left of the handheld, 1 for right of it, and 0 for under it.
+fn words_at(i: u64) -> (f32, f32, f32) {
+    match i {
+        0 => (296.0, 130.0, -1.0), 1 => (296.0, 202.0, -1.0), 2 => (296.0, 282.0, -1.0), 3 => (296.0, 418.0, -1.0), 4 => (296.0, 526.0, -1.0),
+        5 => (728.0, 130.0, 1.0), 6 => (728.0, 222.0, 1.0), 11 => (728.0, 562.0, 1.0),
+        14 => (296.0, 632.0, -1.0), 15 => (512.0, 686.0, 0.0), 16 => (728.0, 644.0, 1.0),
+        17 => (728.0, 326.0, 1.0), 18 => (728.0, 426.0, 1.0), 19 => (296.0, 426.0, -1.0), 20 => (296.0, 326.0, -1.0),
+        // A, B, X and Y have their letters on them.
+        _ => (0.0, 0.0, 2.0),
+    }
+}
+
+fn Shell.draw_buttons(mut s: Shell, now: u32, t: f32, mut st: stage.Stage) {
+    let back = s.desk.shows_back(now)
+    s.desk.turned = follow(s.desk.turned, if back { 1.0 } else { 0.0 }, 0.12)
+    s.draw_ground("BUTTONS", mut st)
+    s.dress_model(mut st)
+    let at = stage.Place.at(0.0, -0.11, 9.6).turn(s.desk.turned * 3.1415927 + std.f32.sin(t * 0.7) * 0.05)
+    draw_model(mut st, at, s.desk.raw, s.desk.sticks)
+    let settled = std.f32.abs(s.desk.turned - (if back { 1.0 } else { 0.0 })) < 0.06
+    if settled { for i in 0..KEYS.len() {
+        let k = KEYS[i]
+        if back != (match k.side { Face.Back => true, _ => false }) { continue }
+        s.draw_name(i, k, at, mut st)
+    } }
+    if s.desk.spoken != NO_KEY && settled { s.draw_spoken(if back { 300.0 } else { 0.0 }, mut st) }
+    let next = key(mut st, 28.0, "B", "HOLD IT TO GO BACK", true)
+    if s.desk.back_from != 0 {
+        let part = std.f32.min(since(now | 1, s.desk.back_from).to_f32() / HOLD_BACK.to_f32(), 1.0)
+        st.block(64.0, 754.0, (next - 90.0) * part, 6.0, stage.with(BLACK))
+    }
+    words_to(mut st, face.MONO, 996.0, KEYS_AT + 7.0, 20.0, stage.bytes("PRESS ANY BUTTON"), stage.with(BLACK))
+}
+
+/// The screen of the model, or its back, says which button is down, in large letters.
+fn Shell.draw_spoken(s: Shell, low: f32, mut st: stage.Stage) {
+    let k = KEYS[s.desk.spoken.to_u64()]
+    let size = std.f32.min(64.0, 300.0 / face.HEAD.wide(stage.bytes(k.name), 1.0))
+    words_mid(mut st, face.HEAD, 512.0, 204.0 + low, size, stage.bytes(k.name), stage.with(if low > 0.0 && !is_second(s.link.me) { BLACK } else { MINE }))
+    let words = std.f32.min(32.0, 310.0 / std.f32.max(stage.wide_of(stage.Type.Text, stage.bytes(k.does), 1.0), 0.1))
+    st.write_mid(stage.Type.Text, 512.0, 252.0 + low, words, k.does, stage.with(if low > 0.0 && !is_second(s.link.me) { BLACK } else { PAPER }))
+}
+
+/// What is printed on the three small buttons: three hexagons, a rectangle and a triangle.
+fn print_icon(mut st: stage.Stage, i: u64, x: f32, y: f32, size: f32, look: stage.Look) {
+    if i == 14 {
+        for (dx, dy) in [(0.0f32, -3.6f32), (-3.6, 2.8), (3.6, 2.8)] { st.disc(x + dx * size, y + dy * size, 3.0 * size, look) }
+    } else if i == 15 { st.block(x - 5.5 * size, y - 3.5 * size, 11.0 * size, 7.0 * size, look) } else {
+        for part in 0u32..6 {
+            let high = (6.0 - part.to_f32()) * 2.0 * size
+            st.block(x + (part.to_f32() * 1.8 - 4.5) * size, y - high * 0.5, 2.2 * size, high, look)
+        }
+    }
+}
+
+/// A loudspeaker with a line through it, `high` high.
+fn draw_quiet(mut st: stage.Stage, x: f32, y: f32, high: f32, ink: u32) {
+    let one = high / 24.0
+    st.block(x, y + 7.0 * one, 7.0 * one, 10.0 * one, stage.with(ink))
+    for i in 0u32..5 { st.block(x + (6.0 + i.to_f32() * 2.0) * one, y + (6.0 - i.to_f32() * 1.3) * one, 2.6 * one, (12.0 + i.to_f32() * 2.6) * one, stage.with(ink)) }
+    st.line(x + 1.0 * one, y + 1.0 * one, x + 25.0 * one, y + 23.0 * one, 3.4 * one, stage.with(RED))
+}
+
+/// The name of one button beside the model, with a line to it.
+fn Shell.draw_name(s: Shell, i: u64, k: Key, at: stage.Place, mut st: stage.Stage) {
+    let (x, y, side) = words_at(i)
+    let down = s.desk.spoken == i.to_u32()
+    let z = match k.side { Face.Front => 0.0, Face.Back => 17.0, _ => 5.0 }
+    let (kx, ky, _) = st.spot(on_model(at, k.x, k.y, z).spot)
+    let print = if is_second(s.link.me) { PAPER } else { BLACK }
+    // F1 and F2 have their names over them, on the screen of the model.
+    if i == 12 || i == 13 {
+        if s.desk.spoken == NO_KEY || down { st.write_mid(stage.Type.Text, kx, ky - 40.0, 26.0, k.name, stage.with(if down { MINE } else { PAPER })) }
+        return
+    }
+    if i >= 7 && i <= 10 { return words_mid(mut st, face.HEAD, kx, ky + 9.0, 25.0, stage.bytes(k.name), stage.with(if down { PAPER } else { print })) }
+    if i >= 14 && i <= 16 { print_icon(mut st, i, kx, ky, 1.0, stage.with(if down { PAPER } else { print })) }
+    let ink = if down { RED } else { WORDS }
+    if side == 0.0 { st.line(kx, ky + 14.0, x, y - 24.0, 3.0, stage.with(ink)) } else {
+        let edge = x + side * -8.0
+        let near = if i >= 14 && i <= 16 { side * 14.0 } else { 0.0 }
+        st.line(edge, y - 8.0, kx + near, ky, 3.0, stage.with(ink))
+        if i < 14 || i > 16 { st.disc(kx, ky, 5.0, stage.with(ink)) }
+    }
+    let wide = face.HEAD.wide(stage.bytes(k.name), 30.0)
+    let left = if side == 0.0 { x - wide * 0.5 } else if side < 0.0 { x - wide } else { x }
+    if down { st.block(left - 8.0, y - 30.0, wide + 16.0, 42.0, stage.with(YELLOW)) }
+    say(mut st, face.HEAD, left, y + 2.0, 30.0, k.name, stage.with(if down { BLACK } else { ink }))
+}

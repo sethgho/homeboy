@@ -1,0 +1,185 @@
+/// How long the pictures of a cart with a stage take on this machine, with no screen: `lab/paint/bench`. The buttons come from dice, the same each time, so two builds of the engine draw the same game:
+/// three seconds of A, tapped, as a player starts a game, and then buttons from dice. Each second is one line: what the rules, the stage of the cart and the drawing took.
+/// The drawing is on three cores, and only bands that changed since the page was last drawn, as on the handheld with its two pages. At the end a sum of all the dots of each 60th picture: a change that must not change the look keeps it.
+namespace paintlab
+
+/// `long` waits for each beat of the panel, as the host does, so the handheld gets as warm as in play and not more.
+shareable extern service Rest {
+    fn sleep(@ptr time: [i64], left: u64) -> i32 = "nanosleep";
+}
+
+shareable extern service Cart {
+    fn size() -> u32 = "cart_size";
+    fn art_size() -> u32 = "cart_art_size";
+    fn art(mut out: [u8]) = "cart_art";
+    fn start(@ptr mut game: [u64], dice: u32) = "cart_start";
+    fn begin(@ptr mut game: [u64], mut st: stage.Stage) = "cart_begin";
+    fn sticks(@ptr mut game: [u64], left_x: i32, left_y: i32, right_x: i32, right_y: i32) = "cart_sticks";
+    fn step(@ptr mut game: [u64], pad: u32) = "cart_step";
+    fn show(@ptr game: [u64], mut st: stage.Stage) = "cart_show";
+    fn sound(@ptr mut game: [u64], mut out: [i16]) = "cart_sound";
+    fn load(@ptr mut game: [u64], kept: [u8]) = "cart_load";
+    fn keep(@ptr game: [u64], mut kept: [u8]) = "cart_keep";
+    /// A game for two has these, and not `step`, `show` and `sound`. It is played by one here, as on a handheld alone. Its sound is not in the time.
+    fn moving() -> u32 = "cart_moving";
+    fn seats(@ptr mut game: [u64], people: u32) = "cart_seats";
+    fn pair(@ptr mut game: [u64], one: u32, two: u32) = "cart_pair";
+    fn look(@ptr game: [u64], me: u32, mut st: stage.Stage) = "cart_look";
+}
+
+@export("cart_none") pub fn none() {}
+@export("cart_zero") pub fn zero() -> u32 { 0 }
+
+@overflow(wrap)
+fn mix(a: u64, b: u64) -> u64 { (a ^ b) * 1099511628211 }
+
+@overflow(wrap)
+fn dice(d: u32) -> u32 {
+    let a = d ^ (d << 13)
+    let b = a ^ (a >> 17)
+    b ^ (b << 5)
+}
+
+/// The buttons that a player might press: the cross, A, B, X, Y, START, L and R. MENU never comes to a game. One at a time or two, held for 2 to 40 pictures.
+fn press(d: u32) -> u32 {
+    let buttons = [1u32 << 0, 1 << 1, 1 << 2, 1 << 3, 1 << 4, 1 << 5, 1 << 6, 1 << 7, 1 << 9, 1 << 10, 1 << 11]
+    let one = buttons[(d % 11).to_u64()]
+    let two = if (d >> 8) % 3 == 0 { buttons[((d >> 12) % 11).to_u64()] } else { 0 }
+    one | two
+}
+
+/// One beat of the panel, in ns.
+const BEAT: u64 = 16616000
+
+fn run(seconds: u64, shot: bool, beat: bool) needs { Cart, Rest, std.sys.Stdio, std.tasks.Tasks } {
+    let game = std.Vec.filled<u64>(Cart.size().to_u64() / 8 + 1, 0)
+    let art = std.Vec.filled<u8>(Cart.art_size().to_u64(), 0)
+    Cart.art(mut art)
+    let st = stage.empty()
+    st.begin()
+    let two = Cart.moving() != 0
+    Cart.start(mut game, 12345)
+    if two { Cart.seats(mut game, 1) }
+    Cart.begin(mut game, mut st)
+    // The next beat of the panel, for `long`.
+    let due = std.perf.now_ns() + BEAT
+    let made = [0i16; 800]
+    let strip = std.Vec.filled<u32>(102 * 76 * seconds, 0)
+    // The sum of each band, as last drawn on each of the two pages.
+    let drawn = [0u64; 192]
+    let page: u64 = 0
+    let (d, pad, left, look) = (2463534242u32, 0u32, 0u32, 0u64)
+    let (all_rules, all_show, all_draw, worst, late) = (0u64, 0u64, 0u64, 0u64, 0u64)
+    let (triangles, marks, most_triangles) = (0u64, 0u64, 0u64)
+    let closing: u64 = 0
+    let (worst_one, worst_at) = (0u64, 0u64)
+    for second in 0..seconds {
+        let (rules, show, draw, most, bands, late_now) = (0u64, 0u64, 0u64, 0u64, 0u64, 0u64)
+        for frame in 0u64..60 {
+            // The first three seconds: A, tapped, as a player starts a game from its title. Then buttons from dice.
+            let at = second * 60 + frame
+            if at < 180 { pad = if at % 20 < 4 { 16 } else { 0 } } else if left == 0 {
+                d = dice(d)
+                pad = if d % 4 == 0 { 0 } else { press(d) }
+                left = 2 + (d >> 20) % 38
+            }
+            if at >= 180 { left = left - 1 }
+            let t0 = std.perf.now_ns()
+            if two { Cart.pair(mut game, pad, 0) } else {
+                Cart.sticks(mut game, 0, 0, 0, 0)
+                Cart.step(mut game, pad)
+                Cart.sound(mut game, mut made[0..800])
+            }
+            let t1 = std.perf.now_ns()
+            st.clear()
+            if two { Cart.look(game, 0, mut st) } else { Cart.show(game, mut st) }
+            // The host puts the signs on the stage here, and then closes it.
+            let tc = std.perf.now_ns()
+            st.close()
+            closing = closing + (std.perf.now_ns() - tc)
+            let t2 = std.perf.now_ns()
+            triangles = triangles + st.count.to_u64()
+            most_triangles = std.num.max(most_triangles, st.count.to_u64())
+            marks = marks + st.mark_count.to_u64()
+            let list = [0u8; 96]
+            let many: u32 = 0
+            page = page ^ 1
+            for number in 0..stage.BANDS {
+                let sum = st.band_sum(number)
+                if drawn[page * 96 + number] == sum { continue }
+                drawn[page * 96 + number] = sum
+                list[many.to_u64()] = number.to_u8()
+                many = many + 1
+            }
+            let next = std.sync.Atomic.new(0u32)
+            std.tasks.parallel_for(if many < 12 { 1 } else { 3 }) { w =>
+                loop {
+                    let turn = std.sync.Atomic.fetch_add(next, 1, std.sync.Ordering.Relaxed)
+                    if turn >= many { break }
+                    let number = list[turn.to_u64()].to_u64()
+                    let px = [0u32; 8192]
+                    st.band(number, art, mut px)
+                }
+            }
+            let t3 = std.perf.now_ns()
+            bands = bands + many.to_u64()
+            rules = rules + (t1 - t0)
+            show = show + (t2 - t1)
+            draw = draw + (t3 - t2)
+            if t3 - t0 > worst_one { worst_one = t3 - t0; worst_at = second * 60 + frame }
+            most = std.num.max(most, t3 - t0)
+            // More than one beat of the panel (16.6 ms) for the game and its drawing alone.
+            if t3 - t0 > BEAT { late = late + 1; late_now = late_now + 1 }
+            // The look: the whole picture again, on this core, outside of the time.
+            if frame == 59 {
+                for number in 0..stage.BANDS {
+                    let px = [0u32; 8192]
+                    st.band(number, art, mut px)
+                    for i in 0..stage.BAND_DOTS { look = mix(look, px[i].to_u64()) }
+                    // A picture of a tenth of the size for the strip: each tenth dot of each tenth line.
+                    for line in 0u64..8 {
+                        let y = number * 8 + line
+                        if y % 10 != 0 || y / 10 >= 76 { continue }
+                        for x in 0u64..102 { strip[(y / 10) * 102 * seconds + second * 102 + x] = px[line * 1024 + x * 10] }
+                    }
+                }
+            }
+            // Wait for the next beat. A late picture misses its beat, and the next one waits for the beat after it, as on the panel.
+            if beat {
+                let now = std.perf.now_ns()
+                while due <= now { due = due + BEAT }
+                let wait = due - now
+                let time = [(wait / 1000000000).to_i64(), (wait % 1000000000).to_i64()]
+                let _ = Rest.sleep(time, 0)
+            }
+        }
+        all_rules = all_rules + rules
+        all_show = all_show + show
+        all_draw = all_draw + draw
+        worst = std.num.max(worst, most)
+        std.sys.Stdio.eprintln("second $second: rules ${rules / 60000} us, stage ${show / 60000} us, drawing ${draw / 60000} us of ${bands / 60} bands; the slowest picture ${most / 1000} us; pace ${(rules + show + draw) / 60000} ${most / 1000} $late_now")
+    }
+    let n = seconds * 60
+    std.sys.Stdio.eprintln("all: rules ${all_rules / n / 1000} us, stage ${all_show / n / 1000} us, drawing ${all_draw / n / 1000} us; the slowest picture ${worst / 1000} us; $late of $n late; the slowest is picture $worst_at; ${triangles / n} triangles and ${marks / n} marks in a picture")
+    std.sys.Stdio.eprintln("a picture: ${(all_rules + all_show + all_draw) / n / 1000} us on the mean, ${worst / 1000} us the slowest; triangles: ${triangles / n} on the mean, $most_triangles the most")
+    std.sys.Stdio.eprintln("the sum of the look: $look")
+    std.sys.Stdio.eprintln("of the stage, close took ${closing / n / 1000} us")
+    if shot {
+        let out: std.bytes.Bytes = std.bytes.Bytes.new()
+        out.push_str("P6 ${102 * seconds} 76 255\n")
+        for p in strip { for i in 0u32..3 { out.push_byte((p >> (i * 8)).to_u8()) } }
+        try { std.sys.Stdio.write_out(out)? } catch { _ => {} }
+    }
+}
+
+pub fn main() needs { std.sys.Stdio, std.sys.Env } {
+    provide { Cart, Rest, std.tasks.PoolTasks } {
+        none()
+        let _ = zero()
+        // `picture`: a strip of the last picture of each second, a tenth of the size, as PPM on the standard output.
+        let shot = std.os.args().len() > 0 && std.os.args()[0] == "picture"
+        // `long`: 60 seconds of play, for the pace of the host.
+        let long = std.os.args().len() > 0 && std.os.args()[0] == "long"
+        run(if long { 60 } else { 10 }, shot, long)
+    }
+}

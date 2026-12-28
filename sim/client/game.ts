@@ -1,0 +1,116 @@
+/** One running cart, with no page: the handheld and the checks use it. */
+import type { z } from "zod";
+import { Glass } from "./glass";
+import { CartCalls, pairOf, Program } from "./program";
+
+const SMALL = 256 * 192;
+export const KEPT = 64;
+/** On the handheld this number moves a little around 400, because the sound has its own clock. */
+export const SAMPLES = 400;
+
+/** The right stick in the pad, as `with_aim` in pkg/pixels does it for a game for two. */
+export function withAim(pad: number, [, , right, below]: Sticks): number {
+  const seventh = (lean: number): number => (Math.floor(((lean + 100) * 7 + 50) / 100) - 7) & 15;
+  return (pad | (seventh(right) << 23) | (seventh(below) << 27)) >>> 0;
+}
+
+/** How far the two sticks lean, from -100 to 100: the left one to the right and down, then the right one. */
+export type Sticks = readonly [number, number, number, number];
+export const MIDDLE: Sticks = [0, 0, 0, 0];
+
+/** Who plays a game for two: how many people, and from which side this glass looks, 0 or 1. */
+export type Seats = { people: 1 | 2; side: 0 | 1 };
+const ALONE: Seats = { people: 1, side: 0 };
+
+type Places = {
+  state: number; samples: number; kept: number;
+  /** The stage of a cart that has one, and the small picture of the others. */
+  stage: number; dots: number;
+  /** The voices of a game for two. */
+  voices: number;
+};
+
+export class Game {
+  private picture = 0;
+  private readonly pair: ReturnType<typeof pairOf>;
+
+  private constructor(private readonly program: Program<z.infer<typeof CartCalls>>, readonly glass: Glass, readonly size: number, private readonly at: Places, private readonly art: Uint8Array, private readonly seats: Seats) {
+    this.pair = pairOf(program.calls);
+  }
+
+  static async load(code: BufferSource, dice: number, kept: Uint8Array, glass: Glass, seats = ALONE): Promise<Game> {
+    const program = await Program.load(code, CartCalls);
+    const { calls } = program;
+    const pair = pairOf(calls);
+    const size = calls.cart_size() >>> 0;
+    const artSize = (calls.cart_art_size?.() ?? 0) >>> 0;
+    const artAt = program.room(artSize);
+    calls.cart_art?.(artAt, artSize);
+    const art = program.bytes(artAt, artSize).slice();
+    const staged = calls.cart_show !== undefined || pair !== undefined;
+    const at: Places = { state: program.room(size), samples: program.room(SAMPLES * 2), kept: program.room(KEPT), stage: staged ? glass.room(program) : 0, dots: staged ? 0 : program.room(SMALL * 4), voices: pair === undefined ? 0 : glass.roomForVoices(program) };
+    const game = new Game(program, glass, size, at, art, seats);
+    calls.cart_start(at.state, dice);
+    pair?.cart_seats(at.state, seats.people);
+    if (pair === undefined || seats.people === 1) {
+      program.bytes(at.kept, KEPT).set(kept.subarray(0, KEPT));
+      calls.cart_load?.(at.state, at.kept, KEPT);
+    }
+    if (staged) calls.cart_begin?.(at.state, at.stage);
+    return game;
+  }
+
+  /** True when the cart is a game for two. */
+  get forTwo(): boolean { return this.pair !== undefined; }
+
+  /** One picture of the game, on its glass. `other` is the pad of the second player in a game for two. */
+  frame(pad: number, other = 0, sticks = MIDDLE): void {
+    const { calls } = this.program;
+    const { state, stage, dots } = this.at;
+    this.picture += 1;
+    if (calls.cart_frame !== undefined) {
+      calls.cart_frame(state, pad, dots, SMALL);
+      this.glass.enlarge(this.program.bytes(dots, SMALL * 4));
+      return;
+    }
+    if (this.pair === undefined) {
+      calls.cart_sticks?.(state, ...sticks);
+      calls.cart_step?.(state, pad);
+    } else this.pair.cart_pair(state, calls.cart_aims?.() ? withAim(pad, sticks) : pad, other);
+    this.glass.clear(this.program, stage);
+    if (this.pair === undefined) calls.cart_show?.(state, stage); else this.pair.cart_look(state, this.seats.side, stage);
+    this.glass.show(this.program, stage, this.art);
+  }
+
+  /** The part of the state of a game for two that changes, as it is now. */
+  moving(): Uint8Array<ArrayBuffer> { return this.program.bytes(this.at.state, (this.pair?.cart_moving() ?? 0) >>> 0).slice(); }
+
+  /** Goes back to what `moving` gave. */
+  goBack(moving: Uint8Array): void { this.program.bytes(this.at.state, moving.length).set(moving); }
+
+  sound(): Int16Array<ArrayBuffer> | undefined {
+    const { calls } = this.program;
+    const { state, samples, voices } = this.at;
+    if (this.pair !== undefined) {
+      const { cart_news, cart_ring } = this.pair;
+      const { cart_mix } = calls;
+      return this.glass.ring(this.program, voices, SAMPLES, () => cart_ring(voices, this.picture, cart_news(state)), samples, cart_mix && (() => cart_mix(voices, samples, SAMPLES)));
+    }
+    if (calls.cart_sound === undefined) return undefined;
+    calls.cart_sound(state, samples, SAMPLES);
+    return new Int16Array(this.program.bytes(samples, SAMPLES * 2).slice().buffer);
+  }
+
+  keep(): Uint8Array<ArrayBuffer> | undefined {
+    const { cart_keep } = this.program.calls;
+    if (cart_keep === undefined || this.seats.people === 2) return undefined;
+    this.program.bytes(this.at.kept, KEPT).fill(0);
+    cart_keep(this.at.state, this.at.kept, KEPT);
+    return this.program.bytes(this.at.kept, KEPT).slice();
+  }
+
+  /** Goes on where an older build of the same cart was, when the state still has the same size. */
+  goOnFrom(old: Game): void {
+    if (old.size === this.size) this.program.bytes(this.at.state, this.size).set(old.program.bytes(old.at.state, old.size));
+  }
+}

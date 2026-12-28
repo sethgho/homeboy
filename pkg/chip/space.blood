@@ -1,0 +1,31 @@
+/// Places and views as the chip wants them: 16 numbers, column by column. Up is `y`, and 1 is a metre.
+namespace chip
+
+fn v(x: f32, y: f32, z: f32) -> stage.Vec3 { stage.vec(x, y, z) }
+const ONE: [f32; 16] = [1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0]
+
+fn times(a: [f32; 16], b: [f32; 16]) -> [f32; 16] {
+    let out = [0f32; 16]
+    for c in 0u64..4 { for r in 0u64..4 {
+        out[c * 4 + r] = a[r] * b[c * 4] + a[4 + r] * b[c * 4 + 1] + a[8 + r] * b[c * 4 + 2] + a[12 + r] * b[c * 4 + 3]
+    } }
+    out
+}
+/// The numbers of a game have down as `y` and away as `z`, as in `stage`. Those of the chip and of the models have up and back.
+fn flipped(a: stage.Vec3) -> stage.Vec3 { v(a.x, -a.y, -a.z) }
+fn standing(p: stage.Place) -> [f32; 16] {
+    [p.right.x, -p.right.y, -p.right.z, 0.0, -p.down.x, p.down.y, p.down.z, 0.0, -p.away.x, p.away.y, p.away.z, 0.0, p.spot.x, -p.spot.y, -p.spot.z, 1.0]
+}
+/// What an eye at `from` sees that looks at `to`.
+fn looking(from: stage.Vec3, to: stage.Vec3, up: stage.Vec3) -> [f32; 16] {
+    let back = from.minus(to).one_long()
+    let right = up.cross(back).one_long()
+    let top = back.cross(right)
+    [right.x, top.x, back.x, 0.0, right.y, top.y, back.y, 0.0, right.z, top.z, back.z, 0.0, -right.dot(from), -top.dot(from), -back.dot(from), 1.0]
+}
+/// `tall` is the tangent of half of the angle from top to bottom.
+fn lens(tall: f32, wide: f32, near: f32, far: f32) -> [f32; 16] {
+    let out = [0f32; 16]
+    out[0] = 1.0 / (tall * wide); out[5] = 1.0 / tall; out[10] = (far + near) / (near - far); out[11] = -1.0; out[14] = 2.0 * far * near / (near - far)
+    out
+}

@@ -1,0 +1,428 @@
+/// Draws one band of the picture. Everything here runs for each dot, so it is written for the processor: always eight dots at the same time. It has lanes for four, and does the next four while it waits for the first ones.
+namespace stage
+
+/// The dots of a print, 8 by 8, as thresholds from -0.5 to 0.5. Each tone fills one round spot, as in a newspaper.
+const SPOTS: [f32; 64] = [
+     0.27,  0.05,  0.11,  0.33, -0.27, -0.08, -0.14, -0.33,
+     0.17, -0.47, -0.42,  0.20, -0.20,  0.45,  0.39, -0.17,
+     0.08, -0.36, -0.30,  0.14, -0.11,  0.36,  0.30, -0.05,
+     0.42,  0.23,  0.02,  0.48, -0.45, -0.23, -0.02, -0.39,
+    -0.27, -0.08, -0.14, -0.33,  0.27,  0.05,  0.11,  0.33,
+    -0.20,  0.45,  0.39, -0.17,  0.17, -0.47, -0.42,  0.20,
+    -0.11,  0.36,  0.30, -0.05,  0.08, -0.36, -0.30,  0.14,
+    -0.45, -0.23, -0.02, -0.39,  0.42,  0.23,  0.02,  0.48,
+]
+
+/// Draws band `number` into `px`, which has 8 lines of 1024 dots. `art` has all drawings of the game, one byte for each dot.
+pub fn Stage.band(s: Stage, number: u64, art: [u8], mut px: [u32]) {
+    let paper = std.simd.u32x8.splat(s.paper)
+    for i in 0..BAND_DOTS / 8 { std.simd.u32x8.store_slice(paper, mut px, i * 8) }
+    s.paint(number, art, mut px)
+}
+
+/// As `band`, over a picture that is there already.
+pub fn Stage.paint(s: Stage, number: u64, art: [u8], mut px: [u32]) {
+    let top = (number * BAND).to_i32()
+    // Nobody sees what is behind the ground.
+    let covered = s.ground.on && s.ground.full <= top
+    for i in 0..s.field_count.to_u64() {
+        if !covered && s.fields[i].top < top + 8 && s.fields[i].bottom > top { s.draw_field(s.fields[i], top, art, mut px) }
+    }
+    let (from, to) = s.mark_lists.range(number)
+    for i in from..to {
+        let m = s.mark_lists.numbers[i].to_u64()
+        if !covered && m < s.front.to_u64() { s.draw_mark(s.marks[m], top, art, mut px) }
+    }
+    let (first, last) = s.triangle_lists.range(number)
+    let land = s.ground.on && s.ground.from < top + 8
+    if first < last { s.draw_solids(first, last, top, art, mut px, land) } else if land {
+        let none = [0f32; 1]
+        s.draw_ground(number, mut px, mut none, false)
+    }
+    if s.sparks.count > 0 { s.draw_sparks(number, top, mut px) }
+    for i in from..to {
+        let m = s.mark_lists.numbers[i].to_u64()
+        if m >= s.front.to_u64() { s.draw_mark(s.marks[m], top, art, mut px) }
+    }
+}
+
+/// A band as a sheet of glass, for a host that lays it over a picture of its own: each dot has its color, and in the highest byte how much of it hides what is behind. The color is already that much weaker.
+/// It is painted over black and over white. What differs is what one sees through. Light that adds (`glow`, `beam`, `spark`) lights what is behind. A mark with `over` cannot be right, because it would need a sheet for each of the three colors.
+pub fn Stage.glass(s: Stage, number: u64, art: [u8], mut px: [u32]) {
+    let white = [0xffffffffu32; 8192]
+    for i in 0..BAND_DOTS { px[i] = 0xff000000 }
+    s.paint(number, art, mut px)
+    s.paint(number, art, mut white)
+    for i in 0..BAND_DOTS {
+        let through: u32 = 0
+        for shift in [0u32, 8, 16] { through = std.num.max(through, ((white[i] >> shift) & 255) - std.num.min((px[i] >> shift) & 255, (white[i] >> shift) & 255)) }
+        px[i] = (px[i] & 0xffffff) | ((255 - through) << 24)
+    }
+}
+
+@inline(never) fn Stage.draw_solids(s: Stage, first: u64, last: u64, top: i32, art: [u8], mut px: [u32], land: bool) {
+    let depth = [0f32; 8192]
+    if land { s.draw_ground((top / 8).to_u64(), mut px, mut depth, true) }
+    for i in first..last {
+        let t = s.triangle_lists.numbers[i].to_u64()
+        if s.triangles[t].art == 0 { s.fill(s.triangles[t], top, mut px, mut depth) } else { s.print(s.triangles[t], top, art, mut px, mut depth) }
+    }
+}
+
+const LANES_I: [i32; 8] = [0, 1, 2, 3, 4, 5, 6, 7]
+
+/// The tones of eight dots: the light is from 0 to 15, and the spots of the print decide between two tones.
+@inline(always) fn tones(light: simd<f32, 8>) -> simd<i32, 8> { std.simd.i32x8.clamp(std.simd.f32x8.to_i32(light + std.simd.f32x8.splat(0.5)), 0, 15) }
+
+/// Eight colors. Each place is the ink times 16 and the tone.
+@inline(always) @overflow(wrap) fn Stage.colors(s: Stage, places: simd<i32, 8>) -> simd<u32, 8> {
+    let at = std.simd.i32x8.to_array(places)
+    std.simd.u32x8.from_array([
+        s.inks[(at[0] & 4095).to_u64()], s.inks[(at[1] & 4095).to_u64()], s.inks[(at[2] & 4095).to_u64()], s.inks[(at[3] & 4095).to_u64()],
+        s.inks[(at[4] & 4095).to_u64()], s.inks[(at[5] & 4095).to_u64()], s.inks[(at[6] & 4095).to_u64()], s.inks[(at[7] & 4095).to_u64()],
+    ])
+}
+
+/// The colors of eight bytes of a drawing in a light.
+@inline(always) @overflow(wrap) fn Stage.dots(s: Stage, bytes: simd<i32, 8>, more: u32, tone: simd<i32, 8>) -> simd<u32, 8> {
+    let four = std.simd.i32x8.splat(12)
+    let ink = ((bytes & std.simd.i32x8.splat(63)) + std.simd.i32x8.splat((more & 255).to_i32())) << 4
+    s.colors(ink | std.simd.i32x8.max(tone - ((bytes >> 4) & four), std.simd.i32x8.splat(0)))
+}
+
+/// The first dot of a line in the triangle, and the first one after it.
+/// Plain comparisons, not `std.f32.max` and `min`: those take care of not-a-number and of -0 with branches. Here a side that is not a number changes nothing
+/// either, and -0 and 0 give the same dot. On the handheld this took 2.5 % from the drawing of DODGE.
+@inline(always) fn Triangle.span(t: Triangle, y: f32) -> (i32, i32) {
+    let left: f32 = 0.0
+    let right: f32 = 1024.0
+    for i in 0..3 {
+        let e = t.sides[i]
+        let x = e.x + e.slope * y
+        if e.side < 0 { left = if x > left { x } else { left } } else if e.side > 0 { right = if x < right { x } else { right } }
+    }
+    (std.f32.ceil(left).to_i32(), std.f32.ceil(right).to_i32())
+}
+
+@inline(always) @overflow(wrap) fn Stage.fill(s: Stage, t: Triangle, top: i32, mut px: [u32], mut depth: [f32]) {
+    let ink = std.simd.i32x8.splat((t.ink & 255).to_i32() * 16)
+    let grain = std.simd.f32x8.splat(s.grain)
+    let near_step = std.simd.f32x8.splat(t.near.across)
+    let light_step = std.simd.f32x8.splat(t.light.across)
+    for y in std.num.max(t.top, top)..std.num.min(t.bottom, top + 8) {
+        let line = y.to_f32()
+        let (left, right) = t.span(line)
+        if left >= right { continue }
+        let row = (y - top).to_u64() * WIDE
+        let near_base = std.simd.f32x8.splat(t.near.base + t.near.down * line)
+        let light_base = std.simd.f32x8.splat(t.light.base + t.light.down * line)
+        let spots = (y & 7).to_u64() * 8
+        for group in (left / 8).to_u64()..((right + 7) / 8).to_u64() {
+            let x = std.simd.i32x8.splat((group * 8).to_i32()) + std.simd.i32x8.from_array(LANES_I)
+            let xf = std.simd.i32x8.to_f32(x)
+            let at = row + group * 8
+            let near = near_base + near_step * xf
+            let before = std.simd.f32x8.load_slice(depth, at)
+            let seen = (near > before) & (x >= std.simd.i32x8.splat(left)) & (x < std.simd.i32x8.splat(right))
+            if std.simd.boolx8.bitmask(seen) == 0 { continue }
+            std.simd.f32x8.store_slice(std.simd.f32x8.select(seen, near, before), mut depth, at)
+            let tone = tones(light_base + light_step * xf + grain * std.simd.f32x8.load_slice(SPOTS, spots))
+            let color = s.colors(tone | ink)
+            std.simd.u32x8.store_slice(std.simd.u32x8.select(seen, color, std.simd.u32x8.load_slice(px, at)), mut px, at)
+        }
+    }
+}
+
+/// A triangle with a drawing. Byte 0 is a hole.
+@inline(always) @overflow(wrap) fn Stage.print(s: Stage, t: Triangle, top: i32, art: [u8], mut px: [u32], mut depth: [f32]) {
+    let from_art = (t.art - 1).to_u64()
+    let size = 1u64 << (t.wide_bits + t.high_bits).to_u64()
+    if from_art + size > art.len() { return }
+    let sheet = art[from_art..from_art + size]
+    let u_mask = std.simd.i32x8.splat((1i32 << t.wide_bits.to_i32()) - 1)
+    let v_mask = std.simd.i32x8.splat((1i32 << t.high_bits.to_i32()) - 1)
+    let grain = std.simd.f32x8.splat(s.grain)
+    let one = std.simd.f32x8.splat(1.0)
+    for y in std.num.max(t.top, top)..std.num.min(t.bottom, top + 8) {
+        let line = y.to_f32()
+        let (left, right) = t.span(line)
+        if left >= right { continue }
+        let row = (y - top).to_u64() * WIDE
+        let near_base = std.simd.f32x8.splat(t.near.base + t.near.down * line)
+        let light_base = std.simd.f32x8.splat(t.light.base + t.light.down * line)
+        let u_base = std.simd.f32x8.splat(t.u.base + t.u.down * line)
+        let v_base = std.simd.f32x8.splat(t.v.base + t.v.down * line)
+        let spots = (y & 7).to_u64() * 8
+        for group in (left / 8).to_u64()..((right + 7) / 8).to_u64() {
+            let x = std.simd.i32x8.splat((group * 8).to_i32()) + std.simd.i32x8.from_array(LANES_I)
+            let xf = std.simd.i32x8.to_f32(x)
+            let at = row + group * 8
+            let near = near_base + std.simd.f32x8.splat(t.near.across) * xf
+            let before = std.simd.f32x8.load_slice(depth, at)
+            let seen = (near > before) & (x >= std.simd.i32x8.splat(left)) & (x < std.simd.i32x8.splat(right))
+            if std.simd.boolx8.bitmask(seen) == 0 { continue }
+            let far = one / near
+            let u = std.simd.f32x8.to_i32((u_base + std.simd.f32x8.splat(t.u.across) * xf) * far) & u_mask
+            let v = std.simd.f32x8.to_i32((v_base + std.simd.f32x8.splat(t.v.across) * xf) * far) & v_mask
+            let from = std.simd.i32x8.to_array((v << t.wide_bits.to_i32()) | u)
+            let tone = tones(light_base + std.simd.f32x8.splat(t.light.across) * xf + grain * std.simd.f32x8.load_slice(SPOTS, spots))
+            let bytes = std.simd.i32x8.from_array([
+                sheet[from[0].to_u64()].to_i32(), sheet[from[1].to_u64()].to_i32(), sheet[from[2].to_u64()].to_i32(), sheet[from[3].to_u64()].to_i32(),
+                sheet[from[4].to_u64()].to_i32(), sheet[from[5].to_u64()].to_i32(), sheet[from[6].to_u64()].to_i32(), sheet[from[7].to_u64()].to_i32(),
+            ])
+            let there = seen & (bytes != std.simd.i32x8.splat(0))
+            let new = s.dots(bytes, t.ink, tone)
+            std.simd.f32x8.store_slice(std.simd.f32x8.select(there, near, before), mut depth, at)
+            std.simd.u32x8.store_slice(std.simd.u32x8.select(there, new, std.simd.u32x8.load_slice(px, at)), mut px, at)
+        }
+    }
+}
+
+@inline(never) fn Stage.draw_mark(s: Stage, m: Mark, top: i32, art: [u8], mut px: [u32]) {
+    if m.kind == BLOCK { s.draw_block(m, top, mut px) } else if m.kind == LETTER { s.draw_letter(m, top, art, mut px) } else if m.kind == GLOW { s.draw_glow(m, top, mut px) } else if m.kind == STACK { s.draw_stack(m, top, art, mut px) } else { s.draw_drawing(m, top, art, mut px) }
+}
+
+/// Lays eight dots of a color over the picture. `part` goes from 0 to 256.
+@inline(always) @overflow(wrap) fn lay(under: simd<u32, 8>, color: simd<u32, 8>, part: simd<u32, 8>, over: bool) -> simd<u32, 8> {
+    let two = std.simd.u32x8.splat(0xff00ff)
+    let low = std.simd.u32x8.splat(255)
+    let new = if over {
+        (((under & low) * (color & low)) >> 8) | ((((under >> 8) & low) * ((color >> 8) & low)) & std.simd.u32x8.splat(0xff00)) | ((((under >> 16) & low) * ((color >> 16) & low) << 8) & std.simd.u32x8.splat(0xff0000))
+    } else { color }
+    let rest = std.simd.u32x8.splat(256) - part
+    let red_blue = (((under & two) * rest + (new & two) * part) >> 8) & two
+    let green = (((under >> 8) & low) * rest + ((new >> 8) & low) * part) & std.simd.u32x8.splat(0xff00)
+    red_blue | green | std.simd.u32x8.splat(0xff000000)
+}
+
+/// How much of eight dots a thing covers, from 0 to 256, when its edge is `far` dots away. Inside `far` is less than 0.
+@inline(always) fn Mark.part(m: Mark, far: simd<f32, 8>) -> simd<u32, 8> {
+    let d = far - std.simd.f32x8.splat(m.fat)
+    let e = std.simd.f32x8.splat(m.edge * 0.5)
+    let line = if m.edge > 0.0 { std.simd.f32x8.abs(d + e) - e } else { d }
+    let cover = std.simd.f32x8.clamp(std.simd.f32x8.splat(0.5) - line * std.simd.f32x8.splat(m.sharp), 0.0, 1.0)
+    std.simd.f32x8.to_u32(cover * std.simd.f32x8.splat(m.strength.to_f32()))
+}
+
+/// Which dots of a line can be in a mark. A turned mark is only on a part of its lines.
+@inline(always) fn Mark.span(m: Mark, line: f32) -> (i32, i32) {
+    let (left, right) = (m.left.to_f32(), m.right.to_f32())
+    for side in 0..2 {
+        let p = if side == 0 { m.u } else { m.v }
+        if m.v.across == 0.0 || std.f32.abs(p.across) < 0.0001 { continue }
+        let reach = if side == 0 { m.half_wide } else { m.half_high } + m.out
+        let middle = -(p.base + p.down * line) / p.across
+        let half = std.f32.abs(reach / p.across)
+        left = std.f32.max(left, middle - half)
+        right = std.f32.min(right, middle + half + 1.0)
+    }
+    (left.to_i32(), std.f32.max(right, left).to_i32())
+}
+
+/// Of a line of a block that is not turned: up to how far from the middle all dots are covered as much as the one in the middle, and how far away its edge is.
+fn Mark.middle(m: Mark, v: f32) -> (f32, f32) {
+    let deep = 0.5 / m.sharp + m.edge + 1.0 - m.fat
+    let below = std.f32.abs(v) - m.half_high
+    let corner = below + m.round
+    if corner <= 0.0 || m.round == 0.0 {
+        let far = std.f32.max(below, -deep)
+        return (m.half_wide + far, far)
+    }
+    // In the round corners: a part of a circle that is as deep inside, or only the straight part.
+    let circle = m.round - deep
+    if circle > corner { (m.half_wide - m.round + std.f32.sqrt(circle * circle - corner * corner), -deep) } else { (m.half_wide - m.round, below) }
+}
+
+@overflow(wrap) fn Stage.draw_block(s: Stage, m: Mark, top: i32, mut px: [u32]) {
+    for y in std.num.max(m.top, top)..std.num.min(m.bottom, top + 8) {
+        let line = y.to_f32()
+        let row = (y - top).to_u64() * WIDE
+        let (left, right) = m.span(line)
+        if left >= right { continue }
+        let (first, last) = ((left / 8).to_u64(), ((right + 7) / 8).to_u64())
+        if m.v.across != 0.0 {
+            s.block_dots(m, y, row, first, last, mut px)
+            continue
+        }
+        // Only the two ends of a line need the long way.
+        let (half, far) = m.middle(m.v.base + m.v.down * line)
+        let from = std.num.max(std.f32.ceil((-half - m.u.base) / 8.0 * m.u.across).to_i32(), first.to_i32())
+        let to = std.num.min(std.f32.floor((half - m.u.base) / 8.0 * m.u.across).to_i32(), last.to_i32())
+        if from >= to {
+            s.block_dots(m, y, row, first, last, mut px)
+            continue
+        }
+        let part = std.simd.u32x8.lane(m.part(std.simd.f32x8.splat(far)), 0)
+        s.block_dots(m, y, row, first, from.to_u64(), mut px)
+        if part > 0 { s.block_middle(m, y, row, from.to_u64(), to.to_u64(), part, mut px) }
+        s.block_dots(m, y, row, to.to_u64(), last, mut px)
+    }
+}
+
+/// All dots of the line have the same light, so only the print makes a pattern, of 8 dots.
+@inline(always) @overflow(wrap) fn Stage.block_middle(s: Stage, m: Mark, y: i32, row: u64, first: u64, last: u64, part: u32, mut px: [u32]) {
+    let ink = std.simd.i32x8.splat((m.ink & 255).to_i32() * 16)
+    let light = std.simd.f32x8.splat(m.light.base + m.light.down * y.to_f32())
+    let grain = std.simd.f32x8.splat(s.grain)
+    let spots = (y & 7).to_u64() * 8
+    let color = s.colors(tones(light + grain * std.simd.f32x8.load_slice(SPOTS, spots)) | ink)
+    if part == 256 && !m.over {
+        for group in first..last { std.simd.u32x8.store_slice(color, mut px, row + group * 8) }
+        return
+    }
+    for group in first..last {
+        let at = row + group * 8
+        std.simd.u32x8.store_slice(lay(std.simd.u32x8.load_slice(px, at), color, std.simd.u32x8.splat(part), m.over), mut px, at)
+    }
+}
+
+@overflow(wrap) fn Stage.block_dots(s: Stage, m: Mark, y: i32, row: u64, first: u64, last: u64, mut px: [u32]) {
+    let line = y.to_f32()
+    let ink = std.simd.i32x8.splat((m.ink & 255).to_i32() * 16)
+    let grain = std.simd.f32x8.splat(s.grain)
+    let flat_wide = std.simd.f32x8.splat(m.half_wide - m.round)
+    let flat_high = std.simd.f32x8.splat(m.half_high - m.round)
+    let zero = std.simd.f32x8.splat(0.0)
+    let u_base = m.u.base + m.u.down * line
+    let v_base = m.v.base + m.v.down * line
+    let light_base = std.simd.f32x8.splat(m.light.base + m.light.down * line)
+    // Between the round corners there is no root to find.
+    let square = m.round == 0.0 || (m.v.across == 0.0 && std.f32.abs(v_base) <= m.half_high - m.round)
+    let spots = (y & 7).to_u64() * 8
+    for group in first..last {
+        let xf = std.simd.i32x8.to_f32(std.simd.i32x8.splat((group * 8).to_i32()) + std.simd.i32x8.from_array(LANES_I))
+        let u = std.simd.f32x8.abs(std.simd.f32x8.splat(u_base) + std.simd.f32x8.splat(m.u.across) * xf) - flat_wide
+        let v = std.simd.f32x8.abs(std.simd.f32x8.splat(v_base) + std.simd.f32x8.splat(m.v.across) * xf) - flat_high
+        let far = std.simd.f32x8.max(u, v)
+        if !square {
+            let (a, b) = (std.simd.f32x8.max(u, zero), std.simd.f32x8.max(v, zero))
+            far = std.simd.f32x8.sqrt(a * a + b * b) + std.simd.f32x8.min(far, zero)
+        }
+        let part = m.part(far - std.simd.f32x8.splat(m.round))
+        if std.simd.u32x8.reduce_max(part) == 0 { continue }
+        let at = row + group * 8
+        let tone = tones(light_base + std.simd.f32x8.splat(m.light.across) * xf + grain * std.simd.f32x8.load_slice(SPOTS, spots))
+        std.simd.u32x8.store_slice(lay(std.simd.u32x8.load_slice(px, at), s.colors(tone | ink), part, m.over), mut px, at)
+    }
+}
+
+/// The fast way for most drawings: not turned, two dots of the screen for each of its dots, and one light. The shades of each line are looked up for one dot of the drawing at a time, and not for one of the screen. It says no when the drawing needs the long way.
+@overflow(wrap) fn Stage.draw_plain(s: Stage, m: Mark, top: i32, sheet: [u8], mut px: [u32]) -> bool {
+    if m.v.across != 0.0 || m.u.down != 0.0 || std.f32.abs(m.u.across) != 0.5 || m.light.across != 0.0 || m.light.down != 0.0 || m.strength != 256 || m.over { return false }
+    // The print must give all dots the same tone.
+    let tone = std.f32.clamp(m.light.base - 0.47 * s.grain + 0.5, 0.0, 15.0).to_i32()
+    if tone != std.f32.clamp(m.light.base + 0.48 * s.grain + 0.5, 0.0, 15.0).to_i32() { return false }
+    let wide = m.wide.to_i32()
+    let base = m.u.base + m.half_wide
+    let left_way = m.u.across < 0.0
+    let start = if left_way { std.f32.floor((base - m.wide.to_f32()) * 2.0).to_i32() + 1 } else { std.f32.ceil(-base * 2.0).to_i32() }
+    let ink = (m.ink & 255) << 4
+    let tones = [0u32; 4]
+    for i in 0..4 { tones[i] = ink + std.num.max(tone - i.to_i32() * 4, 0).to_u32() }
+    // The first dot of the drawing with both its dots on the screen, and the first one after them. A drawing that is past a side by one dot has none.
+    let from = std.num.max((1 - start) >> 1, 0)
+    let to = std.num.min((1024 - start) >> 1, wide)
+    for y in std.num.max(m.top, top)..std.num.min(m.bottom, top + 8) {
+        let v = std.f32.floor(m.v.base + m.v.down * y.to_f32() + m.half_high).to_i32()
+        if v < 0 || v >= m.high.to_i32() { continue }
+        let line = sheet[(v * wide).to_u64()..((v + 1) * wide).to_u64()]
+        let row = (y - top).to_u64() * WIDE
+        if from > 0 && from <= wide && start + from * 2 == 1 { s.plain_dot(line, from - 1, left_way, tones, row, mut px) }
+        if to >= 0 && to < wide && start + to * 2 == 1023 { s.plain_dot(line, to, left_way, tones, row + 1023, mut px) }
+        for t in from..to {
+            let byte = line[(if left_way { wide - 1 - t } else { t }).to_u64()].to_u32()
+            if byte == 0 { continue }
+            let color = s.inks[((tones[(byte >> 6).to_u64()] + ((byte & 63) << 4)) & 4095).to_u64()]
+            let at = row + (start + t * 2).to_u64()
+            px[at] = color
+            px[at + 1] = color
+        }
+    }
+    true
+}
+
+/// The same for a drawing with 3 or 4 dots of the screen for each of its dots: the hard, large dots of a machine with 32 or 16 bits. It is apart from the fast way for 2, because one loop for all three made that one slower by half.
+@overflow(wrap) fn Stage.draw_large(s: Stage, m: Mark, top: i32, sheet: [u8], mut px: [u32]) -> bool {
+    if m.v.across != 0.0 || m.u.down != 0.0 || m.light.across != 0.0 || m.light.down != 0.0 || m.strength != 256 || m.over { return false }
+    let over = std.f32.abs(m.u.across)
+    let each: i32 = if over == 1.0 / 3.0 { 3 } else if over == 0.25 { 4 } else { return false }
+    // The print must give all dots the same tone.
+    let tone = std.f32.clamp(m.light.base - 0.47 * s.grain + 0.5, 0.0, 15.0).to_i32()
+    if tone != std.f32.clamp(m.light.base + 0.48 * s.grain + 0.5, 0.0, 15.0).to_i32() { return false }
+    let wide = m.wide.to_i32()
+    let base = m.u.base + m.half_wide
+    let size = each.to_f32()
+    let left_way = m.u.across < 0.0
+    let start = if left_way { std.f32.floor((base - m.wide.to_f32()) * size).to_i32() + 1 } else { std.f32.ceil(-base * size).to_i32() }
+    let ink = (m.ink & 255) << 4
+    let tones = [0u32; 4]
+    for i in 0..4 { tones[i] = ink + std.num.max(tone - i.to_i32() * 4, 0).to_u32() }
+    // The first dot of the drawing with all its dots on the screen, and the first one after them.
+    let from = if start < 0 { std.num.min((each - 1 - start) / each, wide) } else { 0 }
+    let to = if start > 1024 { 0 } else { std.num.min((1024 - start) / each, wide) }
+    for y in std.num.max(m.top, top)..std.num.min(m.bottom, top + 8) {
+        let v = std.f32.floor(m.v.base + m.v.down * y.to_f32() + m.half_high).to_i32()
+        if v < 0 || v >= m.high.to_i32() { continue }
+        let line = sheet[(v * wide).to_u64()..((v + 1) * wide).to_u64()]
+        let row = (y - top).to_u64() * WIDE
+        // One that is only partly on the screen, at the left and at the right.
+        if from > 0 { for x in 0..std.num.max(start + from * each, 0) { s.plain_dot(line, from - 1, left_way, tones, row + x.to_u64(), mut px) } }
+        if to >= 0 && to < wide { for x in std.num.max(start + to * each, 0)..1024 { s.plain_dot(line, to, left_way, tones, row + x.to_u64(), mut px) } }
+        for t in from..to {
+            let byte = line[(if left_way { wide - 1 - t } else { t }).to_u64()].to_u32()
+            if byte == 0 { continue }
+            let color = s.inks[((tones[(byte >> 6).to_u64()] + ((byte & 63) << 4)) & 4095).to_u64()]
+            let at = row + (start + t * each).to_u64()
+            px[at] = color
+            px[at + 1] = color
+            px[at + 2] = color
+            if each == 4 { px[at + 3] = color }
+        }
+    }
+    true
+}
+
+@inline(always) @overflow(wrap) fn Stage.plain_dot(s: Stage, line: [u8], t: i32, left_way: bool, tones: [u32; 4], at: u64, mut px: [u32]) {
+    let byte = line[if left_way { line.len() - 1 - t.to_u64() } else { t.to_u64() }].to_u32()
+    if byte != 0 { px[at] = s.inks[((tones[(byte >> 6).to_u64()] + ((byte & 63) << 4)) & 4095).to_u64()] }
+}
+
+@overflow(wrap) fn Stage.draw_drawing(s: Stage, m: Mark, top: i32, art: [u8], mut px: [u32]) {
+    let from = m.art.to_u64()
+    let size = m.wide.to_u64() * m.high.to_u64()
+    if from + size > art.len() { return }
+    let sheet = art[from..from + size]
+    if s.draw_plain(m, top, sheet, mut px) || s.draw_large(m, top, sheet, mut px) { return }
+    let grain = std.simd.f32x8.splat(s.grain)
+    let (wide, high) = (m.wide.to_i32(), m.high.to_i32())
+    for y in std.num.max(m.top, top)..std.num.min(m.bottom, top + 8) {
+        let line = y.to_f32()
+        let row = (y - top).to_u64() * WIDE
+        let u_base = std.simd.f32x8.splat(m.u.base + m.u.down * line + m.half_wide)
+        let v_base = std.simd.f32x8.splat(m.v.base + m.v.down * line + m.half_high)
+        let light_base = std.simd.f32x8.splat(m.light.base + m.light.down * line)
+        let spots = (y & 7).to_u64() * 8
+        let (left, right) = m.span(line)
+        if left >= right { continue }
+        for group in (left / 8).to_u64()..((right + 7) / 8).to_u64() {
+            let xf = std.simd.i32x8.to_f32(std.simd.i32x8.splat((group * 8).to_i32()) + std.simd.i32x8.from_array(LANES_I))
+            let u = u_base + std.simd.f32x8.splat(m.u.across) * xf
+            let v = v_base + std.simd.f32x8.splat(m.v.across) * xf
+            let zero = std.simd.f32x8.splat(0.0)
+            let inside = (u >= zero) & (v >= zero) & (u < std.simd.f32x8.splat(m.wide.to_f32())) & (v < std.simd.f32x8.splat(m.high.to_f32()))
+            let mask = std.simd.boolx8.bitmask(inside)
+            if mask == 0 { continue }
+            let from = std.simd.i32x8.to_array(std.simd.f32x8.to_i32(v) * std.simd.i32x8.splat(wide) + std.simd.f32x8.to_i32(u))
+            let tone = tones(light_base + std.simd.f32x8.splat(m.light.across) * xf + grain * std.simd.f32x8.load_slice(SPOTS, spots))
+            let bytes = [0i32; 8]
+            for i in 0..8 { if (mask >> i.to_u32()) & 1 == 1 { bytes[i] = sheet[from[i].to_u64()].to_i32() } }
+            let there = std.simd.i32x8.from_array(bytes) != std.simd.i32x8.splat(0)
+            if std.simd.boolx8.bitmask(there) == 0 { continue }
+            let at = row + group * 8
+            let new = s.dots(std.simd.i32x8.from_array(bytes), m.ink, tone)
+            let under = std.simd.u32x8.load_slice(px, at)
+            let laid = if m.over || m.strength != 256 { lay(under, new, std.simd.u32x8.splat(m.strength), m.over) } else { new }
+            std.simd.u32x8.store_slice(std.simd.u32x8.select(there, laid, under), mut px, at)
+        }
+    }
+}

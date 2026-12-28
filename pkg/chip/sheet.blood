@@ -1,0 +1,93 @@
+/// The flat things in front of the scene: words, numbers, bars and the signs of the system. They are a `stage.Stage`, as in all other games, so a game writes them with the same calls.
+/// The processor paints only the bands that changed, and the chip lays the sheet over the picture. So a sign that stands still costs almost nothing.
+namespace chip
+
+/// The chip still reads the sheets of the last pictures while we write this one. So there are three, and each knows what is in it.
+const SHEETS: u64 = 3
+/// A sheet that is full of new things takes 65 ms, and then four pictures are late. So a game paints only so many dots of it in one picture, and shows the sheet before until the new one is whole.
+const AT_ONCE: u64 = 12288
+/// After so many pictures it paints all that is left: some games may change much in each picture.
+const WAITS: u64 = 10
+
+struct Sheets { pictures: [u32; 3], drawn: [[u64; 96]; 3], spans: [[f32; 192]; 3], turn: u64, waits: u64, empty: bool, program: u32, place: i32, px: Vec<u32> }
+
+const NO_SHEETS: Sheets = Sheets { pictures: [0; 3], drawn: [[0; 96]; 3], spans: [[0.0; 192]; 3], turn: 0, waits: 0, empty: true, program: 0, place: -1, px: [] }
+
+fn make_sheets() -> Sheets needs { Gl, Memory, std.sys.Stdio } {
+    let s = NO_SHEETS
+    for i in 0..SHEETS {
+        s.pictures[i] = picture(0x0de1, true, false, false)
+        Gl.picture(0x0de1, 0, 0x8058, 1024, 768, 0, 0x1908, 0x1401, 0)
+    }
+    s.program = build("", SHEET_VERT, SHEET_FRAG)
+    s.place = Gl.place(s.program, c"spans")
+    s.px = std.Vec.filled<u32>(stage.BAND_DOTS, 0)
+    s
+}
+
+/// From the first dot of a band that hides or lights anything to after the last one. (0, 0) when there is none.
+fn span(px: [u32]) -> (u64, u64) {
+    let (from, to) = (1024u64, 0u64)
+    for row in 0u64..8 { for x in 0u64..1024 { if px[row * 1024 + x] != 0 { from = std.num.min(from, x); to = std.num.max(to, x + 1) } } }
+    if to == 0 { (0, 0) } else { (from, to) }
+}
+
+/// Lays the stage over what the chip has drawn. The stage must be closed. With `all` the sheet of this picture is whole, however long that takes. With `later` it paints nothing new, and lays the sheet before.
+fn Sheets.draw(mut s: Sheets, st: stage.Stage, art: [u8], all: bool, later: bool) -> u64 needs { Gl } {
+    let bare = true
+    for band in 0..stage.BANDS { if !st.is_bare(band) { bare = false } }
+    if bare {
+        s.waits = 0
+        s.empty = true
+        return 0
+    }
+    let t = (s.turn + 1) % SHEETS
+    let dots: u64 = if later { 0 } else if all || s.waits >= WAITS { 0xffffffff } else { AT_ONCE }
+    let painted: u64 = 0
+    let whole = true
+    Gl.unit(0x84c0)
+    Gl.bind_picture(0x0de1, s.pictures[t])
+    Gl.store_how(0x0cf2, 1024)
+    for band in 0..stage.BANDS {
+        let sum: u64 = if st.is_bare(band) { 1 } else { st.band_sum(band) }
+        if s.drawn[t][band] == sum { continue }
+        if sum != 1 && dots == 0 {
+            whole = false
+            break
+        }
+        s.drawn[t][band] = sum
+        s.spans[t][band * 2] = 0.0
+        s.spans[t][band * 2 + 1] = 0.0
+        if sum == 1 { continue }
+        st.glass(band, art, mut s.px)
+        let (from, to) = span(s.px)
+        if to == 0 { continue }
+        dots = dots - std.num.min(dots, to - from)
+        painted = painted + to - from
+        s.spans[t][band * 2] = from.to_f32() / 1024.0
+        s.spans[t][band * 2 + 1] = to.to_f32() / 1024.0
+        Gl.part_of(0x0de1, 0, from.to_i32(), (band * 8).to_i32(), (to - from).to_i32(), 8, 0x1908, 0x1401, s.px.view_of()[from..])
+    }
+    Gl.store_how(0x0cf2, 0)
+    if whole {
+        s.turn = t
+        s.waits = 0
+        s.empty = false
+    } else {
+        s.waits = s.waits + 1
+        // What an old sheet says is of no use any more.
+        if s.empty { return painted }
+        Gl.bind_picture(0x0de1, s.pictures[s.turn])
+    }
+    Gl.on(0x0be2)
+    Gl.mix(1, 0x0303)
+    Gl.off(0x0b71)
+    Gl.off(0x0b44)
+    Gl.use_program(s.program)
+    Gl.set_fours(s.place, 48, s.spans[s.turn])
+    Gl.bind_list(0)
+    Gl.draw_many(5, 0, 4, 96)
+    Gl.on(0x0b71)
+    Gl.off(0x0be2)
+    painted
+}

@@ -1,0 +1,177 @@
+/// From things in the world to triangles on the screen.
+namespace stage
+
+/// Nothing nearer than this is drawn.
+const NEAREST: f32 = 0.05
+
+fn plane(a: Corner, b: Corner, c: Corner, over: f32, fa: f32, fb: f32, fc: f32) -> Plane {
+    let across = ((fb - fa) * (c.y - a.y) - (fc - fa) * (b.y - a.y)) * over
+    let down = ((fc - fa) * (b.x - a.x) - (fb - fa) * (c.x - a.x)) * over
+    // The value of a dot is the one in its middle.
+    Plane { base: fa - across * (a.x - 0.5) - down * (a.y - 0.5), across, down }
+}
+
+/// The side between two corners. It is made from the higher corner to the lower one, so that two triangles with one side have the very same numbers and no dot between them is missing or drawn twice.
+fn side(a: Corner, b: Corner) -> Side {
+    if a.y == b.y { return Side { x: 0.0, slope: 0.0, side: 0 } }
+    let goes_down = a.y < b.y
+    let (high, low) = if goes_down { (a, b) } else { (b, a) }
+    let slope = (low.x - high.x) / (low.y - high.y)
+    Side { x: high.x - 0.5 + (0.5 - high.y) * slope, slope, side: if goes_down { 1 } else { -1 } }
+}
+
+/// The first line or dot whose middle is not above this.
+fn first(at: f32) -> i32 { std.f32.ceil(at - 0.5).to_i32() }
+
+/// `a`, `b` and `c` are on the screen now, and their `z` is one divided by the distance.
+fn Stage.push(mut s: Stage, a: Corner, b: Corner, c: Corner, skin: Skin) {
+    let area = (b.x - a.x) * (c.y - a.y) - (c.x - a.x) * (b.y - a.y)
+    // From behind, or from the side.
+    if area <= 0.0 || s.count >= TRIANGLES { return }
+    let top = std.num.max(first(std.f32.min(a.y, std.f32.min(b.y, c.y))), 0)
+    let bottom = std.num.min(first(std.f32.max(a.y, std.f32.max(b.y, c.y))), 768)
+    if top >= bottom || std.f32.max(a.x, std.f32.max(b.x, c.x)) < 0.0 || std.f32.min(a.x, std.f32.min(b.x, c.x)) > 1024.0 { return }
+    let over = 1.0 / area
+    let no = Plane { base: 0.0, across: 0.0, down: 0.0 }
+    s.triangles[s.count.to_u64()] = Triangle {
+        top, bottom, sides: [side(a, b), side(b, c), side(c, a)],
+        near: plane(a, b, c, over, a.z, b.z, c.z),
+        light: plane(a, b, c, over, a.light, b.light, c.light),
+        u: if skin.art == 0 { no } else { plane(a, b, c, over, a.u * a.z, b.u * b.z, c.u * c.z) },
+        v: if skin.art == 0 { no } else { plane(a, b, c, over, a.v * a.z, b.v * b.z, c.v * c.z) },
+        ink: skin.ink, art: skin.art, wide_bits: skin.wide_bits, high_bits: skin.high_bits, sum: corners_sum(a, b, c, skin),
+        far: std.f32.min(16.0 / std.f32.sqrt(std.f32.min(a.z, std.f32.min(b.z, c.z))), 255.0).to_u32(),
+    }
+    s.count = s.count + 1
+}
+
+/// All of a triangle comes from its corners and its skin, so their sum is enough.
+fn corners_sum(a: Corner, b: Corner, c: Corner, skin: Skin) -> u32 {
+    let sum = corner_sum(corner_sum(corner_sum(skin.ink ^ (skin.art << 8) ^ (skin.wide_bits << 4) ^ skin.high_bits, a), b), c)
+    if skin.art == 0 { sum } else { drawn_sum(drawn_sum(drawn_sum(sum, a), b), c) }
+}
+@inline(always) @overflow(wrap) fn add(sum: u32, n: f32) -> u32 {
+    let next = (sum ^ std.f32.to_bits(n)) * 2654435761
+    next ^ (next >> 15)
+}
+@inline(always) fn corner_sum(sum: u32, c: Corner) -> u32 { add(add(add(add(sum, c.x), c.y), c.z), c.light) }
+@inline(always) fn drawn_sum(sum: u32, c: Corner) -> u32 { add(add(sum, c.u), c.v) }
+
+@derive(Copy)
+struct Skin { ink: u32, art: u32, wide_bits: u32, high_bits: u32 }
+
+@inline fn Stage.on_screen(s: Stage, c: Corner) -> Corner {
+    let near = 1.0 / c.z
+    Corner { x: 512.0 + c.x * s.zoom * near, y: 384.0 + c.y * s.zoom * near, z: near, ..c }
+}
+
+fn between(a: Corner, b: Corner) -> Corner {
+    let t = (NEAREST - a.z) / (b.z - a.z)
+    Corner { x: a.x + (b.x - a.x) * t, y: a.y + (b.y - a.y) * t, z: NEAREST, light: a.light + (b.light - a.light) * t, u: a.u + (b.u - a.u) * t, v: a.v + (b.v - a.v) * t }
+}
+
+/// Cuts away what is behind the eye.
+fn Stage.cut(mut s: Stage, a: Corner, b: Corner, c: Corner, skin: Skin) {
+    let inside = if a.z >= NEAREST { 1 } else { 0 } + if b.z >= NEAREST { 2 } else { 0 } + if c.z >= NEAREST { 4 } else { 0u32 }
+    if inside == 7 { return s.push(s.on_screen(a), s.on_screen(b), s.on_screen(c), skin) }
+    if inside == 0 { return }
+    // Turn it until the first corner is the one that is alone on its side.
+    let (p, q, r) = match inside { 1 => (a, b, c), 6 => (a, b, c), 2 => (b, c, a), 5 => (b, c, a), _ => (c, a, b) }
+    let pq = s.on_screen(between(p, q))
+    let pr = s.on_screen(between(p, r))
+    if inside == 1 || inside == 2 || inside == 4 { s.push(s.on_screen(p), pq, pr, skin) } else {
+        s.push(pq, s.on_screen(q), s.on_screen(r), skin)
+        s.push(pq, s.on_screen(r), pr, skin)
+    }
+}
+
+/// Things far away get darker or lighter until they are the backdrop.
+@inline fn Stage.tone(s: Stage, light: f32, distance: f32) -> f32 {
+    let left = if s.fog > 0.0 { std.f32.clamp(1.0 - distance / s.fog, 0.0, 1.0) } else { 1.0 }
+    std.f32.clamp(light * left, 0.0, 1.0) * 15.0
+}
+
+@inline fn Stage.sunlight(s: Stage, normal: Vec3) -> f32 { s.shade + (1.0 - s.shade) * std.f32.max(normal.dot(s.sun), 0.0) }
+
+/// Puts a thing on the stage. `points` has three numbers for each point. `faces` has four for each triangle: three points, clockwise when you look at it, and an ink.
+/// The faces are flat, each with one light. At most 1024 points.
+pub fn Stage.solid(mut s: Stage, points: [f32], faces: [u16], at: Place) {
+    let count = std.num.min(points.len() / 3, CORNERS)
+    for i in 0..count {
+        let w = at.out(vec(points[i * 3], points[i * 3 + 1], points[i * 3 + 2]))
+        s.world[i] = w
+        let e = s.eye.into(w)
+        s.corners[i] = Corner { x: e.x, y: e.y, z: e.z, light: 0.0, u: 0.0, v: 0.0 }
+    }
+    for f in 0..faces.len() / 4 {
+        let (i, j, k) = (faces[f * 4].to_u64(), faces[f * 4 + 1].to_u64(), faces[f * 4 + 2].to_u64())
+        let normal = s.world[k].minus(s.world[i]).cross(s.world[j].minus(s.world[i])).one_long()
+        // Most faces look away. This is cheaper than to find it out on the screen.
+        if normal.dot(s.eye.spot.minus(s.world[i])) <= 0.0 { continue }
+        let light = s.sunlight(normal)
+        let (a, b, c) = (s.corners[i], s.corners[j], s.corners[k])
+        let skin = Skin { ink: faces[f * 4 + 3].to_u32(), art: 0, wide_bits: 0, high_bits: 0 }
+        s.cut(Corner { light: s.tone(light, a.z), ..a }, Corner { light: s.tone(light, b.z), ..b }, Corner { light: s.tone(light, c.z), ..c }, skin)
+    }
+}
+
+/// As `solid`, for round things: `normals` has the direction of each point, so that the light goes smoothly over the faces.
+pub fn Stage.round(mut s: Stage, points: [f32], normals: [f32], faces: [u16], at: Place) {
+    let count = std.num.min(std.num.min(points.len(), normals.len()) / 3, CORNERS)
+    let turn = Place { spot: vec(0.0, 0.0, 0.0), ..at }
+    for i in 0..count {
+        let e = s.eye.into(at.out(vec(points[i * 3], points[i * 3 + 1], points[i * 3 + 2])))
+        let normal = turn.out(vec(normals[i * 3], normals[i * 3 + 1], normals[i * 3 + 2])).one_long()
+        s.corners[i] = Corner { x: e.x, y: e.y, z: e.z, light: s.tone(s.sunlight(normal), e.z), u: 0.0, v: 0.0 }
+    }
+    for f in 0..faces.len() / 4 {
+        let skin = Skin { ink: faces[f * 4 + 3].to_u32(), art: 0, wide_bits: 0, high_bits: 0 }
+        s.cut(s.corners[faces[f * 4].to_u64()], s.corners[faces[f * 4 + 1].to_u64()], s.corners[faces[f * 4 + 2].to_u64()], skin)
+    }
+}
+
+/// A thing that mirrors the world around it: chrome, glass, wet stone. The world is in a drawing of a ball that mirrors it: `art` is where it begins, and each of its sides is `1 << bits` dots. Only things with round normals look right.
+pub fn Stage.chrome(mut s: Stage, shape: Shape, at: Place, art: u32, bits: u32, ink: u32) {
+    let turn = Place { spot: vec(0.0, 0.0, 0.0), ..at }
+    let half = (1u32 << bits).to_f32() * 0.5
+    let looks = Place { spot: vec(0.0, 0.0, 0.0), ..s.eye }
+    for i in 0..shape.many_points.to_u64() {
+        let e = s.eye.into(at.out(vec(shape.points[i * 3], shape.points[i * 3 + 1], shape.points[i * 3 + 2])))
+        let normal = looks.into(turn.out(vec(shape.normals[i * 3], shape.normals[i * 3 + 1], shape.normals[i * 3 + 2])).one_long())
+        s.corners[i] = Corner { x: e.x, y: e.y, z: e.z, light: s.tone(1.0, e.z), u: half + normal.x * half * 0.96, v: half + normal.y * half * 0.96 }
+    }
+    for f in 0..shape.many_faces.to_u64() {
+        let skin = Skin { ink: shape.faces[f * 4 + 3].to_u32() + ink, art: art + 1, wide_bits: bits, high_bits: bits }
+        s.cut(s.corners[shape.faces[f * 4].to_u64()], s.corners[shape.faces[f * 4 + 1].to_u64()], s.corners[shape.faces[f * 4 + 2].to_u64()], skin)
+    }
+}
+
+/// A drawing in the world: a wall, a floor or a sign. It has four corners, clockwise from the top left one. The drawing has a size of `1 << wide_bits` by `1 << high_bits`, and each of its bytes is an ink. `many` says how often it is there next to itself. `ink` is added to the inks of the drawing.
+pub fn Stage.board(mut s: Stage, a: Vec3, b: Vec3, c: Vec3, d: Vec3, art: u32, wide_bits: u32, high_bits: u32, many_wide: f32, many_high: f32, ink: u32) {
+    let light = s.sunlight(d.minus(a).cross(b.minus(a)).one_long())
+    s.lit_board(a, b, c, d, art, wide_bits, high_bits, many_wide, many_high, ink, [light; 4])
+}
+
+/// As `board`, with a light of its own at each corner, from 0 for dark to 1 for the full color. Between them the light is smooth: a torch on a wall, a street under a lamp. The sun of the stage does nothing here, and the fog works as always.
+pub fn Stage.lit_board(mut s: Stage, a: Vec3, b: Vec3, c: Vec3, d: Vec3, art: u32, wide_bits: u32, high_bits: u32, many_wide: f32, many_high: f32, ink: u32, lights: [f32; 4]) {
+    if d.minus(a).cross(b.minus(a)).dot(s.eye.spot.minus(a)) <= 0.0 { return }
+    let u = (1u32 << wide_bits).to_f32() * many_wide
+    let v = (1u32 << high_bits).to_f32() * many_high
+    let skin = Skin { ink, art: art + 1, wide_bits, high_bits }
+    let (p, q, r, t) = (s.seen(a, lights[0], 0.0, 0.0), s.seen(b, lights[1], u, 0.0), s.seen(c, lights[2], u, v), s.seen(d, lights[3], 0.0, v))
+    s.cut(p, q, r, skin)
+    s.cut(p, r, t, skin)
+}
+
+fn Stage.seen(s: Stage, w: Vec3, light: f32, u: f32, v: f32) -> Corner {
+    let e = s.eye.into(w)
+    Corner { x: e.x, y: e.y, z: e.z, light: s.tone(light, e.z), u, v }
+}
+
+/// Where a place in the world is on the screen, and how large something that is 1 long is there. The size is 0 for what is behind the eye.
+pub fn Stage.spot(s: Stage, w: Vec3) -> (f32, f32, f32) {
+    let e = s.eye.into(w)
+    if e.z < NEAREST { return (0.0, 0.0, 0.0) }
+    let size = s.zoom / e.z
+    (512.0 + e.x * size, 384.0 + e.y * size, size)
+}

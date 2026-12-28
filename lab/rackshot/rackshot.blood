@@ -1,0 +1,161 @@
+/// One picture of the menu on this computer, through the code of the chip that the handheld runs: `rackshot <out.ppm> <what> <milliseconds> <cart>...`. bin/rackshot makes a PNG of it.
+/// What and the carts are as for lab/look. A cart that ends in .end is only the last bytes of one, with its label: so the tabs of the old systems need no games here. `compare` in what also paints the same stage with the processor, as the painted menu does, into <out>.painted.ppm, and says in how many dots the two differ.
+namespace rackshot
+
+fn file_of(path: str, most: i64) -> Vec<u8> needs { brick.Kernel } {
+    let name = brick.Name.new()
+    name.text(path)
+    bytes_at(name, most)
+}
+
+fn bytes_at(name: brick.Name, most: i64) -> Vec<u8> needs { brick.Kernel } {
+    let size = brick.size_at(name)
+    let none: Vec<u8> = []
+    if size <= 0 || size > most { return none }
+    let bytes = std.Vec.filled<u8>(size.to_u64(), 0)
+    if brick.read_file(name, mut bytes) != size.to_u64() { return none }
+    bytes
+}
+
+fn write_ppm(path: str, dots: [u32]) -> bool needs { brick.Kernel } {
+    let out = std.bytes.of_str("P6\n1024 768\n255\n")
+    for dot in dots { for by in [0u32, 8, 16] { out.push(((dot >> by) & 255).to_u8()) } }
+    let name = brick.Name.new()
+    name.text(path)
+    brick.write_file(name, out, 420)
+}
+
+/// The file `<folder>/<name of the cart with no folder and no ending>.label`.
+fn label_of(folder: str, cart: str) -> brick.Name {
+    let name = brick.Name.new()
+    name.text(folder)
+    name.text("/")
+    let own = brick.Name.new()
+    own.text(cart)
+    name.add(own.stem())
+    name.text(".label")
+    name
+}
+
+fn named(folder: str, title: str) -> brick.Name {
+    let name = brick.Name.new()
+    name.text(folder)
+    name.text("/")
+    name.text(title)
+    name.text(".label")
+    name
+}
+
+/// Gives the label in the file to the chip, and returns its color, or 99.
+fn take(mut f: chip.Shelf, name: brick.Name, slot: u32) -> u32 needs { brick.Kernel, chip.Gl } {
+    let bytes = bytes_at(name, 0x100000)
+    if bytes.len() < 32 { return 99 }
+    let words = std.Vec.filled<u32>(bytes.len() / 4, 0)
+    for i in 0..words.len() { words[i] = bytes[i * 4].to_u32() | (bytes[i * 4 + 1].to_u32() << 8) | (bytes[i * 4 + 2].to_u32() << 16) | (bytes[i * 4 + 3].to_u32() << 24) }
+    if !f.take_label(slot, words.view_of()) { return 99 }
+    words[1]
+}
+
+fn shoot(a: [str]) -> i32 needs { brick.Kernel, chip.Egl, chip.Gl, chip.Memory, std.sys.Stdio, std.sys.Env } {
+    let d = chip.Driver.open(false, 4, 1024, 768)
+    let own = !d.works()
+    if own { d = chip.Driver.open(false, 0, 1024, 768) }
+    if !d.works() { brick.say("no driver for the chip"); return 1 }
+    // HOMEBOY_CHIP_LOOKS: how many looks for each dot, as in host/deepmenu.
+    let looks = match std.sys.Env.var("HOMEBOY_CHIP_LOOKS") { .Some(v) => (std.num.parse_u64(v) ?? 2).to_i32(), .None => 2 }
+    let f = chip.open_shelf(own || !d.is_handheld(), looks)
+    if !f.works { brick.say("the chip cannot draw the menu"); return 1 }
+    let st = stage.empty()
+    st.begin()
+    let s = shell.blank(if a[1].starts_with("volt") { 2 } else { 1 })
+    s.show_battery(70, false)
+    let carts: Vec<u64> = []
+    for i in 3..a.len() {
+        let file = file_of(a[i], 0x4000000)
+        // A file that ends in .end is only the end of a cart, with its label: an old game, without the game.
+        let added = if a[i].ends_with(".end") { s.put_end([0; 16], file, file.len().to_u32(), i.to_u32()) } else { s.put([], file) }
+        if file.len() > 0 && added { carts.push(i) }
+    }
+    let ms = (std.num.parse_u64(a[2]) ?? 5000).to_u32()
+    s.use_solid(!a[1].contains("compare"))
+    s.pose(a[1], ms, mut st)
+    st.close()
+    // `bare` in what: only the cartridges, on the dark ground of the new menu.
+    if a[1].contains("bare") {
+        st.clear()
+        st.paper = 0xff1f0e1b
+        st.close()
+    }
+    if !chip.can_draw(st) { brick.say("the chip cannot draw this page: the painter has it") }
+    // The labels of bin/labels, from the folder in LABELS: `<stem of the cart>.label`, and PLAYER-1 and PLAYER-2 for the portraits.
+    match std.sys.Env.var("LABELS") {
+        .Some(folder) => {
+            for i in 0..carts.len() {
+                let color = take(mut f, label_of(folder, a[carts[i]]), i.to_u32())
+                if color != 99 { s.tell_color(i.to_u32(), color) }
+            }
+            let _ = take(mut f, named(folder, "PLAYER-2"), rack.TWO)
+            let _ = take(mut f, named(folder, "PLAYER-1"), rack.ONE)
+            st.clear()
+            s.draw(ms, mut st)
+            st.close()
+        }
+        .None => {}
+    }
+    let r = if a[1].contains("compare") { rack.empty() } else { s.rack() }
+    let _ = f.paint(r, st, s.art)
+    // How many dots the faces of each kind of mark cover: what the chip shades.
+    if a[1].contains("areas") {
+        let numbers = std.Vec.filled<f32>(2048 * stage.CHIP_NUMBERS, 0.0)
+        let many = st.chip_marks(mut numbers)
+        let areas = [0.0f32; 3]
+        let counts = [0u32; 3]
+        for i in 0..many {
+            let m = i * stage.CHIP_NUMBERS
+            let kind = std.num.min(numbers[m + 7].to_u64(), 2)
+            areas[kind] += (numbers[m + 2] - numbers[m]) * (numbers[m + 3] - numbers[m + 1])
+            counts[kind] += 1
+            if (numbers[m + 2] - numbers[m]) * (numbers[m + 3] - numbers[m + 1]) > 50000.0 { brick.say("large mark $i kind $kind: ${numbers[m]} ${numbers[m + 1]} ${numbers[m + 2]} ${numbers[m + 3]}") }
+        }
+        brick.say("blocks ${counts[0]} cover ${areas[0] / 786432.0} screens, letters ${counts[1]} ${areas[1] / 786432.0}, drawings ${counts[2]} ${areas[2] / 786432.0}; split at ${st.split_at}")
+    }
+    let dots = f.take()
+    if !write_ppm(a[0], dots) { brick.say("cannot write ${a[0]}"); return 1 }
+    brick.say("${f.marks()} marks, ${r.many} cartridges")
+    if a[1].contains("compare") {
+        let painted = std.Vec.filled<u32>(1024 * 768, 0)
+        let band = std.Vec.filled<u32>(stage.BAND_DOTS, 0)
+        for number in 0..stage.BANDS {
+            st.band(number, s.art, mut band)
+            for i in 0..stage.BAND_DOTS { painted[number * stage.BAND_DOTS + i] = band[i] }
+        }
+        let _ = write_ppm("${a[0]}.painted.ppm", painted)
+        let (some, many) = (0u64, 0u64)
+        for i in 0..painted.len() {
+            let most: u32 = 0
+            for by in [0u32, 8, 16] {
+                let (p, q) = ((painted[i] >> by) & 255, (dots[i] >> by) & 255)
+                most = std.num.max(most, if p > q { p - q } else { q - p })
+            }
+            if most > 2 { some += 1 }
+            if most > 24 { many += 1 }
+        }
+        brick.say("against the painter: $some dots differ by more than 2, $many by more than 24")
+    }
+    d.close()
+    0
+}
+
+/// The other end of `brick.Page`.
+@export("brick_put") pub fn put(px: [u32], mut page: [u32]) { brick.put(px, mut page) }
+
+pub fn main() needs { std.sys.Stdio, std.sys.Env } {
+    let args = std.os.args()
+    provide { brick.Kernel, brick.Page, std.tasks.PoolTasks, chip.Egl, chip.Gl, chip.Memory } {
+        let nothing = [0u32; 1]
+        put([], mut nothing)
+        let code: i32 = 1
+        if args.len() < 3 { brick.say("usage: rackshot <out.ppm> <what> <milliseconds> <cart>...") } else { code = shoot(args) }
+        brick.leave(code)
+    }
+}

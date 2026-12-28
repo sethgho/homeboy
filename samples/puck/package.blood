@@ -1,0 +1,7 @@
+Package {
+    name: "puck"
+    version: "0.2.0"
+    caps: []
+    deps: [Dep { name: "pixels" }, Dep { name: "sound" }, Dep { name: "stage" }, Dep { name: "house" }, Dep { name: "pair" }]
+    ffi: Ffi { symbols: ["cart_*"] }
+}

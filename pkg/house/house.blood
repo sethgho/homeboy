@@ -1,0 +1,145 @@
+/// The Homeboy look, for the menu and for each game: two inks on newsprint, thick black lines, and letters printed two times.
+/// A game calls `dress` at its start. Then it has these inks, and 16 to 252 are free for its own.
+namespace house
+
+/// These are the same in each light.
+pub const BLACK: u32 = 1
+pub const PAPER: u32 = 2
+/// The two inks of the house. The menu of the second handheld has them the other way round.
+pub const ICE: u32 = 3
+pub const VOLT: u32 = 4
+/// Dark things that still have a light side.
+pub const DARK: u32 = 5
+/// Paper that still has a dark side.
+pub const PLATE: u32 = 6
+pub const TABLE: u32 = 7
+pub const RED: u32 = 8
+/// The first ink that is free.
+pub const FREE: u32 = 16
+
+pub const BLACK_COLOR: u32 = 0xff181410
+pub const PAPER_COLOR: u32 = 0xffd2e8f2
+pub const ICE_COLOR: u32 = 0xffd0c088
+pub const VOLT_COLOR: u32 = 0xff28dce6
+pub const RED_COLOR: u32 = 0xff3040e8
+
+/// Gives the stage the inks and the light of the house.
+pub fn dress(mut st: stage.Stage) {
+    st.shade = 0.45
+    st.grain = 1.0
+    st.sun = stage.vec(-0.35, -0.75, -0.6).one_long()
+    st.paper = PAPER_COLOR
+    st.flat_ink(BLACK, BLACK_COLOR)
+    st.flat_ink(PAPER, PAPER_COLOR)
+    st.color_ink(ICE, ICE_COLOR)
+    st.color_ink(VOLT, VOLT_COLOR)
+    st.ink(DARK, 0xff181410, 0xff3c342c, 0xff807468)
+    st.ink(PLATE, 0xff94a8b4, 0xffd2e8f2, 0xfff4faff)
+    st.ink(TABLE, 0xff181410, 0xff2c241c, 0xff584c40)
+    st.color_ink(RED, RED_COLOR)
+}
+
+/// The sun of the house, with the shadow of its print beside it.
+pub fn sun(mut st: stage.Stage, x: f32, y: f32, radius: f32, ink: u32, under: u32) {
+    st.disc(x + radius * 0.055, y + radius * 0.05, radius, stage.with(under).lit(0.55).strong(0.55).over())
+    st.disc(x, y, radius, stage.with(ink).fade(0.95, 0.35))
+    st.disc(x, y, radius, stage.with(BLACK).edge(5.0))
+}
+
+/// The wall, down to the table at `y`.
+pub fn wall(mut st: stage.Stage, y: f32) { st.block(0.0, 0.0, 1024.0, y + 8.0, stage.with(PLATE).fade(0.62, 0.42)) }
+
+/// The dark table that stands before the wall, from `y` down.
+pub fn table(mut st: stage.Stage, y: f32) {
+    st.block(0.0, y, 1024.0, 768.0 - y, stage.with(TABLE).fade(0.95, 0.1))
+    st.block(0.0, y - 3.0, 1024.0, 6.0, stage.with(BLACK))
+}
+
+/// A soft shadow on the floor, under something that is `size` dots wide.
+pub fn shadow(mut st: stage.Stage, x: f32, y: f32, size: f32, strong: f32) { st.block(x - size * 0.5, y - size * 0.075, size, size * 0.15, stage.with(BLACK).round(60.0).soft(26.0).strong(strong)) }
+
+/// A round key and what it does. Returns where the next one goes.
+pub fn key(mut st: stage.Stage, x: f32, letter: str, word: str, on: bool) -> f32 { key_at(mut st, x, 726.0, letter, word, on) }
+
+/// The same with its middle at any height.
+pub fn key_at(mut st: stage.Stage, x: f32, y: f32, letter: str, word: str, on: bool) -> f32 {
+    let part = if on { 1.0 } else { 0.35 }
+    let wide = stage.wide_of(stage.Type.Text, stage.bytes(word), 34.0)
+    st.disc(x + 23.0, y, 23.0, stage.with(PAPER).strong(part))
+    st.write_mid(stage.Type.Sign, x + 23.0, y + 10.0, 28.0, letter, stage.with(BLACK))
+    st.write(stage.Type.Text, x + 58.0, y + 11.0, 34.0, word, stage.with(PAPER).strong(part))
+    x + 58.0 + wide + 40.0
+}
+
+/// A title as large as the room allows, printed two times: `under` is a little beside `ink`.
+pub fn title(mut st: stage.Stage, y: f32, most: f32, text: [u8], ink: u32, under: u32) {
+    let size = std.f32.min(most, 900.0 / std.f32.max(stage.wide_of(stage.Type.Sign, text, 1.0), 0.1))
+    let x = 512.0 - stage.wide_of(stage.Type.Sign, text, size) * 0.5
+    st.letters(stage.Type.Sign, x + size * 0.06, y + size * 0.06, size, text, stage.with(under))
+    st.letters(stage.Type.Sign, x, y, size, text, stage.with(ink))
+}
+
+/// Words in a bubble, with their middle at 512.
+pub fn bubble(mut st: stage.Stage, y: f32, words: str) { bubble_of(mut st, y, stage.bytes(words)) }
+
+pub fn bubble_of(mut st: stage.Stage, y: f32, words: [u8]) {
+    let wide = stage.wide_of(stage.Type.Text, words, 44.0) + 64.0
+    let left = 512.0 - wide * 0.5
+    st.block(left + 6.0, y + 6.0, wide, 66.0, stage.with(BLACK).round(33.0))
+    st.block(left, y, wide, 66.0, stage.with(PAPER).round(33.0))
+    st.block(left, y, wide, 66.0, stage.with(BLACK).round(33.0).edge(4.0))
+    st.letters_mid(stage.Type.Text, 512.0, y + 48.0, 44.0, words, stage.with(BLACK))
+}
+
+/// Paper falls over the whole screen. `t` is in seconds.
+@overflow(wrap) pub fn party(mut st: stage.Stage, t: f32) {
+    for i in 0u32..70 {
+        let dice = (i + 1) * 2654435761
+        let x = (dice % 1024).to_f32() + std.f32.sin(t * 2.0 + i.to_f32()) * 30.0
+        let y = (t * (140.0 + ((dice >> 12) % 160).to_f32()) + ((dice >> 20) % 800).to_f32()) % 800.0 - 20.0
+        st.block(x, y, 18.0, 10.0, stage.with(match i % 3 { 0 => ICE, 1 => VOLT, _ => PAPER }).turned(t * 3.0 + i.to_f32()))
+    }
+}
+
+/// The number of points, at the top left. `pop` goes from 1 to 0 after each new point, and makes it jump.
+pub fn score(mut st: stage.Stage, points: u32, pop: f32) {
+    let size = 92.0 + pop * 26.0
+    let digits: u32 = if points > 999 { 4 } else if points > 99 { 3 } else if points > 9 { 2 } else { 1 }
+    let x = 40.0 + digits.to_f32() * 0.64 * size
+    let y = 104.0 + pop * 8.0
+    // A sticker: one can read it on each ground.
+    st.number(stage.Type.Sign, x + 5.0, y + 5.0, size, points, stage.with(BLACK).fat(9.0))
+    st.number(stage.Type.Sign, x, y, size, points, stage.with(PAPER).fat(9.0))
+    st.number(stage.Type.Sign, x + 4.0, y + 4.0, size, points, stage.with(VOLT))
+    st.number(stage.Type.Sign, x, y, size, points, stage.with(BLACK))
+}
+
+/// The end of a game: a poster that falls in. `t` is the time since the end in seconds.
+pub fn ending(mut st: stage.Stage, t: f32, points: u32, best: u32, record: bool) {
+    let in_ = 1.0 - std.f32.clamp(t * 2.6 - 0.4, 0.0, 1.0)
+    let y = 150.0 - in_ * in_ * in_ * 760.0
+    st.block(0.0, 0.0, 1024.0, 768.0, stage.with(BLACK).strong(std.f32.min(t * 1.2, 0.45)))
+    st.block(250.0, y + 14.0, 552.0, 430.0, stage.with(BLACK).round(28.0))
+    st.block(236.0, y, 552.0, 430.0, stage.with(PLATE).fade(0.75, 0.5).round(28.0))
+    st.block(236.0, y, 552.0, 430.0, stage.with(BLACK).round(28.0).edge(6.0))
+    if record { party(mut st, t) }
+    title(mut st, y + 108.0, 72.0, stage.bytes(if record { "NEW BEST" } else { "GAME OVER" }), BLACK, if record { VOLT } else { ICE })
+    mid_number(mut st, 512.0, y + 290.0, 190.0, points)
+    if !record {
+        st.write(stage.Type.Text, 400.0, y + 372.0, 46.0, "Best", stage.with(BLACK))
+        st.number(stage.Type.Sign, 624.0, y + 373.0, 44.0, best, stage.with(BLACK))
+    }
+    if t > 0.7 {
+        // A sticker on the edge of the poster, so what the game has below stays free.
+        let pop = std.f32.min((t - 0.7) * 6.0, 1.0)
+        st.block(512.0 - 98.0 * pop, y + 430.0 - 35.0 * pop, 196.0 * pop, 70.0 * pop, stage.with(BLACK).round(35.0 * pop))
+        if pop >= 1.0 { let _ = key_at(mut st, 442.0, y + 430.0, "A", "Again", true) }
+    }
+}
+
+fn mid_number(mut st: stage.Stage, x: f32, y: f32, size: f32, points: u32) {
+    let digits: u32 = if points > 999 { 4 } else if points > 99 { 3 } else if points > 9 { 2 } else { 1 }
+    let right = x + digits.to_f32() * 0.32 * size
+    st.number(stage.Type.Sign, right + size * 0.06, y + size * 0.06, size, points, stage.with(VOLT))
+    st.number(stage.Type.Sign, right, y, size, points, stage.with(BLACK))
+}

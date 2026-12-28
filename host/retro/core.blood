@@ -1,0 +1,233 @@
+/// The core: a program that is another machine, as a NES or a Game Boy. It is a library that bin/cores builds, and the linker puts it beside this program.
+/// All of them have the same calls, those of libretro. A core gives its picture and its sound by calling us back, and such a call brings nothing of ours along.
+/// So what it gives goes to a piece of memory with a place that never changes, the desk. We reach it only with memcpy.
+namespace retro
+
+shareable extern service Core {
+    fn set_environment(call: std.ffi.CFn<fn(u32, u64) -> bool>) = "retro_set_environment";
+    fn set_picture(call: std.ffi.CFn<fn(u64, u32, u32, u64) -> ()>) = "retro_set_video_refresh";
+    fn set_sample(call: std.ffi.CFn<fn(i16, i16) -> ()>) = "retro_set_audio_sample";
+    fn set_samples(call: std.ffi.CFn<fn(u64, u64) -> u64>) = "retro_set_audio_sample_batch";
+    fn set_poll(call: std.ffi.CFn<fn() -> ()>) = "retro_set_input_poll";
+    fn set_buttons(call: std.ffi.CFn<fn(u32, u32, u32, u32) -> i16>) = "retro_set_input_state";
+    fn init() = "retro_init";
+    fn load(@ptr game: [Game]) -> bool = "retro_load_game";
+    fn about(@ptr mut out: [About]) = "retro_get_system_av_info";
+    fn run() = "retro_run";
+    fn reset() = "retro_reset";
+    fn state_size() -> u64 = "retro_serialize_size";
+    fn take_state(mut out: [u8]) -> bool = "retro_serialize";
+    fn give_state(state: [u8]) -> bool = "retro_unserialize";
+    fn memory(which: u32) -> u64 = "retro_get_memory_data";
+    fn memory_size(which: u32) -> u64 = "retro_get_memory_size";
+}
+
+/// The addresses of our own functions, for the core.
+shareable extern service Ours {
+    @c_symbol("homeboy_environment") fn environment() -> std.ffi.CFn<fn(u32, u64) -> bool>
+    @c_symbol("homeboy_picture") fn picture() -> std.ffi.CFn<fn(u64, u32, u32, u64) -> ()>
+    @c_symbol("homeboy_sample") fn sample() -> std.ffi.CFn<fn(i16, i16) -> ()>
+    @c_symbol("homeboy_samples") fn samples() -> std.ffi.CFn<fn(u64, u64) -> u64>
+    @c_symbol("homeboy_poll") fn poll() -> std.ffi.CFn<fn() -> ()>
+    @c_symbol("homeboy_buttons") fn buttons() -> std.ffi.CFn<fn(u32, u32, u32, u32) -> i16>
+}
+
+/// memcpy, in the shapes that we need.
+shareable extern service Move {
+    fn map(at: u64, size: u64, may: i32, how: i32, file: i32, from: i64) -> u64 = "mmap";
+    fn between(to: u64, from: u64, size: u64) -> u64 = "memcpy";
+    fn put(to: u64, @ptr from: [u32], size: u64) -> u64 = "memcpy";
+    fn put_bytes(to: u64, @ptr from: [u8], size: u64) -> u64 = "memcpy";
+    fn put_words(to: u64, @ptr from: [u64], size: u64) -> u64 = "memcpy";
+    fn get(@ptr mut to: [u32], from: u64, size: u64) -> u64 = "memcpy";
+    fn get_words(@ptr mut to: [u64], from: u64, size: u64) -> u64 = "memcpy";
+    fn get_bytes(@ptr mut to: [u8], from: u64, size: u64) -> u64 = "memcpy";
+    fn get_sound(@ptr mut to: [i16], from: u64, size: u64) -> u64 = "memcpy";
+    fn put_sound(to: u64, @ptr from: [i16], size: u64) -> u64 = "memcpy";
+}
+
+@repr(C) @derive(Copy) pub struct Game { path: u64, data: u64, size: u64, more: u64 }
+@repr(C) @derive(Copy) pub struct About { wide: u32, high: u32, most_wide: u32, most_high: u32, shape: f32, pad: u32, pictures: f64, samples: f64 }
+
+/// The desk: some numbers, then the picture as the core gave it, then its sound.
+const DESK: u64 = 0x5000000000
+/// The name of the file of the game.
+const PATH: u64 = 0x5000000100
+const PICTURE: u64 = 0x5000001000
+const SOUND: u64 = 0x5000201000
+const DESK_SIZE: u64 = 0x241000
+/// What fits: 512 by 512 dots, and 65536 times left and right.
+const MOST_WIDE: u32 = 512
+const MOST_HIGH: u32 = 512
+const MOST_SOUND: u32 = 65536
+/// The numbers: how a dot is written, how wide and high the picture is, the buttons, and how much sound there is.
+const FORMAT: u64 = 0
+const WIDE: u64 = 1
+const HIGH: u64 = 2
+const BUTTONS: u64 = 3
+const SOUNDS: u64 = 4
+/// The buttons of the second player.
+const SECOND: u64 = 5
+
+fn read(at: u64) -> u32 needs { Move } {
+    let out = [0u32; 1]
+    let _ = Move.get(mut out, DESK + at * 4, 4)
+    out[0]
+}
+fn write(at: u64, value: u32) needs { Move } { let _ = Move.put(DESK + at * 4, [value], 4) }
+
+/// False when the kernel does not give the memory at that place.
+pub fn lay_desk() -> bool needs { Move } { Move.map(DESK, DESK_SIZE, 3, 0x100000 | 0x22, -1, 0) == DESK }
+
+const FOLDER: std.ffi.CStr = c"/tmp"
+
+/// What a core wants to know from us, by its number in libretro. To all else we say that we do not have it, and then a core does what it does by itself.
+@c_fn("homeboy_environment") fn environment(what: u32, about: u64) -> bool {
+    provide { Move } {
+        match what & 0xffff {
+            // A picture can be the same as the one before.
+            3 => { let _ = Move.put_bytes(about, [1u8], 1); true }
+            9 | 31 => { let _ = Move.put_words(about, [FOLDER.as_ptr()], 8); true }
+            10 => { let _ = Move.between(DESK + FORMAT * 4, about, 4); true }
+            // What we wish: a name in, and our word out. Else a Game Boy game gets the frame of the Super Game Boy, and is small in it.
+            15 => { wish(about) }
+            // No wish of ours is new.
+            17 => { let _ = Move.put_bytes(about, [0u8], 1); true }
+            // The buttons all in one number.
+            51 => { true }
+            _ => { false }
+        }
+    }
+}
+
+const FRAME: str = "mgba_sgb_borders"
+
+fn wish(about: u64) -> bool needs { Move } {
+    let name = [0u64; 1]
+    let _ = Move.get_words(mut name, about, 8)
+    if name[0] == 0 { return false }
+    for i in 0..FRAME.len() {
+        let letter = [0u8; 1]
+        let _ = Move.get_bytes(mut letter, name[0] + i, 1)
+        if letter[0] != FRAME.byte(i) { return false }
+    }
+    let _ = Move.put_words(about + 8, [c"OFF".as_ptr()], 8)
+    true
+}
+
+@c_fn("homeboy_picture") fn picture(from: u64, wide: u32, high: u32, line: u64) {
+    if from == 0 || wide > MOST_WIDE || high > MOST_HIGH { return }
+    provide { Move } {
+        write(WIDE, wide)
+        write(HIGH, high)
+        let size = wide.to_u64() * (if read(FORMAT) == 1 { 4 } else { 2 })
+        for y in 0..high.to_u64() { let _ = Move.between(PICTURE + y * 2048, from + y * line, size) }
+    }
+}
+
+@c_fn("homeboy_samples") fn samples(from: u64, count: u64) -> u64 {
+    provide { Move } {
+        let has = read(SOUNDS)
+        let more = std.num.min(count, (MOST_SOUND - has).to_u64())
+        let _ = Move.between(SOUND + has.to_u64() * 4, from, more * 4)
+        write(SOUNDS, has + more.to_u32())
+    }
+    count
+}
+
+@c_fn("homeboy_sample") fn sample(left: i16, right: i16) {
+    provide { Move } {
+        let has = read(SOUNDS)
+        if has < MOST_SOUND {
+            let _ = Move.put_sound(SOUND + has.to_u64() * 4, [left, right], 4)
+            write(SOUNDS, has + 1)
+        }
+    }
+}
+
+@c_fn("homeboy_poll") fn poll() {}
+
+@c_fn("homeboy_buttons") fn buttons(player: u32, kind: u32, index: u32, which: u32) -> i16 {
+    if player > 1 || kind != 1 { return 0 }
+    let out: i16 = 0
+    provide { Move } {
+        let down = read(if player == 0 { BUTTONS } else { SECOND })
+        out = if which == 256 { down.to_i16() } else if which < 16 { ((down >> which) & 1).to_i16() } else { 0 }
+    }
+    out
+}
+
+/// The name of each button in libretro, beside ours.
+const NAMES: [(u32, u32); 13] = [(1, 4), (2, 5), (4, 6), (8, 7), (16, 8), (32, 0), (64, 9), (128, 1), (0x10000, 2), (1024, 10), (2048, 11), (0x1000, 12), (0x2000, 13)]
+/// START has a number of its own in a pad: `START_DOWN`. `player` is 0 or 1.
+pub const START_DOWN: u32 = 0x40000000
+pub fn press(player: u32, pad: u32) needs { Move } {
+    let down = if pad & START_DOWN != 0 { 8u32 } else { 0 }
+    for (ours, theirs) in NAMES { if pad & ours != 0 { down = down | (1u32 << theirs) } }
+    write(if player == 0 { BUTTONS } else { SECOND }, down)
+}
+
+/// Connects the core with the desk.
+pub fn begin() needs { Core, Ours } {
+    Core.set_environment(Ours.environment())
+    Core.set_picture(Ours.picture())
+    Core.set_sample(Ours.sample())
+    Core.set_samples(Ours.samples())
+    Core.set_poll(Ours.poll())
+    Core.set_buttons(Ours.buttons())
+    Core.init()
+    Core.set_picture(Ours.picture())
+}
+
+/// Gives the core its game: the name of the file, and the same bytes in memory. False when it does not want it.
+pub fn load(path: [u8], place: u64, size: u64) -> bool needs { Core, Move } {
+    let name = [0u8; 64]
+    for i in 0..std.num.min(path.len(), 63) { name[i] = path[i] }
+    let _ = Move.put_bytes(PATH, name, 64)
+    Core.load([Game { path: PATH, data: place, size, more: 0 }])
+}
+
+/// How large the last picture is.
+pub fn picture_size() -> (u64, u64) needs { Move } { (read(WIDE).to_u64(), read(HIGH).to_u64()) }
+
+/// Puts the last picture on the film, in our colors. Of a picture with more than 256 lines each second one counts.
+pub fn develop(mut film: [u32]) needs { Move } {
+    let (wide, high) = picture_size()
+    let format = read(FORMAT)
+    let each: u64 = if high > 256 { 2 } else { 1 }
+    let low = std.simd.u32x8.splat(255)
+    let green = std.simd.u32x8.splat(0xff00)
+    let solid = std.simd.u32x8.splat(0xff000000)
+    let line = [0u32; 512]
+    for y in 0..high / each {
+        let to = y * brick.FILM_LINE
+        if format == 1 {
+            let _ = Move.get(mut line, PICTURE + y * each * 2048, wide * 4)
+            for i in 0..(wide + 7) / 8 {
+                let v = std.simd.u32x8.load_slice(line, i * 8)
+                std.simd.u32x8.store_slice(((v & low) << 16) | (v & green) | ((v >> 16) & low) | solid, mut film, to + i * 8)
+            }
+        } else {
+            let _ = Move.get(mut line, PICTURE + y * each * 2048, wide * 2)
+            for i in 0..wide {
+                let v = (line[i / 2] >> ((i & 1) * 16).to_u32()) & 0xffff
+                film[to + i] = if format == 2 { from_565(v) } else { from_565(((v << 1) & 0xffc0) | (v & 31)) }
+            }
+        }
+    }
+}
+
+fn from_565(v: u32) -> u32 {
+    let red = v >> 11
+    let green = (v >> 5) & 63
+    let blue = v & 31
+    0xff000000 | (((blue << 3) | (blue >> 2)) << 16) | (((green << 2) | (green >> 4)) << 8) | (red << 3) | (red >> 2)
+}
+
+/// Takes the sound from the desk. Returns how many times left and right it is.
+pub fn take_sound(mut out: [i16]) -> u64 needs { Move } {
+    let count = std.num.min(read(SOUNDS).to_u64(), out.len() / 2)
+    let _ = Move.get_sound(mut out, SOUND, count * 4)
+    write(SOUNDS, 0)
+    count
+}

@@ -1,0 +1,111 @@
+/// A probe for the menu on the graphics chip: can two programs hold a context of the chip at one time, and take the panel in turns?
+/// `two game SECONDS` draws all the time, red that changes, and ends after SECONDS. `two menu` draws blue only while /tmp/two/draw is there, waits while it is not, and ends when /tmp/two/end is there.
+/// `two crash SECONDS` is the game, but at its end it ends in the middle of a picture: it clears, sends that to the chip, and leaves with no close and no show.
+/// `two heavy SECONDS` is the same, but it leaves with 300 heavy pictures over the whole panel in the work of the chip, so that the chip has much to do when it ends.
+/// Each second each one says how many pictures it showed and the slowest of them. `lab/two/run` builds it for a handheld.
+namespace two
+
+/// To leave at once, as a program that faults: no close of the driver.
+shareable extern service Leave {
+    fn now(code: i32) = "_exit";
+}
+
+fn say(text: str) needs { std.sys.Stdio } { try { std.sys.Stdio.write_out("$text\n")? } catch { _ => {} } }
+
+fn there(path: str) -> bool needs { std.sys.Fs } { try { std.sys.Fs.exists(path)? } catch { _ => false } }
+
+/// Gives the chip work of some seconds: 300 triangles over the whole panel, each with a slow shader, laid over each other so that none can be skipped.
+fn heavy() needs { chip.Gl, chip.Memory, std.sys.Stdio } {
+    let program = chip.Gl.program()
+    let points = "#version 300 es\nvoid main() { gl_Position = vec4(float((gl_VertexID & 1) * 4 - 1), float((gl_VertexID >> 1) * 4 - 1), 0.0, 1.0); }\n"
+    let dots = "#version 300 es\nprecision highp float;\nout vec4 c;\nvoid main() { vec2 p = gl_FragCoord.xy; float v = 0.0; for (int i = 0; i < 32; i++) { v += sin(p.x * 0.01 + float(i)) * cos(p.y * 0.013 + v); } c = vec4(v * 0.001, 0.0, 0.0, 0.01); }\n"
+    let good = [0i32]
+    for (kind, body) in [(0x8b31u32, points), (0x8b30, dots)] {
+        let text = std.bytes.of_str(body)
+        text.push(0)
+        let shader = chip.Gl.shader(kind)
+        let at = chip.Memory.place(mut text, 0, 0)
+        chip.Gl.source(shader, 1, [at], 0)
+        chip.Gl.compile(shader)
+        chip.Gl.shader_about(shader, 0x8b81, mut good)
+        if good[0] == 0 { say("heavy: a shader does not work") }
+        chip.Gl.attach(program, shader)
+    }
+    chip.Gl.link(program)
+    chip.Gl.use_program(program)
+    chip.Gl.on(0x0be2)
+    chip.Gl.mix(1, 1)
+    for _ in 0..300 { chip.Gl.draw_plain(0x0004, 0, 3) }
+    chip.Gl.flush()
+}
+
+fn run(menu: bool, crash: bool, load: bool, seconds: u64) needs { Leave, brick.Kernel, chip.Egl, chip.Gl, chip.Memory, std.sys.Stdio, std.sys.Fs } {
+    let name = if menu { "menu" } else if crash { "crash" } else if load { "heavy" } else { "game" }
+    let t0 = std.perf.now_ns()
+    let d = chip.Driver.open(true, 4, 1024, 768)
+    if !d.works() { say("$name: no driver"); return }
+    d.pace(1)
+    say("$name: the driver opened in ${(std.perf.now_ns() - t0) / 1000} us")
+    let (second_at, shown, slowest, last, all, waited) = (std.perf.now_ns(), 0u64, 0u64, 0u64, 0u64, false)
+    // The slowest call of a picture (clear and show), and for the menu the time of its first picture after it waited.
+    let (slowest_call, first_after) = (0u64, false)
+    loop {
+        let now = std.perf.now_ns()
+        if now - second_at >= 1000000000 {
+            if shown > 0 || !waited { say("$name at ${(now - t0) / 1000000} ms: $shown pictures, the slowest ${slowest / 1000} us, the slowest call ${slowest_call / 1000} us") }
+            second_at = now
+            shown = 0
+            slowest = 0
+            slowest_call = 0
+            waited = false
+        }
+        if menu && there("/tmp/two/end") { break }
+        if !menu && now - t0 >= seconds * 1000000000 {
+            if load {
+                heavy()
+                say("$name: leaves with 300 heavy pictures in the work of the chip")
+                Leave.now(3)
+            }
+            if crash {
+                chip.Gl.clear_color(1.0, 1.0, 1.0, 1.0)
+                chip.Gl.clear(0x4100)
+                chip.Gl.flush()
+                say("$name: leaves in the middle of picture ${all + 1}")
+                Leave.now(3)
+            }
+            break
+        }
+        if menu && !there("/tmp/two/draw") {
+            if !waited { say("$name at ${(now - t0) / 1000000} ms: waits") }
+            waited = true
+            first_after = true
+            last = 0
+            brick.sleep_us(8000)
+            continue
+        }
+        let before = std.perf.now_ns()
+        let k = (all % 120).to_f32() / 120.0
+        if menu { chip.Gl.clear_color(0.1, 0.2, 0.5 + k * 0.4, 1.0) } else { chip.Gl.clear_color(0.5 + k * 0.4, 0.1, 0.1, 1.0) }
+        chip.Gl.clear(0x4100)
+        if !d.show() { say("$name: show failed: ${chip.Egl.error()}") }
+        let after = std.perf.now_ns()
+        if last != 0 { slowest = std.num.max(slowest, after - last) }
+        slowest_call = std.num.max(slowest_call, after - before)
+        if first_after { say("$name: the first picture after the wait took ${(after - before) / 1000} us"); first_after = false }
+        if after - before > 20000000 { say("$name at ${(after - t0) / 1000000} ms: one call took ${(after - before) / 1000} us") }
+        last = after
+        shown = shown + 1
+        all = all + 1
+    }
+    d.close()
+    say("$name: ends after ${(std.perf.now_ns() - t0) / 1000000} ms, $all pictures")
+}
+
+pub fn main() needs { std.sys.Stdio, std.sys.Env, std.sys.Fs } {
+    provide { Leave, brick.Kernel, chip.Egl, chip.Gl, chip.Memory } {
+        let args = std.os.args()
+        let menu = args.len() > 0 && args[0] == "menu"
+        let seconds = if args.len() > 1 { std.num.parse_u64(args[1]) ?? 10 } else { 10 }
+        run(menu, args.len() > 0 && args[0] == "crash", args.len() > 0 && args[0] == "heavy", seconds)
+    }
+}

@@ -1,0 +1,48 @@
+#!/usr/bin/env python3
+"""bin/home            writes pkg/players/names.blood: the names of the two players, for our Blood code. Every build calls it.
+bin/home handhelds  says which machine has which number, for device/run.sh: `<serial number> <number> <first game>`
+bin/home cribs      says where a handheld finds the crib, the first place first
+bin/home web        says where a handheld gets the files of ~/artifacts/homeboy-build
+bin/home mac        says which machine of bb has the cable, for bin/cable
+What it knows of this home is in carts/home.json, and without that in samples/home.json."""
+import json
+import os
+import re
+import sys
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parent.parent
+FILE = next(path for path in (ROOT / "carts/home.json", ROOT / "samples/home.json") if path.exists())
+
+
+def main():
+    home = json.loads(FILE.read_text())
+    players, what = home["players"], sys.argv[1:]
+    if len(players) != 2:
+        sys.exit(f"{FILE} must have two players")
+    for one in players:
+        # The names stand on narrow places of the screen, and between quotes in our code.
+        if not re.fullmatch(r"[A-Za-z]{1,8}", one["name"]):
+            sys.exit(f"{FILE}: a name has 1 to 8 letters of A to Z, and {one['name']!r} has not")
+    if what == ["handhelds"]:
+        print("\n".join(f"{one['serial']} {number} {one['first']}" for number, one in enumerate(players, 1)))
+    elif what == ["cribs"]:
+        print(" ".join(home["cribs"]))
+    elif what in (["web"], ["mac"]):
+        print(home[what[0]])
+    elif what == []:
+        names = [one["name"] for one in players]
+        text = "/// Made by bin/home from home.json. It is not in git.\nnamespace players\n\n"
+        text += "/// The player of handheld 1, and the one of handheld 2.\n"
+        text += f'pub const NAMES: [str; 2] = ["{names[0]}", "{names[1]}"]\n'
+        text += f'pub const LOUD: [str; 2] = ["{names[0].upper()}", "{names[1].upper()}"]\n'
+        out = ROOT / "pkg/players/names.blood"
+        if not out.exists() or out.read_text() != text:
+            part = out.with_suffix(f".{os.getpid()}.part")
+            part.write_text(text)
+            os.replace(part, out)
+    else:
+        sys.exit(__doc__)
+
+
+main()

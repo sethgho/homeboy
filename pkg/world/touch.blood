@@ -1,0 +1,326 @@
+/// Where bodies touch the house and each other, or will touch in this step. A ball touches at one point, and a box with its corners.
+/// A contact is found a little before it touches (`margin`), so that a fast body stops at a wall and does not go through it.
+namespace world
+
+/// Metres before a contact that it is found already, and more for a body that moves fast.
+const EARLY: f32 = 0.02
+
+/// A sleeper that a contact wakes needs its own contacts in the same step, also those with bodies before it in the list. So when one wakes, all is found again,
+/// with it awake. A pile that wakes one layer at a time does it in a few rounds.
+fn World.find(mut w: World, g: Ground, seconds: f32, mut s: Step) {
+    for _ in 0..4 {
+        s.many = 0
+        s.lost = 0
+        s.woke = false
+        w.find_once(g, seconds, mut s)
+        if !s.woke { break }
+    }
+    w.lost = w.lost + s.lost
+}
+
+fn World.find_once(mut w: World, g: Ground, seconds: f32, mut s: Step) {
+    for i in 0..w.many.to_u64() {
+        let a = w.bodies[i]
+        if a.kind == NOTHING { continue }
+        if a.moves() { w.find_house(g, i, EARLY + std.f32.min(a.go.long(), MOST_SPEED) * seconds, mut s) }
+        for j in i + 1..w.many.to_u64() {
+            let b = w.bodies[j]
+            if b.kind == NOTHING || !a.moves() && !b.moves() { continue }
+            let margin = EARLY + std.f32.min(a.go.minus(b.go).long(), 2.0 * MOST_SPEED) * seconds
+            // Cheap first: two balls round them that do not meet.
+            let reach = a.half.long() + b.half.long() + margin
+            if a.at.minus(b.at).dot(a.at.minus(b.at)) > reach * reach { continue }
+            if a.kind == BALL && b.kind == BALL { w.ball_ball(i, j, margin, mut s) }
+            else if a.kind == BALL { w.ball_box(i, j, margin, mut s) }
+            else if b.kind == BALL { w.ball_box(j, i, margin, mut s) }
+            else { w.box_box(i, j, margin, mut s) }
+        }
+    }
+}
+
+/// The corners of a box, in the world.
+fn Body.corner(b: Body, k: u64) -> stage.Vec3 {
+    let x = if k & 1 == 0 { -b.half.x } else { b.half.x }
+    let y = if k & 2 == 0 { -b.half.y } else { b.half.y }
+    let z = if k & 4 == 0 { -b.half.z } else { b.half.z }
+    b.at.plus(b.turn.out(stage.vec(x, y, z)))
+}
+
+/// Two directions along a surface whose normal is `n`.
+fn along(n: stage.Vec3) -> (stage.Vec3, stage.Vec3) {
+    let t = if std.f32.abs(n.x) > 0.57 { stage.vec(n.y, -n.x, 0.0) } else { stage.vec(0.0, n.z, -n.y) }
+    let t1 = t.one_long()
+    (t1, n.cross(t1))
+}
+
+/// A contact of body `a` at `point` with `b`, or with the house. `n` goes from a to b, `apart` is how far they are apart along it (below 0 they are in each other).
+fn World.contact(mut w: World, mut s: Step, a: u64, b: u64, key: u32, n: stage.Vec3, point: stage.Vec3, apart: f32) {
+    let house = b == HOUSE.to_u64()
+    // One that sleeps wakes before the step when one that moves comes to it, or it would stand like a wall.
+    if !house {
+        if w.bodies[a].wakes() && w.bodies[b].still >= REST && w.bodies[b].light > 0.0 { w.bodies[b].still = 0; s.woke = true }
+        if w.bodies[b].wakes() && w.bodies[a].still >= REST && w.bodies[a].light > 0.0 { w.bodies[a].still = 0; s.woke = true }
+    }
+    if s.many >= CONTACTS { s.lost = s.lost + 1; return }
+    let ba = w.bodies[a]
+    let (t1, t2) = along(n)
+    s.list[s.many] = Contact {
+        a, b, key, n, t1, t2,
+        on_a: ba.turn.into(point.minus(ba.at)),
+        on_b: if house { point } else { w.bodies[b].turn.into(point.minus(w.bodies[b].at)) },
+        apart,
+        bounce: if house { ba.bounce } else { std.f32.max(ba.bounce, w.bodies[b].bounce) },
+        grip: if house { ba.grip } else { std.f32.sqrt(ba.grip * w.bodies[b].grip) },
+        ..NO_CONTACT
+    }
+    s.many = s.many + 1
+}
+
+/// The key of a contact, the same from step to step while it lasts: what touches (`part`: a corner, or 8 for a ball), the two bodies, and a cell or a block.
+fn key_of(part: u64, a: u64, b: u64, place: u32) -> u32 { (part.to_u32() & 31) | (a.to_u32() << 5) | ((b.to_u32() & 63) << 10) | ((place & 4095) << 16) }
+
+/// For the key, the house is 32 and up: 32 the floor, 33 the ceiling, 34 a cell, 35 and up a block.
+const FLOOR: u64 = 32
+const TOP: u64 = 33
+const CELL: u64 = 34
+const BLOCK: u64 = 35
+
+fn World.find_house(mut w: World, g: Ground, i: u64, margin: f32, mut s: Step) {
+    let b = w.bodies[i]
+    if b.kind == BALL { w.point_house(g, i, 8, b.at, b.half.x, margin, mut s); return }
+    for k in 0u64..8 { w.point_house(g, i, k, b.corner(k), 0.0, margin, mut s) }
+    w.edges_of_cells(g, i, margin, mut s)
+    for k in 0..g.many_blocks.to_u64() {
+        let k_ = g.blocks[k]
+        for c in 0u64..4 {
+            let x = if c & 1 == 0 { k_.low.x } else { k_.high.x }
+            let z = if c & 2 == 0 { k_.low.z } else { k_.high.z }
+            w.edge_box(i, stage.vec(x, std.f32.clamp(b.at.y, k_.low.y, k_.high.y), z), key_of(9 + c, i, BLOCK + std.num.min(k, 15), 0), margin, mut s)
+        }
+    }
+}
+
+/// The corners of a wall or a block that stand out: a box that goes past one with the middle of its side, and touches it with no corner of its own.
+/// Each is a line from the floor up, and the point of the line at the height of the middle of the box touches the box.
+fn World.edges_of_cells(mut w: World, g: Ground, i: u64, margin: f32, mut s: Step) {
+    let b = w.bodies[i]
+    let (x0, x1, z0, z1) = g.cells_near(b.at, b.half.long() + margin)
+    let y = if g.has_top() { std.f32.clamp(b.at.y, g.top, g.floor) } else { std.f32.min(b.at.y, g.floor) }
+    for cz in z0..z1 + 1 {
+        for cx in x0..x1 + 1 {
+            if !g.solid(cx, cz) { continue }
+            for c in 0u64..4 {
+                let (dx, dz): (i32, i32) = (if c & 1 == 0 { -1 } else { 1 }, if c & 2 == 0 { -1 } else { 1 })
+                // Only a corner with open cells on both sides stands out.
+                if g.solid(cx + dx, cz) || g.solid(cx, cz + dz) { continue }
+                let x = (cx + (if dx > 0 { 1 } else { 0 })).to_f32() * g.cell
+                let z = (cz + (if dz > 0 { 1 } else { 0 })).to_f32() * g.cell
+                let place = ((cz + 1) * (g.across.to_i32() + 2) + cx + 1).to_u32()
+                w.edge_box(i, stage.vec(x, y, z), key_of(9 + c, i, CELL, place), margin, mut s)
+            }
+        }
+    }
+}
+
+/// A point of the house that does not move, against box `i`: the box goes out of it by the nearest of its own sides.
+fn World.edge_box(mut w: World, i: u64, p: stage.Vec3, key: u32, margin: f32, mut s: Step) {
+    let b = w.bodies[i]
+    let local = b.turn.into(p.minus(b.at))
+    let q = stage.vec(std.f32.clamp(local.x, -b.half.x, b.half.x), std.f32.clamp(local.y, -b.half.y, b.half.y), std.f32.clamp(local.z, -b.half.z, b.half.z))
+    let d = local.minus(q)
+    let far = d.long()
+    if far > 0.0 {
+        if far >= margin { return }
+        // The normal goes from the box to the point, and the box touches at the nearest point of its side.
+        w.contact(mut s, i, HOUSE.to_u64(), key, b.turn.out(d.times(1.0 / far)), b.at.plus(b.turn.out(q)), far)
+        return
+    }
+    let (n, depth) = out_of(local.plus(b.half), b.half.minus(local), [true; 3], [true; 3])
+    // `out_of` points from the point into the box; the box goes the other way, so the normal from the box to the house is the way out of the point.
+    w.contact(mut s, i, HOUSE.to_u64(), key, b.turn.out(n.times(-1.0)), p, -depth)
+}
+
+/// A ball of `r` at `p`, or a corner with `r` 0, against the floor, the ceiling, the walls and the blocks.
+fn World.point_house(mut w: World, g: Ground, i: u64, part: u64, p: stage.Vec3, r: f32, margin: f32, mut s: Step) {
+    let down = stage.vec(0.0, 1.0, 0.0)
+    let below = g.floor - (p.y + r)
+    if below < margin { w.contact(mut s, i, HOUSE.to_u64(), key_of(part, i, FLOOR, 0), down, p.plus(down.times(r)), below) }
+    if g.has_top() {
+        let above = (p.y - r) - g.top
+        if above < margin { w.contact(mut s, i, HOUSE.to_u64(), key_of(part, i, TOP, 0), down.times(-1.0), p.minus(down.times(r)), above) }
+    }
+    w.point_cells(g, i, part, p, r, margin, mut s)
+    for k in 0..g.many_blocks.to_u64() { w.point_block(g.blocks[k], i, part, k, p, r, margin, mut s) }
+}
+
+fn World.point_cells(mut w: World, g: Ground, i: u64, part: u64, p: stage.Vec3, r: f32, margin: f32, mut s: Step) {
+    let reach = r + margin
+    let (x0, x1, z0, z1) = g.cells_near(p, reach)
+    for cz in z0..z1 + 1 {
+        for cx in x0..x1 + 1 {
+            if !g.solid(cx, cz) { continue }
+            let (lx, hx) = (cx.to_f32() * g.cell, (cx + 1).to_f32() * g.cell)
+            let (lz, hz) = (cz.to_f32() * g.cell, (cz + 1).to_f32() * g.cell)
+            let sx: i32 = if p.x < lx { -1 } else if p.x > hx { 1 } else { 0 }
+            let sz: i32 = if p.z < lz { -1 } else if p.z > hz { 1 } else { 0 }
+            // A side that lies against another wall is inside the wall, and that wall has the contact.
+            if sx != 0 && g.solid(cx + sx, cz) || sz != 0 && g.solid(cx, cz + sz) { continue }
+            let place = ((cz + 1) * (g.across.to_i32() + 2) + cx + 1).to_u32()
+            if sx == 0 && sz == 0 {
+                // Inside: out by the nearest side that is open.
+                let (n, depth) = out_of(stage.vec(p.x - lx, 0.0, p.z - lz), stage.vec(hx - p.x, 0.0, hz - p.z), [!g.solid(cx - 1, cz), false, !g.solid(cx, cz - 1)], [!g.solid(cx + 1, cz), false, !g.solid(cx, cz + 1)])
+                if depth < 0.0 { continue }
+                w.contact(mut s, i, HOUSE.to_u64(), key_of(part, i, CELL, place), n, p.plus(n.times(r)), -depth - r)
+                continue
+            }
+            let q = stage.vec(std.f32.clamp(p.x, lx, hx), p.y, std.f32.clamp(p.z, lz, hz))
+            let d = q.minus(p)
+            let far = d.long()
+            if far - r >= margin || far <= 0.0 { continue }
+            let n = d.times(1.0 / far)
+            w.contact(mut s, i, HOUSE.to_u64(), key_of(part, i, CELL, place), n, p.plus(n.times(r)), far - r)
+        }
+    }
+}
+
+/// From inside a box out by the nearest open side. `low` and `high` are how far the point is from each side. It gives the normal from the point
+/// into the box, and how deep the point is. Below 0 when no side is open.
+fn out_of(low: stage.Vec3, high: stage.Vec3, open_low: [bool; 3], open_high: [bool; 3]) -> (stage.Vec3, f32) {
+    let (best, n) = (-1.0f32, stage.vec(0.0, 0.0, 0.0))
+    for k in 0u64..3 {
+        let (l, h) = (part(low, k), part(high, k))
+        if open_low[k] && (best < 0.0 || l < best) { best = l; n = axis(k, 1.0) }
+        if open_high[k] && (best < 0.0 || h < best) { best = h; n = axis(k, -1.0) }
+    }
+    (n, best)
+}
+
+fn axis(k: u64, sign: f32) -> stage.Vec3 { if k == 0 { stage.vec(sign, 0.0, 0.0) } else if k == 1 { stage.vec(0.0, sign, 0.0) } else { stage.vec(0.0, 0.0, sign) } }
+
+fn World.point_block(mut w: World, k: Block, i: u64, part: u64, number: u64, p: stage.Vec3, r: f32, margin: f32, mut s: Step) {
+    let q = stage.vec(std.f32.clamp(p.x, k.low.x, k.high.x), std.f32.clamp(p.y, k.low.y, k.high.y), std.f32.clamp(p.z, k.low.z, k.high.z))
+    let d = q.minus(p)
+    let far = d.long()
+    let key = key_of(part, i, BLOCK + std.num.min(number, 15), 0)
+    if far > 0.0 {
+        if far - r >= margin { return }
+        let n = d.times(1.0 / far)
+        w.contact(mut s, i, HOUSE.to_u64(), key, n, p.plus(n.times(r)), far - r)
+        return
+    }
+    let (n, depth) = out_of(p.minus(k.low), k.high.minus(p), [true; 3], [true; 3])
+    w.contact(mut s, i, HOUSE.to_u64(), key, n, p.plus(n.times(r)), -depth - r)
+}
+
+fn World.ball_ball(mut w: World, i: u64, j: u64, margin: f32, mut s: Step) {
+    let (a, b) = (w.bodies[i], w.bodies[j])
+    let d = b.at.minus(a.at)
+    let far = d.long()
+    let apart = far - a.half.x - b.half.x
+    if apart >= margin { return }
+    let n = if far > 0.000001 { d.times(1.0 / far) } else { stage.vec(0.0, -1.0, 0.0) }
+    w.contact(mut s, i, j, key_of(8, i, j, 0), n, a.at.plus(n.times(a.half.x)), apart)
+}
+
+/// Ball `i` against box `j`.
+fn World.ball_box(mut w: World, i: u64, j: u64, margin: f32, mut s: Step) {
+    let (a, b) = (w.bodies[i], w.bodies[j])
+    let r = a.half.x
+    let local = b.turn.into(a.at.minus(b.at))
+    let q = stage.vec(std.f32.clamp(local.x, -b.half.x, b.half.x), std.f32.clamp(local.y, -b.half.y, b.half.y), std.f32.clamp(local.z, -b.half.z, b.half.z))
+    let d = q.minus(local)
+    let far = d.long()
+    if far > 0.0 {
+        if far - r >= margin { return }
+        let n = b.turn.out(d.times(1.0 / far))
+        w.contact(mut s, i, j, key_of(8, i, j, 0), n, a.at.plus(n.times(r)), far - r)
+        return
+    }
+    let (n, depth) = out_of(local.plus(b.half), b.half.minus(local), [true; 3], [true; 3])
+    // `out_of` points from the middle of the ball into the box, the way out is the other way.
+    let way = b.turn.out(n.times(-1.0))
+    w.contact(mut s, i, j, key_of(8, i, j, 0), way.times(-1.0), a.at.minus(way.times(r)), -depth - r)
+}
+
+/// Two boxes: the face of one that the other lies on, found as the direction of the six faces in which they overlap least. Then each corner of
+/// the other box that is on that face, or nearly, touches it. Two edges that cross are not found: a box lies on a face or a corner.
+fn World.box_box(mut w: World, i: u64, j: u64, margin: f32, mut s: Step) {
+    let (a, b) = (w.bodies[i], w.bodies[j])
+    let d = b.at.minus(a.at)
+    let (best, axis_of, m) = (1.0e9f32, 0u64, 0u64)
+    for k in 0u64..6 {
+        let u = if k < 3 { a.turn.out(axis(k, 1.0)) } else { b.turn.out(axis(k - 3, 1.0)) }
+        let over = a.reach(u) + b.reach(u) - std.f32.abs(d.dot(u))
+        if over < -margin { return }
+        // A face of the first box wins a tie, so that a pile does not flip from one to the other.
+        if over < best - 0.0001 { best = over; axis_of = if k < 3 { 0 } else { 1 }; m = k % 3 }
+    }
+    let (on, by, first) = if axis_of == 0 { (a, b, 0u64) } else { (b, a, 8u64) }
+    // The normal of the face of `on` that looks at `by`.
+    let u = on.turn.out(axis(m, 1.0))
+    let face = if by.at.minus(on.at).dot(u) < 0.0 { u.times(-1.0) } else { u }
+    let at = on.at.plus(face.times(part(on.half, m)))
+    // The face of `by` that looks most at `on`, cut to the edges of the face of `on`, as Box3D does it: so an edge that lies across an edge touches too.
+    let points = [stage.vec(0.0, 0.0, 0.0); 8]
+    let many = by.face_toward(face.times(-1.0), mut points)
+    for k in 0u64..3 {
+        if k == m { continue }
+        let side = on.turn.out(axis(k, 1.0))
+        let e = part(on.half, k)
+        many = cut(mut points, many, side, side.dot(on.at) + e)
+        many = cut(mut points, many, side.times(-1.0), -side.dot(on.at) + e)
+    }
+    for k in 0..many {
+        let p = points[k]
+        let apart = p.minus(at).dot(face)
+        if apart >= margin { continue }
+        // The contact is of body i, with its normal from i to j.
+        if axis_of == 0 { w.contact(mut s, i, j, key_of(first + k, i, j, 0), face, p.minus(face.times(apart)), apart) }
+        else { w.contact(mut s, i, j, key_of(first + k, i, j, 0), face.times(-1.0), p, apart) }
+    }
+}
+
+/// The four corners of the face of a box whose normal is nearest to `way`.
+fn Body.face_toward(b: Body, way: stage.Vec3, mut out: [stage.Vec3; 8]) -> u64 {
+    let (best, m, sign) = (-2.0f32, 0u64, 1.0f32)
+    for k in 0u64..3 {
+        let d = b.turn.out(axis(k, 1.0)).dot(way)
+        if d > best { best = d; m = k; sign = 1.0 }
+        if -d > best { best = -d; m = k; sign = -1.0 }
+    }
+    let (u, v) = ((m + 1) % 3, (m + 2) % 3)
+    let (hu, hv) = (part(b.half, u), part(b.half, v))
+    let corners = [(-1.0f32, -1.0f32), (1.0, -1.0), (1.0, 1.0), (-1.0, 1.0)]
+    for c in 0u64..4 {
+        let (cu, cv) = corners[c]
+        let local = axis(m, sign * part(b.half, m)).plus(axis(u, cu * hu)).plus(axis(v, cv * hv))
+        out[c] = b.at.plus(b.turn.out(local))
+    }
+    4
+}
+
+/// Keeps the part of the polygon where `n . p <= d`, and the points where its edges cross that plane. At most 8 points.
+fn cut(mut points: [stage.Vec3; 8], many: u64, n: stage.Vec3, d: f32) -> u64 {
+    if many == 0 { return 0 }
+    let out = [stage.vec(0.0, 0.0, 0.0); 8]
+    let kept: u64 = 0
+    for k in 0..many {
+        let (p, q) = (points[k], points[(k + 1) % many])
+        let (dp, dq) = (n.dot(p) - d, n.dot(q) - d)
+        if dp <= 0.0 && kept < 8 { out[kept] = p; kept = kept + 1 }
+        if (dp < 0.0 && dq > 0.0 || dp > 0.0 && dq < 0.0) && kept < 8 {
+            out[kept] = p.plus(q.minus(p).times(dp / (dp - dq)))
+            kept = kept + 1
+        }
+    }
+    for k in 0..kept { points[k] = out[k] }
+    kept
+}
+
+/// How far the box reaches along a direction from its middle.
+fn Body.reach(b: Body, u: stage.Vec3) -> f32 {
+    let x = std.f32.abs(b.turn.out(stage.vec(1.0, 0.0, 0.0)).dot(u)) * b.half.x
+    let y = std.f32.abs(b.turn.out(stage.vec(0.0, 1.0, 0.0)).dot(u)) * b.half.y
+    let z = std.f32.abs(b.turn.out(stage.vec(0.0, 0.0, 1.0)).dot(u)) * b.half.z
+    x + y + z
+}

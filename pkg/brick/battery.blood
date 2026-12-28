@@ -1,0 +1,26 @@
+namespace brick
+
+@derive(Copy)
+pub struct Battery { pub percent: u32, pub charges: bool }
+
+fn read_small(path: std.ffi.CStr, mut out: [u8]) -> u64 needs { Kernel } {
+    let file = Kernel.open(path, OWN, 0)
+    if file < 0 { return 0 }
+    let size = Kernel.read(file, mut out)
+    let _ = Kernel.close(file)
+    std.num.max(size, 0).to_u64()
+}
+
+pub fn Battery.read() -> Option<Battery> needs { Kernel } {
+    let text = [0u8; 16]
+    if read_small(c"/sys/class/power_supply/axp2202-battery/capacity", mut text) == 0 { return .None }
+    let percent: u32 = 0
+    for c in text {
+        if c < 48 || c > 57 { break }
+        percent = percent * 10 + (c - 48).to_u32()
+    }
+    let status = [0u8; 16]
+    let size = read_small(c"/sys/class/power_supply/axp2202-battery/status", mut status)
+    // With the cable in and a full battery it says `Full` or `Not charging`. Only `Discharging` means that it gets empty.
+    .Some(Battery { percent: std.num.min(percent, 100), charges: size == 0 || status[0] != 68 })
+}

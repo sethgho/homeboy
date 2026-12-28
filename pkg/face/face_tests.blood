@@ -1,0 +1,8 @@
+namespace face
+
+test "each of the letters has its dots" {
+    for f in [MARK, HEAD, NAME, MONO] {
+        assert(f.wide(stage.bytes("HOMEBOY"), 40.0) > 40.0)
+        for g in f.glyphs { assert((g.from + g.wide * g.high).to_u64() <= SIZE) }
+    }
+}

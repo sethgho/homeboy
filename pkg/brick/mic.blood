@@ -1,0 +1,228 @@
+/// The microphone, and the ears: a program with a model of speech that writes down what a player said. All of it stays on the handheld.
+namespace brick
+
+/// The model wants 16000 numbers in a second, and more than twelve seconds do not help it.
+const HEAR_RATE: u32 = 16000
+const MOST_HEARD: u64 = 192000
+/// Half a second of silence goes behind the last word. Without it the models lose the end: docs/ears.md.
+const SILENCE: u64 = 8000
+/// What the device keeps for us is 32768 bytes at the most, and one reading takes 4096.
+const READINGS: u64 = 8
+/// What the ears say of twelve seconds: the words, and then the time of each piece of a word.
+const MOST_SAID: u64 = 16384
+const CAPTURE: std.ffi.CStr = c"/dev/snd/pcmC0D0c"
+/// A test on the handheld puts sound here, as the device gives it, and then the microphone stays closed.
+const TEST_SOUND: std.ffi.CStr = c"/tmp/homeboy-ear/test.raw"
+const SAID: std.ffi.CStr = c"/tmp/homeboy-ear/said.wav"
+const WORDS: std.ffi.CStr = c"/tmp/homeboy-ear/words"
+
+/// The ears need some seconds to get ready, so `ready` starts them when the letters open, and the microphone is still closed. They read the file with the sound, and Linux lets them wait there, because we have a lock on it until all of the sound is in.
+/// For that the folder is a small file system in memory with locks that hold everybody: run.sh makes it, and the mode of the file has the sign for it.
+pub struct Mic {
+    device: i32,
+    file: i32,
+    child: i32,
+    /// The microphone was open for these ears, so they are not for the next words.
+    used: bool,
+    heard: Vec<i16>,
+}
+
+pub fn Mic.new() -> Mic { Mic { device: -1, file: -1, child: 0, used: false, heard: [] } }
+
+/// True from `ready` or `start` until the words are there or `stop`.
+pub fn Mic.works(m: Mic) -> bool { m.child > 0 }
+pub fn Mic.hears(m: Mic) -> bool { m.device >= 0 }
+/// True from `start` on, until `over` or `stop`.
+pub fn Mic.is_used(m: Mic) -> bool { m.used }
+
+/// Asks the device for two channels, 16000 times in a second. A new sound that nobody fetched pushes out the oldest, and the device goes on.
+fn open_device() -> i32 needs { Kernel } {
+    let test_file = Kernel.open(TEST_SOUND, OWN, 0)
+    if test_file >= 0 { return test_file }
+    let device = Kernel.open(CAPTURE, NO_WAIT | OWN, 0)
+    if device < 0 { return -1 }
+    let hard = hardware(HEAR_RATE, 1024, 8192)
+    let round = round_of(8192)
+    let soft = Soft { stamp: 0, step: 1, sleep: 0, fill: 0, least: 1, align: 0, start_at: 1, stop_at: round, quiet_at: 0, quiet: 0, boundary: round, proto: 0, kind: 0, rest: [0; 56] }
+    if Kernel.ask_hard(device, 0xc2604111, mut hard) == 0 && Kernel.ask_soft(device, 0xc0884113, mut soft) == 0 && Kernel.tell(device, 0x4140, 0) == 0 { return device }
+    let _ = Kernel.close(device)
+    -1
+}
+
+/// 1 holds the whole file, and 2 lets it go.
+fn hold(file: i32, kind: i16) needs { Kernel } {
+    let about = Lock { kind, from_where: 0, start: 0, length: 0, owner: 0 }
+    let _ = Kernel.lock(file, 6, mut about)
+}
+
+/// Starts the ears, and the microphone stays closed. `script` is hear.sh, and `folder` has the ears. False when it does not work.
+pub fn Mic.ready(mut m: Mic, script: Name, folder: Name) -> bool needs { Kernel } {
+    m.stop()
+    let _ = Kernel.unlink(WORDS)
+    m.file = Kernel.open(SAID, READ_WRITE | CREATE | EMPTY | OWN, 0o2600)
+    if m.file < 0 { return false }
+    hold(m.file, 1)
+    m.child = run_ears(script, folder)
+    if m.child > 0 { return true }
+    m.stop()
+    false
+}
+
+/// Opens the microphone, and starts the ears when they are not ready.
+pub fn Mic.start(mut m: Mic, script: Name, folder: Name) -> bool needs { Kernel } {
+    // They can have waited for long, and Linux ends them first when the memory ends. Then he waits for new ones, and what he says is not lost.
+    let status = [0i32; 2]
+    if m.child > 0 && Kernel.wait(m.child, mut status, 1) != 0 { m.child = 0 }
+    if (m.used || !m.works()) && !m.ready(script, folder) { return false }
+    m.device = open_device()
+    m.used = m.device >= 0
+    if !m.used { m.stop() }
+    m.used
+}
+
+fn run_ears(script: Name, folder: Name) -> i32 needs { Kernel } {
+    let child = Kernel.fork()
+    if child != 0 { return child }
+    // The pictures go first.
+    place(0, 0)
+    // It ends when this program ends.
+    let _ = Kernel.about_me(1, 9, 0, 0, 0)
+    provide { std.mem.Arena } {
+        try {
+            let program = std.ffi.CStr.from_bytes(script.view_of())?
+            let _ = Kernel.become(program, program, std.ffi.CStr.from_bytes(folder.view_of())?, 0)
+        } catch { _ => {} }
+    }
+    Kernel.leave(127)
+    -1
+}
+
+/// Fetches what the microphone heard since the last picture. Returns how loud it was, from 0 to 1.
+pub fn Mic.hear(mut m: Mic) -> f32 needs { Kernel } {
+    let bytes = [0u8; 4096]
+    let got = Kernel.read(m.device, mut bytes)
+    if got <= 0 { return 0.0 }
+    let least: i32 = 32767
+    let most: i32 = -32768
+    for i in 0..got.to_u64() / 4 {
+        let value = both(bytes[i * 4..i * 4 + 4])
+        least = std.num.min(least, value)
+        most = std.num.max(most, value)
+        if m.heard.len() < MOST_HEARD { m.heard.push(value.to_i16()) }
+    }
+    std.f32.min((most - least).to_f32() / 24000.0, 1.0)
+}
+
+/// The middle of the two channels. It does not matter then on which one the microphone is.
+fn both(bytes: [u8]) -> i32 { (signed(bytes[0], bytes[1]) + signed(bytes[2], bytes[3])) / 2 }
+fn signed(low: u8, high: u8) -> i32 {
+    let value = low.to_i32() + high.to_i32() * 256
+    if value > 32767 { value - 65536 } else { value }
+}
+
+/// Closes the microphone and gives the ears all of the sound.
+pub fn Mic.finish(mut m: Mic) needs { Kernel } {
+    if m.device < 0 { return }
+    // What he said before X went up, and no picture fetched yet.
+    for _ in 0..READINGS { let _ = m.hear() }
+    let _ = Kernel.close(m.device)
+    m.device = -1
+    even(mut m.heard)
+    for _ in 0..SILENCE { m.heard.push(0) }
+    let _ = Kernel.write(m.file, wave_head(m.heard.len().to_u32()))
+    let from: u64 = 0
+    while from < m.heard.len() {
+        let count = std.num.min(m.heard.len() - from, 2048)
+        let bytes = [0u8; 4096]
+        for i in 0..count {
+            let value = (m.heard[from + i].to_i32() + 65536).to_u32()
+            bytes[i * 2] = (value & 255).to_u8()
+            bytes[i * 2 + 1] = ((value >> 8) & 255).to_u8()
+        }
+        let _ = Kernel.write(m.file, bytes[0..count * 2])
+        from = from + count
+    }
+    hold(m.file, 2)
+    let _ = Kernel.close(m.file)
+    m.file = -1
+    m.heard = []
+}
+
+/// True when the ears are done. The words are in `out` then, and `size` says how many letters.
+pub fn Mic.over(mut m: Mic, mut out: [u8], mut size: u64) -> bool needs { Kernel } {
+    if m.child <= 0 { return true }
+    let status = [0i32; 2]
+    if Kernel.wait(m.child, mut status, 1) == 0 { return false }
+    m.child = 0
+    let said = [0u8; 16384]
+    let all = size_of(WORDS)
+    size = if all > 0 && all <= MOST_SAID.to_i64() { let got = read_end(WORDS, all, mut said); find_words(said[0..got], mut out) } else { 0 }
+    m.stop()
+    true
+}
+
+/// Closes all. Nothing of what was said stays.
+pub fn Mic.stop(mut m: Mic) needs { Kernel } {
+    if m.device >= 0 { let _ = Kernel.close(m.device) }
+    if m.file >= 0 { let _ = Kernel.close(m.file) }
+    if m.child > 0 {
+        let _ = Kernel.signal(m.child, 9)
+        let status = [0i32; 2]
+        let _ = Kernel.wait(m.child, mut status, 0)
+    }
+    let _ = Kernel.unlink(SAID)
+    let _ = Kernel.unlink(WORDS)
+    m.device = -1
+    m.file = -1
+    m.child = 0
+    m.used = false
+    m.heard = []
+}
+
+/// Takes away what is always there, and makes a quiet voice loud: at most sixteen times, else it is only noise.
+fn even(mut heard: [i16]) {
+    if heard.len() == 0 { return }
+    let sum: i64 = 0
+    for v in heard { sum = sum + v.to_i64() }
+    let middle = (sum / heard.len().to_i64()).to_i32()
+    let most: i32 = 1
+    for v in heard { most = std.num.max(most, std.num.max(v.to_i32() - middle, middle - v.to_i32())) }
+    // In parts of 256.
+    let gain = std.num.min(24000 * 256 / most, 16 * 256)
+    for i in 0..heard.len() { heard[i] = ((heard[i].to_i32() - middle) * gain / 256).to_i16() }
+}
+
+/// The head of a WAV file: one channel, 16 bits.
+fn wave_head(count: u32) -> [u8; 44] {
+    let head = [0u8; 44]
+    let words = "RIFF....WAVEfmt ....................data...."
+    for i in 0..words.len() { head[i] = words.byte(i) }
+    for (at, value) in [(4u64, 36 + count * 2), (16, 16), (20, 0x10001), (24, HEAR_RATE), (28, HEAR_RATE * 2), (32, 0x100002), (40, count * 2)] {
+        for k in 0u32..4 { head[at + k.to_u64()] = ((value >> (k * 8)) & 255).to_u8() }
+    }
+    head
+}
+
+/// The ears say a record with `"text": "..."` in it. Only plain letters go on. Returns how many.
+fn find_words(said: [u8], mut out: [u8]) -> u64 {
+    let key = "\"text\": \""
+    let at: u64 = 0
+    let found = false
+    while !found && at + key.len() <= said.len() {
+        found = true
+        for i in 0..key.len() { if said[at + i] != key.byte(i) { found = false } }
+        at = if found { at + key.len() } else { at + 1 }
+    }
+    let size: u64 = 0
+    if !found { return 0 }
+    while at < said.len() && said[at] != 34 && size < out.len() {
+        // A backslash is before a letter that has a meaning in the record.
+        if said[at] == 92 { at = at + 1 }
+        if at < said.len() && said[at] >= 32 && said[at] < 127 && (said[at] != 32 || size > 0) {
+            out[size] = said[at]
+            size = size + 1
+        }
+        at = at + 1
+    }
+    size
+}

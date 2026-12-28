@@ -1,0 +1,100 @@
+/// What each effect of the engine costs on this machine. `fx` writes the times, and `fx NAME` writes a picture as PPM.
+/// `build` is on one core: the game says what is there. `draw` is on all cores of the pool.
+namespace fx
+
+const NAMES: [str; 11] = ["paper", "block", "plasma", "blobs", "sparks", "glows", "floor", "stacks", "land", "lattice", "chrome"]
+
+fn say(text: str) needs { std.sys.Stdio } { try { std.sys.Stdio.write_out("$text\n")? } catch { _ => {} } }
+
+@overflow(wrap) fn dice(n: u32) -> f32 {
+    let a = (n ^ (n >> 15)) * 2654435761
+    ((a ^ (a >> 13)) % 10000).to_f32() / 10000.0
+}
+
+fn map() -> Vec<u32> {
+    let out = Vec.with_capacity<u32>(262144)
+    for z in 0u32..1024 {
+        for x in 0u32..256 {
+            let (a, b) = (x.to_f32() * 6.2831853 / 256.0, z.to_f32() * 6.2831853 / 1024.0)
+            let high = 90.0 + 50.0 * std.f32.sin(a * 2.0 + std.f32.sin(b * 5.0)) + 40.0 * std.f32.sin(b * 11.0 + a) + 20.0 * std.f32.sin(a * 7.0 - b * 23.0)
+            let light = 120.0 + 60.0 * std.f32.cos(a * 2.0 + std.f32.sin(b * 5.0)) + 50.0 * std.f32.cos(b * 11.0 + a) + 20.0 * dice(x + z * 256)
+            out.push(stage.cell(std.f32.clamp(high, 0.0, 255.0).to_u32(), std.f32.clamp(light, 0.0, 255.0).to_u32(), if high > 150.0 { 1 } else { 0 }))
+        }
+    }
+    out
+}
+
+/// A drawing of 64 by 64 for the floor and the chrome, and a car out of 12 layers of 16 by 32.
+fn art() -> Vec<u8> {
+    let out = Vec.with_capacity<u8>(4096 + 6144)
+    for y in 0u32..64 { for x in 0u32..64 { out.push(if x % 32 < 2 || y % 32 < 2 { 3 } else if (x / 8 + y / 8) % 2 == 0 { 1 } else { 65 }) } }
+    for k in 0u32..12 {
+        for y in 0u32..32 {
+            for x in 0u32..16 {
+                let edge = x < 2 || x > 13 || y < 1 || y > 30
+                let cabin = x > 2 && x < 13 && y > 9 && y < 25
+                out.push(if k < 3 { if (x < 4 || x > 11) && (y % 20 > 3 && y % 20 < 10) { 65 } else { 0 } } else if k < 7 { if edge { 0 } else { 2 } } else if cabin { if k < 11 { 1 } else { 2 } } else { 0 })
+            }
+        }
+    }
+    out
+}
+
+fn show(mut s: stage.Stage, what: str, t: f32, land: [u32], ball: stage.Shape) {
+    if what == "block" { s.block(0.0, 0.0, 1024.0, 768.0, stage.with(3).fade(0.2, 0.9)) }
+    if what == "plasma" { s.plasma(0.0, 768.0, t, t * 0.05, 420.0, 1.0, 16, 4) }
+    if what == "blobs" {
+        let all = [stage.Blob { x: 0.0, y: 0.0, radius: 0.0 }; 12]
+        for i in 0..12 { all[i] = stage.Blob { x: 512.0 + std.f32.sin(t + i.to_f32() * 1.7) * 330.0, y: 384.0 + std.f32.cos(t * 0.8 + i.to_f32() * 2.3) * 240.0, radius: 90.0 + dice(i.to_u32()) * 90.0 } }
+        s.blobs(all, 1, 1.0)
+    }
+    if what == "sparks" { for i in 0u32..16000 { s.spark(dice(i) * 1020.0, (dice(i + 70000) * 767.0 + t * 60.0) % 767.0, 1 + i % 4, 0x604020) } }
+    if what == "glows" { for i in 0u32..40 { s.glow(dice(i) * 1024.0, dice(i + 99) * 768.0, 60.0 + dice(i + 7) * 120.0, stage.with(1 + i % 2).strong(0.7)) } }
+    if what == "floor" { for up in [false, true] { s.floor(stage.Floor { x: 3.0, z: t * 4.0, high: 1.4, turn: 0.2 + t * 0.1, horizon: 330.0, ceiling: up, flat: 0.0, far: 34.0, art: 0, wide_bits: 6, high_bits: 6, fine: 16.0, ink: 0, light: 1.0 }) } }
+    if what == "stacks" { for i in 0u32..20 { s.stack(stage.Drawing { from: 4096, wide: 16, high: 32, frames: 12 }, 0.0 + 110.0 + (i % 5).to_f32() * 200.0, 120.0 + (i / 5).to_f32() * 180.0, 5.0, t + i.to_f32(), 0.75, 5.0, stage.with(0).fade(1.0, 0.4)) } }
+    if what == "land" {
+        s.block(0.0, 0.0, 1024.0, 768.0, stage.with(3).fade(0.2, 0.9))
+        s.land(land, stage.Land { x: 60.0, z: t * 30.0, high: 150.0, side: 0.0, lean: 0.03, horizon: 250.0, near: 4.0, tall: 0.75, wide_bits: 8, high_bits: 10, ink: 32, kinds: 2, hazes: 8 })
+    }
+    if what == "lattice" { s.lattice(512.0, 384.0, 330.0, t * 0.6, t * 0.3, 7.0, 0.55, 0.45, 1) }
+    if what == "chrome" { for i in 0u32..6 { s.chrome(ball, stage.Place.at((i % 3).to_f32() * 2.6 - 2.6, (i / 3).to_f32() * 2.4 - 1.2, 7.0).turn(t + i.to_f32()).nod(t * 0.7), 0, 6, 0) } }
+}
+
+pub fn main() needs { std.sys.Stdio, std.sys.Env } {
+    provide { std.tasks.PoolTasks } {
+        let s = stage.empty()
+        s.begin()
+        s.ink(1, 0xff181410, 0xffa87820, 0xfff4e8c0)
+        s.ink(2, 0xff181410, 0xff30c0d8, 0xffc8f8ff)
+        s.ink(3, 0xff30281c, 0xffb0a080, 0xffd2e8f2)
+        for i in 0u32..4 { s.ink(16 + i, 0xff100c08, 0xff504020, if i % 2 == 0 { 0xffd0c088 } else { 0xff102030 }) }
+        for h in 0u32..8 { for k in 0u32..2 { s.ink(32 + h * 2 + k, stage.mix(0xff181008, 0xffc0b8b0, h, 8), stage.mix(if k == 0 { 0xff406070 } else { 0xff908880 }, 0xffc0b8b0, h, 8), stage.mix(if k == 0 { 0xff80b0c8 } else { 0xfff0f0f0 }, 0xffc0b8b0, h, 8)) } }
+        s.paper = 0xff100c08
+        let (land, sheet, ball) = (map(), art(), stage.ring(0.8, 0.36, 0))
+        let px = std.Vec.filled<u32>(stage.WIDE * stage.HIGH, 0)
+        if std.os.args().len() > 0 {
+            show(mut s, std.os.args()[0], 1.3, land, ball)
+            s.close()
+            std.tasks.par_for_chunks_mut(mut px, stage.BAND_DOTS) { number, mut band => s.band(number, sheet, mut band) }
+            let out: std.bytes.Bytes = std.bytes.Bytes.new()
+            out.push_str("P6 1024 768 255\n")
+            for p in px { for i in 0u32..3 { out.push_byte((p >> (i * 8)).to_u8()) } }
+            try { std.sys.Stdio.write_out(out)? } catch { _ => {} }
+            return
+        }
+        for name in NAMES {
+            let (build, drawn) = (0u64, 0u64)
+            for i in 0u64..40 {
+                let a = std.perf.now_ns()
+                s.clear()
+                show(mut s, name, i.to_f32() * 0.1, land, ball)
+                s.close()
+                let b = std.perf.now_ns()
+                std.tasks.par_for_chunks_mut(mut px, stage.BAND_DOTS) { number, mut band => s.band(number, sheet, mut band) }
+                build = build + b - a
+                drawn = drawn + std.perf.now_ns() - b
+            }
+            say("$name: build ${build / 40000} us, draw ${drawn / 40000} us")
+        }
+    }
+}

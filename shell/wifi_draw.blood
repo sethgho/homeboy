@@ -1,0 +1,279 @@
+/// How the page "Wi-Fi" looks. The rules are in wifi.blood.
+namespace shell
+
+fn Shell.draw_wifi(s: Shell, now: u32, t: f32, mut st: stage.Stage) {
+    match s.wifi.page {
+        Page.List => s.draw_nets(now, t, mut st),
+        Page.Letters => s.draw_secret(t, mut st),
+        Page.Waits | Page.Said | Page.Forget => s.draw_answer(now, t, mut st),
+    }
+}
+
+/// Words on more than one line. Returns where the next line goes.
+fn paragraph(mut st: stage.Stage, x: f32, y: f32, size: f32, wide: f32, words: str, look: stage.Look) -> f32 {
+    let all = [0u8; 128]
+    for i in 0..words.len() { all[i] = words.byte(i) }
+    let text = all[0..words.len()]
+    let at: u64 = 0
+    let line = y
+    while at < text.len() {
+        let end = at + fits(text[at..text.len()], size, wide)
+        st.letters(stage.Type.Text, x, line, size, text[at..end], look)
+        at = after_line(text, end)
+        line = line + size * 1.25
+    }
+    line
+}
+
+/// The name of a network, as large as the room allows. Returns how wide it is.
+fn draw_net_name(mut st: stage.Stage, net: Net, x: f32, y: f32, most: f32, wide: f32, look: stage.Look) -> f32 {
+    let name = net.readable()
+    let one = std.f32.max(stage.wide_of(stage.Type.Text, name, 1.0), 0.1)
+    let size = std.f32.min(most, wide / one)
+    st.letters(stage.Type.Text, x, y, size, name, look)
+    one * size
+}
+
+/// For the row in the settings: where we are now. It ends at `right`.
+fn Shell.draw_wifi_row(s: Shell, right: f32, y: f32, ink: u32, mut st: stage.Stage) {
+    if s.wifi.on.size == 0 { return words_to(mut st, face.MONO, right, y - 3.0, 22.0, stage.bytes("NONE"), stage.with(ink).strong(0.6)) }
+    let wide = std.f32.min(stage.wide_of(stage.Type.Text, s.wifi.on.readable(), 34.0), 300.0)
+    let _ = draw_net_name(mut st, s.wifi.on, right - wide, y, 34.0, 300.0, stage.with(ink))
+}
+
+/// Four bars for how strong it is.
+fn draw_strong(mut st: stage.Stage, x: f32, low: f32, strong: u32, ink: u32) {
+    for i in 0u32..4 {
+        let high = 10.0 + i.to_f32() * 8.0
+        st.block(x + i.to_f32() * 13.0, low - high, 9.0, high, stage.with(ink).round(2.0).strong(if strong > i * 22 { 1.0 } else { 0.22 }))
+    }
+}
+
+fn draw_lock(mut st: stage.Stage, x: f32, y: f32, ink: u32) {
+    st.block(x - 8.0, y - 17.0, 16.0, 24.0, stage.with(ink).round(8.0).edge(4.0))
+    st.block(x - 12.0, y - 4.0, 24.0, 18.0, stage.with(ink).round(4.0))
+}
+
+fn draw_check(mut st: stage.Stage, x: f32, y: f32, size: f32, thick: f32, look: stage.Look) {
+    st.line(x - size, y, x - size * 0.3, y + size * 0.7, thick, look)
+    st.line(x - size * 0.3, y + size * 0.7, x + size, y - size * 0.7, thick, look)
+}
+
+const NET_ROWS: u32 = 8
+const NET_HIGH: f32 = 74.0
+const NOTHING_AFTER: u32 = 45000
+
+fn Shell.draw_nets(s: Shell, now: u32, t: f32, mut st: stage.Stage) {
+    s.draw_ground("WI-FI", mut st)
+    let on = s.wifi.on.size > 0
+    st.disc(452.0, 42.0, 7.0, stage.with(if on { MINE } else { RED }))
+    if on { let _ = draw_net_name(mut st, s.wifi.on, 470.0, 52.0, 28.0, 290.0, stage.with(WORDS)) } else { st.write(stage.Type.Text, 470.0, 52.0, 28.0, "Not on a Wi-Fi", stage.with(WORDS)) }
+    if s.wifi.count == 0 {
+        s.draw_no_nets(now, t, mut st)
+        let _ = key(mut st, 28.0, "B", "Back", true)
+        return
+    }
+    // The picked one stays near the middle, and the list goes by.
+    let most = if s.wifi.count > NET_ROWS { s.wifi.count - NET_ROWS } else { 0 }
+    let first = std.num.min(if s.wifi.pick > 3 { s.wifi.pick - 3 } else { 0 }, most)
+    for i in first..std.num.min(first + NET_ROWS, s.wifi.count) { s.draw_net(i, 104.0 + (i - first).to_f32() * NET_HIGH, mut st) }
+    if most > 0 {
+        let long = 584.0 * NET_ROWS.to_f32() / s.wifi.count.to_f32()
+        st.block(608.0, 104.0, 6.0, 584.0, stage.with(WORDS).strong(0.2))
+        st.block(608.0, 104.0 + (584.0 - long) * first.to_f32() / most.to_f32(), 6.0, long, stage.with(WORDS))
+    }
+    let net = s.picked_net()
+    s.draw_about(net, mut st)
+    let next = key(mut st, 28.0, "A", "Join", net.can_join() && !s.is_on(net))
+    let after = key(mut st, next, "B", "Back", true)
+    if net.mark == Mark.Added { let _ = key(mut st, after, "X", "Forget", true) }
+}
+
+fn Shell.draw_net(s: Shell, i: u32, y: f32, mut st: stage.Stage) {
+    let net = s.wifi.nets[i.to_u64()]
+    let picked = i == s.wifi.pick
+    if picked { draw_pick(28.0, y, 564.0, 66.0, mut st) }
+    let ink = if picked { BLACK } else { WORDS }
+    let part = if net.can_join() { 1.0 } else { 0.5 }
+    let _ = draw_net_name(mut st, net, 60.0, y + 45.0, 36.0, 360.0, stage.with(ink).strong(part))
+    if s.is_on(net) {
+        st.disc(454.0, y + 33.0, 15.0, stage.with(if picked { BLACK } else { MINE }))
+        draw_check(mut st, 454.0, y + 33.0, 7.0, 4.0, stage.with(if picked { YELLOW } else { BLACK }))
+    } else if net.mark != Mark.New { draw_check(mut st, 454.0, y + 33.0, 10.0, 5.0, stage.with(ink).strong(part)) }
+    if net.lock != Lock.Open && net.lock != Lock.Away { draw_lock(mut st, 498.0, y + 34.0, ink) }
+    if net.lock != Lock.Away { draw_strong(mut st, 526.0, y + 50.0, net.strong, ink) }
+}
+
+/// The dark card beside a list.
+fn draw_card(mut st: stage.Stage) {
+    st.block(642.0, 242.0, 354.0, 262.0, stage.with(SHEET).lit(0.5))
+    st.block(642.0, 242.0, 354.0, 5.0, stage.with(PAPER))
+}
+
+/// Beside the list: what the picked one is, and why it does not work.
+fn Shell.draw_about(s: Shell, net: Net, mut st: stage.Stage) {
+    draw_card(mut st)
+    let ink = stage.with(WORDS)
+    let _ = draw_net_name(mut st, net, 664.0, 296.0, 40.0, 310.0, ink)
+    let words = if s.is_on(net) { if s.talk.up { "You are on it, and Homeboy hears you." } else { "You are on it." } } else {
+        match net.lock {
+            Lock.User => "It wants the name and the password of a person. That does not work here.",
+            Lock.Strange => "It has a kind of lock that this handheld does not know.",
+            Lock.Away => "You added it. It is not near now.",
+            Lock.Open => if net.mark == Mark.New { "No password. If it wants a login in a browser, it does not work here." } else { "No password. You were on it before." },
+            Lock.Key => if net.mark == Mark.New { "It has a password. Ask somebody for it." } else { "It has a password, and the handheld knows it." },
+        }
+    }
+    let _ = paragraph(mut st, 664.0, 342.0, 29.0, 310.0, words, ink)
+}
+
+fn rings(mut st: stage.Stage, x: f32, y: f32, t: f32) {
+    for i in 0u32..3 {
+        let part = (t * 0.5 + i.to_f32() / 3.0) % 1.0
+        st.disc(x, y, 20.0 + part * 130.0, stage.with(WORDS).edge(7.0).strong(1.0 - part))
+    }
+    st.disc(x, y, 16.0, stage.with(WORDS))
+}
+
+fn Shell.draw_no_nets(s: Shell, now: u32, t: f32, mut st: stage.Stage) {
+    let dead = !s.wifi.loaded && since(now, s.wifi.opened_at) > NOTHING_AFTER
+    if s.wifi.loaded || !dead { rings(mut st, 850.0, 392.0, t) }
+    let ink = stage.with(WORDS)
+    st.write(stage.Type.Text, 60.0, 340.0, 48.0, if dead { "The radio does not answer" } else if s.wifi.loaded { "No Wi-Fi is near" } else { "Looking around" }, ink)
+    let words = if dead { "Turn the handheld off and on, and try again." } else if s.wifi.loaded { "It looks again all the time. Go to another place." } else { "This takes some seconds." }
+    let _ = paragraph(mut st, 60.0, 392.0, 32.0, 480.0, words, ink)
+}
+
+/// One thing in the middle: it joins, what came of it, or the question if he wants to forget it.
+fn Shell.draw_answer(s: Shell, now: u32, t: f32, mut st: stage.Stage) {
+    s.draw_ground("WI-FI", mut st)
+    let waits = s.wifi.page == Page.Waits
+    let forgets = s.wifi.page == Page.Forget
+    let good = s.wifi.word == Word.On || s.wifi.word == Word.NoNet
+    if waits { rings(mut st, 512.0, 366.0, t) } else if forgets { words_mid(mut st, face.HEAD, 512.0, 432.0, 180.0, stage.bytes("?"), stage.with(YELLOW)) } else if good { draw_check(mut st, 512.0, 370.0, 74.0, 30.0, stage.with(WORDS)) } else {
+        for side in [-1.0f32, 1.0] { st.line(512.0 - 58.0, 366.0 - 58.0 * side, 512.0 + 58.0, 366.0 + 58.0 * side, 30.0, stage.with(WORDS)) }
+    }
+    draw_head(112.0, if forgets { "Forget this one?" } else if waits { if s.wifi.forgets { "Forgetting it" } else { "Joining" } } else {
+        match s.wifi.word {
+            Word.On => "You are on it!",
+            Word.NoNet => "You are on it, with no internet",
+            Word.Login => "It wants a login in a browser",
+            Word.Mute => "It let us in and then said nothing",
+            Word.Gone => "It does not answer",
+            _ => "The radio does not answer",
+        }
+    }, mut st)
+    let name = s.wifi.chosen.readable()
+    let size = std.f32.min(56.0, 900.0 / std.f32.max(stage.wide_of(stage.Type.Text, name, 1.0), 0.1))
+    let left = 512.0 - stage.wide_of(stage.Type.Text, name, size) * 0.5
+    st.letters(stage.Type.Text, left, 620.0, size, name, stage.with(PAPER))
+    let words = if forgets { "You can add it again later." } else if waits { if s.wifi.forgets { "" } else if since(now, s.wifi.asked_at) > 20000 { "It takes long. Up to a minute is normal." } else { "This takes some seconds." } } else {
+        match s.wifi.word {
+            Word.On => if s.talk.up { "Homeboy hears you here." } else { "Looking for Homeboy..." },
+            Word.NoNet => "The Wi-Fi works, but the internet behind it does not answer.",
+            Word.Login => "That does not work here. Take another one, or a phone hotspot.",
+            Word.Mute => "It gives no address. Try again, or take another one.",
+            Word.Gone => "Go nearer to it and try again.",
+            _ => "Turn the handheld off and on, and try again.",
+        }
+    }
+    st.write_mid(stage.Type.Text, 512.0, 672.0, 30.0, words, stage.with(PAPER))
+    if forgets {
+        let next = key(mut st, 28.0, "A", "Forget it", true)
+        let _ = key(mut st, next, "B", "Keep it", true)
+    } else { let _ = if waits { key(mut st, 28.0, "B", "Back", true) } else { key(mut st, 28.0, "A", "OK", true) } }
+}
+
+/// A place for each letter, 21 in a line, so that he can count them and 63 fit.
+const IN_LINE: u32 = 21
+const PLACE_WIDE: f32 = 44.6
+
+fn Shell.draw_secret(s: Shell, t: f32, mut st: stage.Stage) {
+    s.draw_ground("PASSWORD", mut st)
+    let _ = draw_net_name(mut st, s.wifi.chosen, 516.0, 53.0, 32.0, 250.0, stage.with(WORDS))
+    st.block(28.0, 98.0, 968.0, 164.0, stage.with(PAPER))
+    for i in 0..s.wifi.count_secret {
+        let (x, y) = place_of(i)
+        let letter = [s.wifi.secret[i.to_u64()], 0u8]
+        let digit = letter[0] >= 48 && letter[0] <= 57
+        // 0, O, 1, I and l look too much the same: a digit has a ground, and a large letter has a line around it.
+        if digit { st.block(x + 2.0, y, PLACE_WIDE - 4.0, 46.0, stage.with(CYAN)) }
+        if letter[0] >= 65 && letter[0] <= 90 { st.block(x + 2.0, y, PLACE_WIDE - 4.0, 46.0, stage.with(BLACK).round(8.0).edge(2.5).strong(0.45)) }
+        if letter[0] == 32 { st.block(x + 8.0, y + 36.0, PLACE_WIDE - 16.0, 5.0, stage.with(BLACK).strong(0.5)) }
+        st.letters(stage.Type.Text, x + PLACE_WIDE * 0.5 - stage.wide_of(stage.Type.Text, letter, 42.0) * 0.5, y + 37.0, 42.0, letter, stage.with(BLACK))
+    }
+    if s.wifi.count_secret < MOST_SECRET && (t * 2.0).to_u32() % 2 == 0 {
+        let (x, y) = place_of(s.wifi.count_secret)
+        st.block(x + 4.0, y + 4.0, 5.0, 38.0, stage.with(BLACK))
+    }
+    s.draw_secret_words(mut st)
+    s.draw_sheet(mut st)
+    let next = key(mut st, 28.0, "A", "Write", true)
+    let after = key(mut st, next, "Y", "Space", true)
+    let undo = key(mut st, after, "B", if s.wifi.count_secret == 0 { "Back" } else { "Undo" }, true)
+    let last = key(mut st, undo, "X", SHEET_NAMES[((s.wifi.sheet + 1) % 3).to_u64()], true)
+    if s.wifi.count_secret >= LEAST_SECRET { let _ = icon_key(mut st, last, KEYS_AT, 16, "JOIN") }
+}
+
+fn place_of(i: u32) -> (f32, f32) { (44.0 + (i % IN_LINE).to_f32() * PLACE_WIDE, 106.0 + (i / IN_LINE).to_f32() * 50.0) }
+
+/// Under the password: what the last letter is, and how many are missing.
+fn Shell.draw_secret_words(s: Shell, mut st: stage.Stage) {
+    let count = s.wifi.count_secret
+    if s.wifi.word == Word.Wrong {
+        st.block(28.0, 270.0, 628.0, 42.0, stage.with(RED))
+        return st.write(stage.Type.Text, 46.0, 301.0, 29.0, if count == 0 { "The password that we know does not fit any more" } else { "This password does not fit. Look at each letter" }, stage.with(BLACK))
+    }
+    let ink = stage.with(WORDS)
+    if count < LEAST_SECRET { st.write(stage.Type.Text, 660.0, 302.0, 29.0, "It has 8 letters or more", ink.strong(0.7)) } else { st.write(stage.Type.Text, 660.0, 302.0, 29.0, "START joins", ink) }
+    if count == 0 { return st.write(stage.Type.Text, 44.0, 302.0, 29.0, "Large and small letters are not the same", ink.strong(0.7)) }
+    let last = s.wifi.secret[count.to_u64() - 1]
+    let words = if last == 32 { "The last one: a space" } else if last >= 48 && last <= 57 { "The last one: the digit " } else if last >= 65 && last <= 90 { "The last one: a large " } else if last >= 97 && last <= 122 { "The last one: a small " } else { "The last one: the sign " }
+    st.write(stage.Type.Text, 44.0, 302.0, 29.0, words, ink)
+    st.letters(stage.Type.Text, 46.0 + stage.wide_of(stage.Type.Text, stage.bytes(words), 29.0), 302.0, 34.0, [last, 0], ink)
+}
+
+fn Shell.draw_sheet(s: Shell, mut st: stage.Stage) {
+    for i in 0u32..3 {
+        let on = i == s.wifi.sheet
+        let x = 28.0 + i.to_f32() * 112.0
+        st.block(x, 322.0, 104.0, 40.0, stage.with(if on { YELLOW } else { BUBBLE }))
+        st.write_mid(stage.Type.Text, x + 52.0, 352.0, 30.0, SHEET_NAMES[i.to_u64()], stage.with(if on { BLACK } else { PAPER }))
+    }
+    for y in 0u32..4 { for x in 0u32..10 {
+        let on = x == s.wifi.x && y == s.wifi.y
+        let left = 28.0 + x.to_f32() * 97.2
+        let top = 374.0 + y.to_f32() * 82.0
+        st.block(left, top, 93.0, 76.0, stage.with(if on { YELLOW } else { DARK }).lit(0.5))
+        let letter = [sheet_letter(s.wifi.sheet, x, y), 0u8]
+        st.letters(stage.Type.Text, left + 46.5 - stage.wide_of(stage.Type.Text, letter, 46.0) * 0.5, top + 53.0, 46.0, letter, stage.with(if on { BLACK } else { PAPER }))
+    } }
+}
+
+/// For pose.blood.
+fn Shell.pose_wifi(mut s: Shell, what: str, now: u32) {
+    s.desk.room = Room.Wifi
+    s.wifi.opened_at = now
+    s.wifi.chosen = named(stage.bytes("4d65747261277320436166c3a9")[0..26])
+    if !what.contains("looks") {
+        let nets = "486f6d65206e6574 88 k k\n4d65747261277320436166c3a9 81 k -\n4d6f74656c204775657374 74 o -\n5363686f6f6c 66 u -\n4772616e646d61 61 k m\n4f6c6420726f75746572 40 x -\n5468652056657279204c6f6e67204e616d65206f6620612050686f6e65203132 35 k -\n43616665 22 o -\n4c69627261727920467265652057694669 12 o -\n4c616b6520686f757365 0 a m\n"
+        let all = [0u8; 700]
+        for i in 0..nets.len() { all[i] = nets.byte(i) }
+        s.tell_nets(all[0..nets.len()])
+        s.wifi.pick = 1
+    }
+    if what.contains("none") { s.tell_nets([]) }
+    if what.contains("home") { s.tell_wifi_on(stage.bytes("486f6d65206e6574")[0..16]) }
+    if what.contains("open") { s.wifi.pick = 2 }
+    if what.contains("user") { s.wifi.pick = 3 }
+    if what.contains("own") { s.wifi.pick = 4 }
+    if what.contains("last") { s.wifi.pick = 9 }
+    if what.contains("letters") { s.wifi.page = Page.Letters }
+    let secret = if what.contains("full") { "It's 0Ol1I |a very long password| with 63 letters, {and} signs?" } else if what.contains("some") { "Blue Moon 1O0l" } else { "" }
+    for i in 0..secret.len() { s.write_secret(secret.byte(i)) }
+    if what.contains("signs") { s.wifi.sheet = 2 }
+    s.wifi.asked_at = now
+    if what.contains("joins") { s.wifi.page = Page.Waits }
+    if what.contains("forget") { s.wifi.page = Page.Forget }
+    for (name, word) in [("worked", Word.On), ("alone", Word.NoNet), ("login", Word.Login), ("wrong", Word.Wrong), ("gone", Word.Gone)] { if what.contains(name) { s.hear_word(word) } }
+}

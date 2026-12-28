@@ -1,0 +1,440 @@
+/// The shelf: a tab for each system, and its games as cartridges in a grid or as a list of names. Here is what is picked, what a tab shows, and where each cartridge flies to. `shelf_draw.blood` draws it, and the host draws the cartridges.
+namespace shell
+
+/// The systems, in the order of their tabs. The first one is our own.
+const OURS: u32 = 0
+const SYSTEMS: u64 = 8
+const TAB_NAMES: [str; 8] = ["HOMEBOY", "SUPER NES", "GENESIS", "NES", "MASTER SYSTEM", "GAME GEAR", "GAME BOY", "ADVANCE"]
+/// The form of the plastic of each system.
+const FORMS: [u32; 8] = [rack.HOMEBOY, rack.SUPER, rack.GENESIS, rack.PLAIN, rack.PLAIN, rack.PLAIN, rack.PLAIN, rack.PLAIN]
+
+const NOBODY: u32 = 0xffffffff
+/// Cartridges in a line of the grid, and lines that one sees at once: of the grid, and of the list.
+const ACROSS: u32 = 3
+const GRID_LINES: u32 = 2
+const LIST_LINES: u32 = 8
+const GRID_STEP: f32 = 262.0
+const LIST_STEP: f32 = 62.0
+const CART_WIDE: f32 = 284.0
+const SMALL_WIDE: f32 = 56.0
+/// With no press for this long the picked cartridge lies still, and then nothing has to be drawn.
+const SWAYS: u32 = 5000
+
+/// Where a cartridge is now, or where it goes.
+@repr(C) @derive(Copy)
+struct Spot { x: f32, y: f32, wide: f32, light: f32, lift: f32, turn: f32, nod: f32, roll: f32 }
+const NO_SPOT: Spot = Spot { x: 512.0, y: 400.0, wide: 0.0, light: 0.0, lift: 0.0, turn: 0.0, nod: 0.0, roll: 0.0 }
+
+@repr(C) @derive(Copy)
+struct Board {
+    tab: u32,
+    /// The tab that goes out, or `NOBODY`, to which side, and how much of the way the new one still has: from 1 to 0.
+    leaves: u32, way: f32, slide: f32,
+    list: bool,
+    /// The games of the tab that he marked, and nothing else.
+    only_stars: bool,
+    stars: [bool; 60],
+    /// The color of the label of each game: its place in `rack.COLORS`.
+    colors: [u32; 60],
+    /// Which game each tab had, and which line is the first one that we see, for the grid and for the list.
+    picks: [u32; 8],
+    lines: [u32; 2],
+    spots: [Spot; 60],
+    /// The yellow frame of the grid and the yellow line of the list.
+    frame_x: f32, frame_y: f32, line_y: f32,
+    /// From 0 for the grid to 1 for the list, and from 0 for the shelf to 1 for the page of a game.
+    mix: f32, open: f32,
+    /// How far the title has gone up with the games.
+    scroll: f32,
+    /// The row on the page of a game.
+    act: Act,
+    /// The last press, and a push to the side that a press gave.
+    touched_at: u32,
+    push: f32,
+    lean_x: f32, lean_y: f32,
+    seek: Seek,
+}
+
+fn new_board() -> Board {
+    Board {
+        tab: OURS, leaves: NOBODY, way: 0.0, slide: 0.0, list: false, only_stars: false, stars: [false; 60], colors: [NOBODY; 60], picks: [NOBODY; 8], lines: [0; 2], spots: [NO_SPOT; 60],
+        frame_x: 183.0, frame_y: 290.0, line_y: 186.0, mix: 0.0, open: 0.0, scroll: 0.0, act: Act.Play, touched_at: 0, push: 0.0, lean_x: 0.0, lean_y: 0.0, seek: new_seek(),
+    }
+}
+
+/// While the versions of a game are in the row, the games wait aside.
+fn Shell.in_versions(s: Shell) -> bool { s.desk.room == Room.Versions }
+fn Shell.games(s: Shell) -> u32 { if s.in_versions() { s.aside.count } else { s.count } }
+/// The picked game, also while its versions are there.
+fn Shell.game(s: Shell) -> u32 { if s.in_versions() { s.aside.pick } else { s.pick } }
+fn Shell.system_of(s: Shell, slot: u32) -> u32 { if s.in_versions() { s.aside.shelf[slot.to_u64()].stand } else { s.shelf[slot.to_u64()].stand } }
+
+/// How many games a system has.
+fn Shell.many(s: Shell, tab: u32) -> u32 {
+    let many: u32 = 0
+    for i in 0..s.games() { if s.system_of(i) == tab { many += 1 } }
+    many
+}
+
+/// The place of a game among all of its system, from 1: the number on its label.
+fn Shell.number_in(s: Shell, slot: u32) -> u32 {
+    let number: u32 = 1
+    for i in 0..slot { if s.system_of(i) == s.system_of(slot) { number += 1 } }
+    number
+}
+
+fn Shell.shows(s: Shell, tab: u32, slot: u32) -> bool {
+    let i = slot.to_u64()
+    s.system_of(slot) == tab && (!s.board.only_stars || s.board.stars[i] || (s.on_page() && slot == s.game())) && (s.board.seek.count == 0 || s.board.seek.found[i])
+}
+
+/// The games that a tab shows now, in the order of the shelf, and how many.
+fn Shell.row_of(s: Shell, tab: u32) -> ([u8; 60], u32) {
+    let out = [0u8; 60]
+    let many: u32 = 0
+    for i in 0..s.games() { if s.shows(tab, i) {
+        out[many.to_u64()] = i.to_u8()
+        many += 1
+    } }
+    (out, many)
+}
+
+fn place_in(row: [u8; 60], many: u32, slot: u32) -> u32 {
+    for i in 0..many { if row[i.to_u64()].to_u32() == slot { return i } }
+    NOBODY
+}
+
+/// The first game that the tab shows, or the one that was picked there before.
+fn Shell.pick_in_tab(mut s: Shell) {
+    let (row, many) = s.row_of(s.board.tab)
+    if many == 0 { return }
+    let was = s.board.picks[s.board.tab.to_u64()]
+    s.pick = if place_in(row, many, was) != NOBODY { was } else { row[0].to_u32() }
+    s.board.picks[s.board.tab.to_u64()] = s.pick
+}
+
+/// After what is on the shelf changed: the picked game must be one of those that one sees.
+fn Shell.show_pick(mut s: Shell) {
+    if !s.shows(s.board.tab, s.pick) { s.pick_in_tab() }
+    s.scroll_to_pick()
+}
+
+/// Goes to a game that somebody else chose: the host, or a gift of the friend. What hides it goes away.
+fn Shell.go_to_game(mut s: Shell, slot: u32) {
+    if slot >= s.count { return }
+    let tab = s.system_of(slot)
+    if tab != s.board.tab { s.turn_tab(tab, if tab > s.board.tab { 1.0 } else { -1.0 }) }
+    if !s.shows(tab, slot) {
+        s.board.only_stars = false
+        s.board.seek = new_seek()
+    }
+    s.pick = slot
+    s.board.picks[tab.to_u64()] = slot
+    s.scroll_to_pick()
+}
+
+/// All cartridges are at once where they go.
+fn Shell.be_there(mut s: Shell) {
+    s.board.leaves = NOBODY
+    s.board.slide = 0.0
+    s.board.mix = if s.board.list { 1.0 } else { 0.0 }
+    s.scroll_to_pick()
+    s.board.scroll = s.scroll_goal()
+    for i in 0..s.games() { s.board.spots[i.to_u64()] = s.goal(i) }
+    let (x, y) = s.frame_goal()
+    s.board.frame_x = x
+    s.board.frame_y = y
+    s.board.line_y = y
+}
+
+/// Another tab: the old one goes out at one side, and the new one comes in at the other.
+fn Shell.turn_tab(mut s: Shell, tab: u32, way: f32) {
+    s.board.leaves = s.board.tab
+    s.board.way = way
+    s.board.slide = 1.0
+    s.board.tab = tab
+    s.board.lines = [0; 2]
+    // A search is for one tab.
+    s.board.seek.count = 0
+    s.pick_in_tab()
+    s.scroll_to_pick()
+    s.board.scroll = s.scroll_goal()
+    for i in 0..s.games() { if s.system_of(i) == tab { s.board.spots[i.to_u64()] = s.goal(i) } }
+    let (x, y) = s.frame_goal()
+    s.board.frame_x = x
+    s.board.frame_y = y
+    s.board.line_y = y
+}
+
+/// The next tab with games, to the right or to the left. After the last one comes the first one.
+fn Shell.step_tab(mut s: Shell, way: i32) {
+    let tab = s.board.tab
+    for _ in 0..SYSTEMS {
+        tab = (tab + (if way > 0 { 1 } else { SYSTEMS.to_u32() - 1 })) % SYSTEMS.to_u32()
+        if s.many(tab) > 0 { break }
+    }
+    if tab == s.board.tab { return }
+    s.turn_tab(tab, way.to_f32())
+    s.sound.slide(1, sound.Shape.Triangle, 64, if way > 0 { 76 } else { 55 }, 80, 38)
+}
+
+/// The picked game must be on one of the lines that one sees.
+fn Shell.scroll_to_pick(mut s: Shell) {
+    let (row, many) = s.row_of(s.board.tab)
+    let at = place_in(row, many, s.game())
+    if at == NOBODY { return }
+    for (view, line, seen, all) in [(0u64, at / ACROSS, GRID_LINES, (many + ACROSS - 1) / ACROSS), (1, at, LIST_LINES, many)] {
+        let first = s.board.lines[view]
+        if line < first { first = line }
+        if line + 1 > first + seen { first = line + 1 - seen }
+        s.board.lines[view] = std.num.min(first, if all > seen { all - seen } else { 0 })
+    }
+}
+
+fn Shell.scroll_goal(s: Shell) -> f32 { if s.board.list { s.board.lines[1].to_f32() * LIST_STEP } else { s.board.lines[0].to_f32() * GRID_STEP } }
+
+/// The middle of the cartridge with this place in the grid or in the list.
+fn Shell.cell(s: Shell, at: u32) -> (f32, f32) {
+    if s.board.list { (72.0, 187.0 + at.to_f32() * LIST_STEP - s.scroll_goal()) } else { (183.0 + (at % ACROSS).to_f32() * 329.0, 290.0 + (at / ACROSS).to_f32() * GRID_STEP - s.scroll_goal()) }
+}
+
+fn Shell.frame_goal(s: Shell) -> (f32, f32) {
+    let (row, many) = s.row_of(s.board.tab)
+    let at = place_in(row, many, s.game())
+    if at == NOBODY { (512.0, 400.0) } else { s.cell(at) }
+}
+
+/// True while the page of one game is open, or its versions.
+fn Shell.on_page(s: Shell) -> bool { s.desk.room == Room.Page || s.in_versions() }
+
+/// Where a cartridge goes. One that nobody must see gets small and dark where it is.
+fn Shell.goal(s: Shell, slot: u32) -> Spot {
+    let now = s.board.spots[slot.to_u64()]
+    let tab = s.system_of(slot)
+    let picked = slot == s.game() && tab == s.board.tab
+    if tab == s.board.leaves { return now }
+    let (row, many) = s.row_of(s.board.tab)
+    let at = if tab == s.board.tab { place_in(row, many, slot) } else { NOBODY }
+    if at == NOBODY { return Spot { wide: 0.0, light: 0.0, ..now } }
+    let (x, y) = s.cell(at)
+    let wide = if s.board.list { SMALL_WIDE } else { CART_WIDE }
+    let away = s.link.busy() || s.drops != 0
+    if picked && s.drops != 0 { return Spot { x: 512.0, y: 1020.0, wide: std.f32.max(now.wide, CART_WIDE), light: 1.0, lift: 40.0, turn: 0.0, nod: 0.3, roll: 0.0 } }
+    if picked && s.on_page() && !away {
+        let t = s.sway()
+        return Spot { x: 262.0, y: 372.0, wide: 432.0, light: 1.0, lift: 26.0, turn: s.board.lean_x + std.f32.sin(t * 0.9) * 0.16, nod: s.board.lean_y + std.f32.sin(t * 0.63) * 0.07, roll: 0.0 }
+    }
+    if s.on_page() || away { return Spot { x: 512.0 + (x - 512.0) * 1.25, y: 400.0 + (y - 400.0) * 1.25, wide: wide * 0.8, light: 0.0, lift: 0.0, turn: 0.0, nod: 0.0, roll: 0.0 } }
+    if !picked { return Spot { x, y, wide, light: 1.0, lift: if s.board.list { 2.0 } else { 6.0 }, turn: s.board.push * 0.35, nod: 0.0, roll: 0.0 } }
+    let t = s.sway()
+    if s.board.list { return Spot { x, y, wide: SMALL_WIDE + 6.0, light: 1.0, lift: 8.0, turn: std.f32.sin(t * 1.4) * 0.3, nod: 0.0, roll: 0.0 } }
+    Spot { x, y: y - 4.0, wide: CART_WIDE, light: 1.0, lift: 16.0, turn: s.board.push + std.f32.sin(t * 1.1) * 0.11, nod: std.f32.sin(t * 0.8) * 0.05, roll: 0.0 }
+}
+
+/// Seconds since the last press, for the picked cartridge that sways: it begins and ends flat. 0 when it lies still.
+fn Shell.sway(s: Shell) -> f32 {
+    let ms = ago(s.now, s.board.touched_at)
+    if s.board.touched_at == 0 || ms >= SWAYS { return 0.0 }
+    // It gets slower to the end, and ends where it began.
+    let part = ms.to_f32() / SWAYS.to_f32()
+    let soft = part * part * (3.0 - 2.0 * part)
+    soft * 5.7119866
+}
+
+/// One picture of all that flies.
+fn Shell.glide_board(mut s: Shell) {
+    let b = s.board
+    s.board.mix = follow(b.mix, if b.list { 1.0 } else { 0.0 }, 0.2)
+    s.board.open = follow(b.open, if s.on_page() { 1.0 } else { 0.0 }, 0.2)
+    s.board.scroll = follow(b.scroll, s.scroll_goal(), 0.26)
+    s.board.push = follow(b.push, 0.0, 0.12)
+    let page = s.on_page()
+    s.board.lean_x = follow(b.lean_x, if page { s.desk.sticks[2].to_f32() * 0.009 } else { 0.0 }, 0.15)
+    s.board.lean_y = follow(b.lean_y, if page { s.desk.sticks[3].to_f32() * -0.006 } else { 0.0 }, 0.15)
+    let (x, y) = s.frame_goal()
+    s.board.frame_x = follow(b.frame_x, x, 0.34)
+    s.board.frame_y = follow(b.frame_y, y, 0.34)
+    s.board.line_y = follow(b.line_y, y, 0.34)
+    if b.leaves != NOBODY {
+        s.board.slide = follow(b.slide, 0.0, 0.2)
+        if s.board.slide == 0.0 {
+            for i in 0..s.games() { if s.system_of(i) == b.leaves { s.board.spots[i.to_u64()] = NO_SPOT } }
+            s.board.leaves = NOBODY
+        }
+    }
+    let part = if s.drops != 0 { 0.13 } else { 0.24 }
+    for i in 0..s.games() {
+        let k = i.to_u64()
+        let to = s.goal(i)
+        let at = s.board.spots[k]
+        // One that was not there comes up at its place.
+        if at.wide < 1.0 { at = if to.wide > 0.0 { Spot { wide: to.wide * 0.6, light: 0.0, ..to } } else { NO_SPOT } }
+        s.board.spots[k] = Spot {
+            x: near_enough(at.x, to.x, part, 0.3), y: near_enough(at.y, to.y, part, 0.3), wide: near_enough(at.wide, to.wide, part, 0.3), light: follow(at.light, to.light, part),
+            lift: near_enough(at.lift, to.lift, part, 0.1), turn: follow(at.turn, to.turn, part), nod: follow(at.nod, to.nod, part), roll: follow(at.roll, to.roll, part),
+        }
+    }
+}
+
+/// As `follow`, and the last `least` at once: less than that nobody sees in dots.
+fn near_enough(at: f32, to: f32, part: f32, least: f32) -> f32 { if std.f32.abs(to - at) < least { to } else { at + (to - at) * part } }
+
+/// How long ago it was. A time that is kept as `now | 1` can be one ahead.
+fn ago(now: u32, then: u32) -> u32 { if since(now, then) > 0x80000000 { 0 } else { since(now, then) } }
+
+/// Right and left go through the games, up and down through the lines. In the list right and left jump a page.
+fn Shell.move_on_shelf(mut s: Shell, now: u32, pad: u32, press: u32) {
+    let (row, many) = s.row_of(s.board.tab)
+    if many == 0 { return }
+    let side = s.again(now, pad, press, pixels.RIGHT, pixels.LEFT)
+    let down = if side == 0 { s.again(now, pad, press, pixels.DOWN, pixels.UP) } else { 0 }
+    if side == 0 && down == 0 { return }
+    let fresh = s.again_after == FIRST_AGAIN
+    let last = many.to_i32() - 1
+    let was = std.num.min(place_in(row, many, s.pick), many - 1).to_i32()
+    let to = if s.board.list { std.num.clamp(was + down + side * LIST_LINES.to_i32(), if down != 0 { -1 } else { 0 }, if down != 0 { last + 1 } else { last }) } else { was + side + down * ACROSS.to_i32() }
+    // With no game right under it, the last one is the nearest. Up from the first line stays.
+    if !s.board.list && down > 0 && to > last { to = if was / ACROSS.to_i32() < last / ACROSS.to_i32() { last } else { was } }
+    if !s.board.list && down < 0 && to < 0 { to = was }
+    // Past an end the row starts at the other one, but only with a new press.
+    if to < 0 { to = if fresh { last } else { 0 } }
+    if to > last { to = if fresh { 0 } else { last } }
+    if to == was { return }
+    s.pick = row[to.to_u64()].to_u32()
+    s.board.picks[s.board.tab.to_u64()] = s.pick
+    s.board.push = if side != 0 { side.to_f32() * 0.3 } else { 0.0 }
+    s.scroll_to_pick()
+    s.sound.note(0, sound.Shape.Triangle, if side + down > 0 { 79 } else { 76 }, 45, 35)
+}
+
+/// The host must keep how he likes his shelf: `shelf_note`.
+pub const NOTE: u32 = 20
+
+/// One picture on the shelf.
+fn Shell.step_shelf(mut s: Shell, now: u32, pad: u32, press: u32, start: bool) -> u32 {
+    if s.step_seek(now, pad, press) { return REST }
+    // START with L1 or R1 is the brightness.
+    if s.desk.raw & pixels.START == 0 { if pixels.down(press, pixels.L1) { s.step_tab(-1) } else if pixels.down(press, pixels.R1) { s.step_tab(1) } }
+    if pixels.down(press, pixels.Y) {
+        s.board.list = !s.board.list
+        s.scroll_to_pick()
+        s.sound.slide(1, sound.Shape.Triangle, 60, 72, 90, 38)
+        return NOTE
+    }
+    if pixels.down(press, pixels.X) {
+        s.board.only_stars = !s.board.only_stars
+        s.pick_in_tab()
+        s.scroll_to_pick()
+        s.sound.note(1, sound.Shape.Thin, if s.board.only_stars { 84 } else { 72 }, 70, 30)
+        return REST
+    }
+    if pixels.down(press, pixels.B) {
+        // First what hides games goes away, and then he is at the first game.
+        if s.board.seek.count > 0 || s.board.only_stars {
+            s.board.seek = new_seek()
+            s.board.only_stars = false
+            s.show_pick()
+        } else {
+            let (row, many) = s.row_of(s.board.tab)
+            if many > 0 { s.pick = row[0].to_u32() }
+            s.board.picks[s.board.tab.to_u64()] = s.pick
+        }
+        s.scroll_to_pick()
+        s.sound.note(0, sound.Shape.Triangle, 64, 50, 35)
+        return REST
+    }
+    s.move_on_shelf(now, pad, press)
+    let (_, many) = s.row_of(s.board.tab)
+    if many == 0 { return REST }
+    // A game for two asks who plays, when the friend is near.
+    if pixels.down(press, pixels.A) || (start && s.for_both(now)) {
+        s.open_page(now)
+        return REST
+    }
+    if start { s.play_picked(now) }
+    REST
+}
+
+fn Shell.for_both(s: Shell, now: u32) -> bool { s.shelf[s.pick.to_u64()].people == 2 && s.link.near(now) }
+
+/// The cartridge drops into the handheld, and then its game starts.
+fn Shell.play_picked(mut s: Shell, now: u32) {
+    s.drops = now | 1
+    s.sound.slide(1, sound.Shape.Square, 72, 48, 180, 40)
+    s.sound.note(2, sound.Shape.Noise, 40, 60, 30)
+}
+
+/// The list of cartridges for the host.
+pub fn Shell.rack(s: Shell) -> rack.Rack {
+    let out = rack.empty()
+    out.top = TOP + 3.0
+    out.bottom = if s.drops != 0 { 768.0 } else { BAR }
+    if s.hides_shelf() { return out }
+    let picked = s.game()
+    for i in 0..s.games() { if i != picked { s.put_cart(i, mut out) } }
+    if picked < s.games() { s.put_cart(picked, mut out) }
+    if s.link.busy() { s.put_given(mut out) }
+    out
+}
+
+/// How far the new tab is from its place.
+fn Shell.slid(s: Shell) -> f32 { if s.board.leaves == NOBODY { 0.0 } else { s.board.way * 1024.0 * s.board.slide } }
+
+fn Shell.put_cart(s: Shell, slot: u32, mut out: rack.Rack) {
+    let k = slot.to_u64()
+    let at = s.board.spots[k]
+    if at.wide < 8.0 || at.light < 0.02 { return }
+    let color = s.board.colors[k]
+    // Both tabs go by together.
+    let slid = if s.system_of(slot) == s.board.leaves { s.board.way * 1024.0 * (s.board.slide - 1.0) } else { s.slid() }
+    let name = capitals(if s.in_versions() { s.aside.shelf[k].shown } else { s.shelf[k].shown })
+    let short = [0u8; 16]
+    for i in 0..16 { short[i] = name[i] }
+    out.put(rack.Cart {
+        slot, form: FORMS[s.system_of(slot).to_u64()], color: if color == NOBODY { (s.number_in(slot) + 5) % 6 } else { color }, name: short, number: s.number_in(slot),
+        x: at.x + slid, y: at.y, wide: at.wide, lift: at.lift, turn: at.turn, nod: at.nod, roll: at.roll, light: at.light, bare: at.wide < 120.0,
+    })
+}
+
+/// The host read the label of a game, or there is none: then its place on the shelf gives the color.
+pub fn Shell.tell_color(mut s: Shell, slot: u32, color: u32) { if slot.to_u64() < SLOTS { s.board.colors[slot.to_u64()] = color % 6 } }
+
+/// Which labels the host brings first: the smaller the number, the sooner.
+pub fn Shell.waits(s: Shell, slot: u32) -> u32 {
+    if slot >= s.games() { return NOBODY }
+    let tab = s.system_of(slot)
+    let (row, many) = s.row_of(tab)
+    let at = place_in(row, many, slot)
+    let here = if tab == s.board.tab { place_in(row, many, s.game()) } else { 0 }
+    let far = if at == NOBODY || here == NOBODY { 200 } else if at > here { at - here } else { here - at }
+    far + (if tab == s.board.tab { 0 } else { 1000 })
+}
+
+/// What the host keeps of the shelf, as text: `grid` or `list`, and then a line for each game that he marked. Returns how long it is.
+pub fn Shell.shelf_note(s: Shell, mut out: [u8]) -> u64 {
+    let first = if s.board.list { "list\n" } else { "grid\n" }
+    let size: u64 = 0
+    for i in 0..first.len() { out[size] = first.byte(i); size += 1 }
+    for i in 0..s.count.to_u64() { if s.board.stars[i] && size + 17 < out.len() {
+        for c in talk_of(s.shelf[i].title) { if c != 0 { out[size] = c; size += 1 } }
+        out[size] = 10
+        size += 1
+    } }
+    size
+}
+
+/// The same text from the last time, after all games are on the shelf.
+pub fn Shell.tell_shelf_note(mut s: Shell, text: [u8]) {
+    s.board.list = text.len() >= 4 && text[0] == 108
+    let from: u64 = 0
+    for i in 0..text.len() { if text[i] == 10 {
+        for k in 0..s.count.to_u64() { if same_text(talk_of(s.shelf[k].title), text[from..i]) { s.board.stars[k] = true } }
+        from = i + 1
+    } }
+}
+
+fn same_text(name: [u8; 16], text: [u8]) -> bool {
+    if text.len() > 16 { return false }
+    for i in 0..16 { if name[i] != (if i < text.len() { text[i] } else { 0 }) { return false } }
+    text.len() > 0
+}

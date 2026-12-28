@@ -1,0 +1,147 @@
+/// The menu in a state that somebody chooses, for pictures of it.
+namespace shell
+
+pub fn Shell.pose(mut s: Shell, what: str, now: u32, mut st: stage.Stage) {
+    s.dress(mut st)
+    face.dots(mut s.art[0..face.SIZE])
+    s.pose_board(what, now)
+    let phase = if what.contains("asked") { link.Phase.Asked } else if what.contains("giving") { link.Phase.Giving } else if what.contains("offering") { link.Phase.Offering } else if what.contains("taking") { link.Phase.Taking } else if what.contains("taken") { link.Phase.Taken } else if what.contains("lost") { link.Phase.Lost } else { link.Phase.Idle }
+    s.link.phase = phase
+    s.gives = s.pick
+    s.link.pose(now, 42)
+    if s.count > 0 { s.link.title = s.shelf[s.pick.to_u64()].title }
+    if s.link.busy() { for i in 0..60 { s.glide(now) } }
+    if what.contains("drop") { s.drops = now - 200 }
+    if what.contains("drop") { for i in 0..8 { s.glide(now) } }
+    if what.contains("two") { s.shelf[s.pick.to_u64()].people = 2 }
+    if what.contains("invite") { s.link.play = true }
+    if what.contains("ready") { s.link.phase = link.Phase.Ready }
+    if what.contains("settings") { s.desk.room = Room.Settings }
+    if what.contains("overgame") { s.desk.over = true }
+    if what.contains("buttons") { s.desk.room = Room.Buttons }
+    if what.contains("wifi") { s.pose_wifi(what, now) }
+    if what.contains("whatsnew") {
+        s.desk.room = Room.News
+        let said = "Updates go in by themselves on the shelf, and say so\nPlay old games for two against each other\nSide switch: sound off. SELECT: settings, in a game too\nHold X in the letters and talk: it hears you better now\nNew menu: a tab for each system. R2 finds a game by voice\nR2 finds a game in 2 seconds now, and looks in all tabs\n"
+        let text = [0u8; 600]
+        for i in 0..said.len() { text[i] = said.byte(i) }
+        s.tell_news(text[0..said.len()], 5)
+    }
+    if what.contains("ears") { s.pose_blue(what, now) }
+    if what.contains("back") { s.desk.spoken = 17 }
+    if what.contains("back") { s.desk.raw = pixels.L1 }
+    if what.contains("key") { s.desk.spoken = 2 }
+    if what.contains("key") { s.desk.raw = pixels.HOME }
+    if what.contains("wide") {
+        let title = stage.bytes("SUPER STICKFIGHT")
+        for i in 0..16 { s.shelf[s.pick.to_u64()].title[i] = title[i] }
+    }
+    if what.contains("updating") {
+        s.side.turn = Turn.Works
+        s.side.turn_at = now
+    }
+    if what.contains("updated") { s.was_updated(now, stage.bytes("The consoles run smooth now. No more lag")) }
+    if what.contains("side") || what.contains("talk") {
+        let game = what.contains("game")
+        s.side.title = s.slot_title(s.pick)
+        s.side.game = game
+        s.side.picture = game
+        s.open_panel(now, game, what.contains("talk"))
+        s.side.slid = 1.0
+        if what.contains("leave") { s.side.row = Choice.Leave }
+        if what.contains("newer") { s.side.newer = 4 }
+        if what.contains("newer") { s.side.newer_news = s.shelf[0].news }
+        if what.contains("update") {
+            let words = stage.bytes("The consoles, delete a game, and save in old games")
+            s.tell_update(true, words[0..60])
+            s.side.row = Choice.Update
+        }
+        if what.contains("delete") { s.side.row = Choice.Delete }
+        if what.contains("saves") {
+            s.side.saves = Saves.Has
+            s.side.row = Choice.Save
+        }
+        if what.contains("again") {
+            s.side.saves = Saves.Has
+            s.side.row = Choice.Again
+        }
+        if what.contains("sure") {
+            s.side.row = Choice.Load
+            s.side.sure = true
+        }
+        if !what.contains("empty") {
+            let said = if game {
+                "note Version 2: the puck goes back when it is stuck\nme Can the puck be a hot dog?\nhomeboy Ha! Yes. A hot dog it is, with mustard on it.\nnote Version 3: the puck is a hot dog\nfriend And I want two of them at the same time, and a dog who runs after them\nme YES\nhomeboy Good idea. I put in a second one, and the dog.\n"
+            } else { "homeboy Hi! What game do you want?\nme A game with my dog. She catches frisbees in the park\nhomeboy Oh, I like that one. What is she called, and what color is she? I can make her run faster each time she catches one, and the trees can come nearer.\nme Brown\n" }
+            let line = [0u8; 600]
+            for i in 0..said.len() { line[i] = said.byte(i) }
+            s.hear(now, true, what.contains("busy"), said.len().to_u32(), line[0..said.len()])
+        }
+        s.talk.rise = 0.0
+        s.talk.up = true
+        s.talk.waits_from = if game { 0 } else { now | 1 }
+        s.talk.dots = if s.thinks(now) { 1.0 } else { 0.0 }
+        if what.contains("hears") {
+            s.talk.ear = Ear.Hears
+            s.talk.ear_from = now - 2000
+            for i in 0u32..BARS { s.loud(0.12 + 0.8 * std.f32.abs(std.f32.sin(i.to_f32() * 0.9) * std.f32.sin(i.to_f32() * 0.23))) }
+        }
+        if what.contains("long") { s.wrote(now, stage.bytes("Can you make a game where our dog runs through the snow and jump")) }
+        if what.contains("long") { s.wrote(now, stage.bytes("s over the presents, and we both play it at the same time, please")) }
+        if what.contains("longer") { for _ in 0..5 { s.wrote(now, stage.bytes("The dog is brown, and she runs faster for each present that she gets")) } }
+        if what.contains("reads") { s.talk.ear = Ear.Reads }
+        if s.side.writes && !what.contains("empty") { for c in [72u8, 69, 82, 32, 78, 65, 77, 69, 32, 73, 83] { s.write_letter(c) } }
+    }
+    if what.contains("version") || what.contains("newer") {
+        let words = "The cars come from both sides"
+        for i in 0..words.len() { for k in 0..s.count.to_u64() { s.shelf[k].news[i] = words.byte(i) } }
+        for k in 0..s.count { s.shelf[k.to_u64()].version = k + 2 }
+        s.link.version = s.shelf[s.pick.to_u64()].version + 1
+    }
+    if what.contains("versions") {
+        s.find_versions()
+        for k in 0u64..5 {
+            s.aside.shelf[k] = s.shelf[s.pick.to_u64()]
+            s.aside.shelf[k].version = k.to_u32() + 1
+        }
+        s.aside.count = 5
+        s.open_versions(now)
+        for i in 0..60 { s.glide(now) }
+    }
+    // What is news: the talk with Homeboy, the picked game and the game after it.
+    if what.contains("wrote") { s.talk.news = 1u64 << HOMEBOY_NEWS }
+    if what.contains("sign") { s.talk.news = s.talk.news | (1u64 << s.pick) }
+    if what.contains("next") { s.talk.news = s.talk.news | (1u64 << (s.pick + 1)) }
+    s.desk.facts = Facts { volume: 8, light: 6, lights: 2, color: first_color(s.link.me), home: 0, version: [0; 8], ears: true, quiet: what.contains("quiet") }
+    s.desk.spoken_at = now
+    for i in 0..90 { s.draw(now, mut st) }
+}
+
+/// The shelf as somebody wants to see it: `sfc` and `md` are tabs, and `list`, `stars`, `found`, `says`, `looks`, `nothing`, `page`, `far`, `turns` and `scrolled` are what they say.
+fn Shell.pose_board(mut s: Shell, what: str, now: u32) {
+    s.board = new_board()
+    s.board.touched_at = now | 1
+    s.now = now
+    if what.contains("list") { s.board.list = true }
+    for i in 0..s.count { if i % 4 == 1 { s.board.stars[i.to_u64()] = true } }
+    let tab: u32 = if what.contains("sfc") { 1 } else if what.contains("md") { 2 } else { OURS }
+    s.board.tab = tab
+    let (row, many) = s.row_of(tab)
+    if many > 0 { s.pick = row[(if what.contains("far") { many - 1 } else if what.contains("mid") { many / 2 } else { 1 % many }).to_u64()].to_u32() }
+    s.board.picks[tab.to_u64()] = s.pick
+    if what.contains("stars") {
+        s.board.only_stars = true
+        s.pick_in_tab()
+    }
+    if what.contains("found") { s.sought(now, stage.bytes("play stick fight")) }
+    if what.contains("nothing") { s.sought(now, stage.bytes("chocolate cake")) }
+    s.desk.facts.ears = true
+    if what.contains("says") || what.contains("looks") {
+        s.board.seek.ear = if what.contains("says") { Ear.Hears } else { Ear.Reads }
+        for i in 0u32..BARS { s.seek_loud(0.12 + 0.8 * std.f32.abs(std.f32.sin(i.to_f32() * 0.9) * std.f32.sin(i.to_f32() * 0.23))) }
+    }
+    if what.contains("page") { s.desk.room = Room.Page }
+    s.be_there()
+    if what.contains("turns") { s.step_tab(1) }
+    for i in 0u32..(if what.contains("turns") { 5 } else { 90 }) { s.glide(now) }
+}
