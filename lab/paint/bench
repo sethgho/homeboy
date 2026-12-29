@@ -4,7 +4,7 @@
 set -eu
 cd "$(dirname "$0")/../.."
 here=$PWD name=$1 arch=${2:-here}
-export PATH="$HOME/.blood/bin:$PATH"
+export PATH="$PWD/bin/compile:$HOME/.blood/bin:$PATH"
 mkdir -p build/paint
 # The lock of the cart, as bin/build takes it: bin/own and the builds must not run at the same time as another build of this cart.
 mkdir -p build/own

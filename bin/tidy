@@ -4,7 +4,7 @@
 # bin/tidy now: all stores of this folder go, also the one of `blood test`. bin/test calls it at its end in a worktree, where the next test is often the last one.
 set -u
 cd "$(dirname "$0")/.."
-export PATH="$HOME/.blood/bin:$PATH"
+export PATH="$PWD/bin/compile:$HOME/.blood/bin:$PATH"
 idle=120
 mkdir -p build/own
 if [ "${1:-}" = now ]; then idle=0

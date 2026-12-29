@@ -10,7 +10,7 @@
 set -eu
 cd "$(dirname "$0")/.."
 root=$PWD cart=$1
-export PATH="$HOME/.blood/bin:$PATH"
+export PATH="$PWD/bin/compile:$HOME/.blood/bin:$PATH"
 mkdir -p build/deep build/own
 CHIP=${CHIP:-$HOME/.local/state/homeboy-chip} SYS=${SYS:-$CHIP/sys}
 if [ "$2" = pack ]; then

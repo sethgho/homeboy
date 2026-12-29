@@ -2,7 +2,7 @@
 # Every check there is. The build comes first. Then the Blood tests, the types and each browser test run beside each other.
 set -eu
 cd "$(dirname "$0")/.."
-export PATH="$HOME/.blood/bin:$PATH"
+export PATH="$PWD/bin/compile:$HOME/.blood/bin:$PATH"
 mkdir -p build/log
 # The tests make folders with a shell and false handhelds in them. All of them go at the end. The name is short, because a socket in it can have 107 letters at most.
 TMPDIR=$(mktemp -d /tmp/ht-XXXXXX); export TMPDIR
