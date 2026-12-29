@@ -8,9 +8,10 @@ const FEWER: f32 = 2.5
 const LAST: f32 = 28.0
 /// No picture has many more than so many of them, times `Field.thick`. When it would, there are fewer everywhere and each one is wider.
 const MOST: f32 = 19000.0
-const TILES: u64 = 2048
 /// How many blades of each tile one draw has.
 const STEPS: [u32; 12] = [800, 600, 450, 340, 250, 180, 130, 95, 70, 45, 28, 14]
+/// After so many different places of things that stand, the map of their shadow begins again.
+const STOOD: u64 = 1024
 /// The shadow of what stands has so many dots on a side.
 const SPAN: i32 = 1024
 const LEVELS: u64 = 6
@@ -22,6 +23,8 @@ const NO_GRASS: Grass = Grass { one: NO_SKILL, corner: -1, much: -1, wind: -1, k
 struct Day {
     /// Each two times: with the lamp and with the sun.
     blades: [Grass; 2], earth: [Grass; 2], bits: [Skill; 2], sky: Skill, sky_top: i32, sky_disc: i32, sky_turned: i32, bright: bool,
+    /// Which of these programs one tried to make, a bit for each. A driver that refuses one is not asked again.
+    tried: u32,
     /// The map of the field: how high, two numbers for the way that the blades lie, and the kind. Each level has half of the one before it.
     number: u32, maps: [u32; 3], now: u64, before: [scene.Mown; 2], grain: u32, wide: u64, deep: u64, levels: Vec<Vec<u32>>, high: Vec<u8>,
     list: u32, tiles: [u32; 3], turn: u64, out: Vec<f32>, groups: [u32; 12],
@@ -35,8 +38,11 @@ struct Day {
 }
 
 fn no_day() -> Day {
-    Day { blades: [NO_GRASS; 2], earth: [NO_GRASS; 2], bits: [NO_SKILL; 2], sky: NO_SKILL, sky_top: -1, sky_disc: -1, sky_turned: -1, bright: false, number: 0, maps: [0; 3], now: 0, before: [scene.Mown.new(false); 2], grain: 0, wide: 0, deep: 0, levels: [], high: [], list: 0, tiles: [0; 3], turn: 0, out: [], groups: [0; 12], bit_list: 0, bit_points: [0; 3], bit_out: [], still: 0, still_frame: 0, still_index: 0, still_for: [0; 10], stands: [], drawn: 0, share: 1.0 }
+    Day { blades: [NO_GRASS; 2], earth: [NO_GRASS; 2], bits: [NO_SKILL; 2], sky: NO_SKILL, sky_top: -1, sky_disc: -1, sky_turned: -1, bright: false, tried: 0, number: 0, maps: [0; 3], now: 0, before: [scene.Mown.new(false); 2], grain: 0, wide: 0, deep: 0, levels: [], high: [], list: 0, tiles: [0; 3], turn: 0, out: [], groups: [0; 12], bit_list: 0, bit_points: [0; 3], bit_out: [], still: 0, still_frame: 0, still_index: 0, still_for: [0; 10], stands: [], drawn: 0, share: 1.0 }
 }
+
+/// True the first time that one asks for these programs.
+fn Day.first(mut d: Day, what: u32) -> bool { let new = d.tried & what == 0; d.tried = d.tried | what; new }
 
 /// What the sun sees: all in one direction, `wide` metres round `middle`. It moves by whole dots, so that no edge of a shadow crawls.
 fn sunny(to: stage.Vec3, middle: stage.Vec3, wide: f32, dots: i32) -> [f32; 16] {
@@ -65,7 +71,11 @@ fn dark_picture(size: i32) -> u32 needs { Gl } {
 /// What the sun needs, the first time that it shines.
 fn Chip.make_sun(mut c: Chip) needs { Gl, Memory, std.sys.Stdio } {
     c.day.bright = true
-    for i in 0u64..6 { c.rooms.all[i + 12] = skill("${ROOMS[i]}#define SUN\n", PLACE_VERT, PLACE_FRAG) }
+    for i in 0u64..6 {
+        let one = skill("${ROOMS[i]}#define SUN\n", PLACE_VERT, PLACE_FRAG)
+        // Better no sun than no wall.
+        c.rooms.all[i + 12] = if one.program == 0 { c.rooms.all[i] } else { one }
+    }
     c.day.still = dark_picture(SPAN)
     let one = [0u32]
     Gl.frames(1, mut one)
@@ -84,7 +94,7 @@ fn Chip.rest(mut c: Chip, s: scene.Scene, rest: [f32; 16]) needs { Gl } {
     if s.sun.place_wide <= 0.0 { return }
     let (to, at) = (s.sun.to, s.sun.place)
     let now = [s.sun.still, s.house, to.x.to_bits(), to.y.to_bits(), to.z.to_bits(), at.x.to_bits(), at.y.to_bits(), at.z.to_bits(), s.sun.place_wide.to_bits(), 1]
-    let same = true
+    let same = c.day.stands.len() < STOOD
     for i in 0u64..10 { if now[i] != c.day.still_for[i] { same = false } }
     let new: Vec<u64> = []
     if !same { c.day.stands.clear() }
@@ -176,7 +186,8 @@ fn Chip.make_field(mut c: Chip) needs { Gl } {
     Gl.field_on(4)
     Gl.field_each(4, 1)
     Gl.bind_list(0)
-    // Noise that goes round, for the ground.
+    // Noise that goes round, for the ground. The other places for a picture are in use.
+    Gl.unit(0x84c0 + 8)
     let dots: Vec<u32> = []
     for i in 0u32..64 * 64 { dots.push(chance(i * 3 + 7) | (chance(i * 7 + 1) << 8) | (chance(i * 11 + 5) << 16) | 0xff000000) }
     c.day.grain = picture(0x0de1, false, true, true)
@@ -197,8 +208,11 @@ fn dot_of(cell: u16) -> u32 {
     scene.height_of(cell) | (x << 8) | (z << 16) | (scene.kind_of(cell) << 24)
 }
 
-/// The number of the field that the chip has now.
-pub fn Chip.has_field(c: Chip) -> u32 { c.day.number }
+/// True when the chip has the map of this field. With another number or another size it needs all of it.
+pub fn Chip.has_field(c: Chip, f: scene.Field) -> bool { c.day.has(f) }
+fn Day.has(d: Day, f: scene.Field) -> bool { f.number == d.number && f.wide.to_u64() == d.wide && f.deep.to_u64() == d.deep }
+/// A new game began: the chip wants the whole map again.
+pub fn Chip.forget_field(mut c: Chip) { c.day.number = 0 }
 
 /// Takes what changed in the map of the field, or all of it. `f` is that of a scene after its `close`, and `cells` has `f.wide` in each row.
 pub fn Chip.mow(mut c: Chip, f: scene.Field, m: scene.Mown, cells: [u16]) needs { Gl } { c.day.mow(f, m, cells) }
@@ -299,6 +313,9 @@ fn mean(d: [u32; 4], pick: u64) -> u32 {
     ((low >> 2) & 0x00ff00ff) | (((high >> 2) & 0xff) << 8) | (d[pick] & 0xff000000)
 }
 
+/// A place on the map between 0 and `most`, also for a number that is none.
+fn on_map(x: f32, most: u64) -> u64 { if x > 0.0 { std.f32.min(x, most.to_f32()).to_u64() } else { 0 } }
+
 /// Which tiles one sees, and how many blades each one needs.
 fn Day.choose(mut d: Day, f: scene.Field, m: Moment, reach: f32) {
     d.out.clear()
@@ -310,8 +327,8 @@ fn Day.choose(mut d: Day, f: scene.Field, m: Moment, reach: f32) {
     let (ex, ez) = ((m.eye.x - corner.x) / side, (corner.z - m.eye.z) / side)
     let r = reach / side + 1.0
     let up = m.eye.y - corner.y
-    let (x0, x1) = (std.f32.clamp(ex - r, 0.0, across.to_f32()).to_u64(), std.f32.clamp(ex + r + 1.0, 0.0, across.to_f32()).to_u64())
-    let (z0, z1) = (std.f32.clamp(ez - r, 0.0, along.to_f32()).to_u64(), std.f32.clamp(ez + r + 1.0, 0.0, along.to_f32()).to_u64())
+    let (x0, x1) = (on_map(ex - r, across), on_map(ex + r + 1.0, across))
+    let (z0, z1) = (on_map(ez - r, along), on_map(ez + r + 1.0, along))
     // The four sides of what the eye sees, each as a face with its direction one long.
     let sides: [[f32; 4]; 4] = [[0.0; 4]; 4]
     for k in 0u64..4 {
@@ -333,9 +350,10 @@ fn Day.choose(mut d: Day, f: scene.Field, m: Moment, reach: f32) {
         let far2 = dx * dx + dz * dz + up * up
         if far2 > reach * reach { continue }
         let near = std.f32.min(FEWER * FEWER / std.f32.max(far2, 0.01), 1.0)
-        if found.len() < TILES { found.push((x.to_u16(), z.to_u16(), near)); wants = wants + std.f32.min(side * side * near, 1.0) * BLADES.to_f32() }
+        found.push((x.to_u16(), z.to_u16(), near))
+        wants = wants + std.f32.min(side * side * near, 1.0) * BLADES.to_f32()
     } }
-    d.share = std.f32.min(MOST * f.thick / std.f32.max(wants, 1.0), 1.0)
+    d.share = f.thick * std.f32.min(MOST / std.f32.max(wants, 1.0), 1.0)
     let much = side * side * d.share
     let group: Vec<u8> = std.Vec.with_capacity(found.len())
     for (_, _, near) in found {
@@ -363,7 +381,7 @@ fn Day.choose(mut d: Day, f: scene.Field, m: Moment, reach: f32) {
 
 fn Chip.draw_field(mut c: Chip, s: scene.Scene, m: Moment, k: u64) needs { Gl, Memory, std.sys.Stdio } {
     if c.day.list == 0 { c.make_field() }
-    if c.day.blades[k].one.program == 0 {
+    if c.day.first(1 << k.to_u32()) {
         let steps = if k == 1 { "#define SUN\n" } else { "" }
         c.day.blades[k] = grass(steps, FIELD_VERT, FIELD_FRAG)
         c.day.earth[k] = grass(steps, EARTH_VERT, EARTH_FRAG)
@@ -393,7 +411,6 @@ fn Chip.draw_field(mut c: Chip, s: scene.Scene, m: Moment, k: u64) needs { Gl, M
         Gl.set_fours(g.wind, 1, [wx, wz, f.time, f.tall])
         Gl.set_fours(g.kinds, 24, kinds)
         Gl.set_threes(g.blow, 1, blow)
-        c.day.turn = (c.day.turn + 1) % 3
         Gl.bind_list(c.day.list)
         send_floats(c.day.tiles[c.day.turn], c.day.out)
         let from: u64 = 0
@@ -418,7 +435,7 @@ fn Chip.draw_field(mut c: Chip, s: scene.Scene, m: Moment, k: u64) needs { Gl, M
 }
 
 fn Chip.draw_bits(mut c: Chip, s: scene.Scene, m: Moment, k: u64) needs { Gl, Memory, std.sys.Stdio } {
-    if c.day.bits[k].program == 0 { c.day.bits[k] = skill(if k == 1 { "#define SUN\n" } else { "" }, "$DAY$BIT_VERT", FIELD_FRAG) }
+    if c.day.first(4 << k.to_u32()) { c.day.bits[k] = skill(if k == 1 { "#define SUN\n" } else { "" }, "$DAY$BIT_VERT", FIELD_FRAG) }
     if c.day.bits[k].program == 0 { return }
     if c.day.bit_list == 0 {
         let one = [0u32]
@@ -441,12 +458,12 @@ fn Chip.draw_bits(mut c: Chip, s: scene.Scene, m: Moment, k: u64) needs { Gl, Me
 }
 
 fn Chip.draw_sky(mut c: Chip, s: scene.Scene, m: Moment) needs { Gl, Memory, std.sys.Stdio } {
-    if c.day.sky.program == 0 {
+    if c.day.first(16) {
         c.day.sky = skill("", SKY_VERT, SKY_FRAG)
         let p = c.day.sky.program
-        if p == 0 { return }
         c.day.sky_top = Gl.place(p, c"top"); c.day.sky_disc = Gl.place(p, c"disc"); c.day.sky_turned = Gl.place(p, c"turned")
     }
+    if c.day.sky.program == 0 { return }
     c.ready(c.day.sky, s, m)
     let (right, up, away) = (flipped(s.eye.right), flipped(s.eye.down).times(-1.0), flipped(s.eye.away))
     Gl.set_matrix3(c.day.sky_turned, 1, 0, [right.x, right.y, right.z, up.x, up.y, up.z, away.x, away.y, away.z])
@@ -464,8 +481,9 @@ fn Chip.draw_sky(mut c: Chip, s: scene.Scene, m: Moment) needs { Gl, Memory, std
 fn Chip.draw_day(mut c: Chip, s: scene.Scene, m: Moment) needs { Gl, Memory, std.sys.Stdio } {
     let k = if s.sun.on { 1u64 } else { 0 }
     c.day.drawn = 0
+    c.day.turn = (c.day.turn + 1) % 3
     Gl.off(0x0b44)
-    if s.field.number != 0 && s.field.number == c.day.number { c.draw_field(s, m, k) }
+    if s.field.number != 0 && c.day.has(s.field) { c.draw_field(s, m, k) }
     if s.many_bits > 0 { c.draw_bits(s, m, k) }
     if s.sky.on { c.draw_sky(s, m) }
     Gl.on(0x0b44)

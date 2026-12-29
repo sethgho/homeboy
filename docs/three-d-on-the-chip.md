@@ -63,12 +63,12 @@ Sun, sky, a field of real grass, the look of a print, and small things in the ai
 
         @export("cart_field") pub fn cart_field(mut g: Game, mut m: scene.Mown, mut cells: [u16]) {
             if m.all { for i in 0..WIDE * DEEP { cells[i] = g.cells[i] }; return }
-            // The cells that changed since the last call, row by row, and then where they are.
+            // All cells that changed since the last call, row by row, and then where they are.
             m.add(x, z, wide, deep)
         }
 
-  `m.all` is there at the start and after another `s.field.number`: then write every cell. A row has `s.field.wide` cells. **`g` may change here, but only to note what the host knows now.** At most 16 parts in a picture, and all of them together a few thousand cells: a mower takes about 100. Let grass grow some rows in each picture, and not the whole map at once.
-- **There are never many more than 24,000 blades,** times `thick`. The host spreads them: 800 for a square metre near the eye, fewer and wider farther off, and none beyond 28 metres, where the ground has their color. When the eye looks over much grass, all of them get fewer. `film ... time:60` says how many there are. A low eye with the grass before it needs the most.
+  `m.all` is there at the start and after another `s.field.number` or size: then write every cell. **There may be some steps of the rules before one picture,** so let `cart_step` only add to its list of changed parts, and empty the list here, as the meadow does with a `scene.Mown` of its own. A row has `s.field.wide` cells. **`g` may change here, but only to note what the host knows now.** At most 16 parts in a picture, and all of them together a few thousand cells: a mower takes about 100. Let grass grow some rows in each picture, and not the whole map at once.
+- **There are never many more than 24,000 blades.** `thick` makes them fewer and each one wider: try 0.6 when the picture is too slow. The host spreads them: 800 for a square metre near the eye, fewer and wider farther off, and none beyond 28 metres, where the ground has their color. When the eye looks over much grass, all of them get fewer. `film ... time:60` says how many there are. A low eye with the grass before it needs the most.
 - **The rules can use the wind that one sees:** `s.field.wind_at(x, z)`. `wind` has its way and strength, and `gust`, `gust_wide` and `gust_much` put one band of strong wind where the game wants it.
 - **A kind can glow** (`glows`): fire with high cells, and embers with a height of 0. The two `s.sparks` light the grass, also with the sun on, and a `GLOW` is the lamp itself. All colors, the inks and the haze may change in each picture.
 - **Light goes through the blades** when one looks against the sun: `through`. A low sun before the eye is the best picture of all.

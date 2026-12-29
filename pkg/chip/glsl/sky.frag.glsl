@@ -4,7 +4,7 @@ in highp vec3 way;
 uniform vec4 haze;
 uniform vec4 glows;
 uniform vec4 top;
-uniform vec4 disc;
+uniform highp vec4 disc;
 uniform float stays;
 layout(location = 0) out vec4 dot_;
 void main() {

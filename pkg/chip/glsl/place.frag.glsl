@@ -124,7 +124,8 @@ void main() {
   if (max(q2.x, q2.y) < 0.49) sees *= textureLod(still, rests, 0.0);
   sum += lampcolor * (s * sees * base);
 #ifdef SHINE
-  sum += lampcolor * mirror * (s * sees * glint(n, normalize(l - lampto), b.z));
+  // Straight before the sun the middle of both ways is nowhere, but such a side has no light from it.
+  if (s > 0.0) sum += lampcolor * mirror * (s * sees * glint(n, normalize(l - lampto), b.z));
 #endif
   float rim = 1.0 - max(dot(n, l), 0.0);
   rim *= rim * rim;

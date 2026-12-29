@@ -58,8 +58,8 @@ layer Told: std.sys.Stdio needs { Page } {
     st[0].close()
     c.draw(mut s[0], st[0], art)
 }
-@inline(never) fn grows(s: Vec<scene.Scene>, has: u32, mut m: Vec<scene.Mown>) -> u32 {
-    m[0] = scene.Mown.new(s[0].field.number != has)
+@inline(never) fn grows(s: Vec<scene.Scene>, c: chip.Chip, mut m: Vec<scene.Mown>) -> u32 {
+    m[0] = scene.Mown.new(!c.has_field(s[0].field.whole()))
     if s[0].field.number == 0 { 0 } else { 1 }
 }
 @inline(never) fn grown(mut c: chip.Chip, s: Vec<scene.Scene>, m: Vec<scene.Mown>, cells: Vec<u16>) needs { chip.Gl } { c.mow(s[0].field.whole(), m[0], cells) }
@@ -102,7 +102,7 @@ fn draw_all() -> u32 needs { chip.Gl, chip.Memory, Page, std.sys.Stdio } {
                 let p = plan[0]
                 if p.wide != 0 && p.deep != 0 && p.wide.to_u64() * p.deep.to_u64() <= scene.POINTS { c.build_house(s[0].house, p, faces, points); said = 1 }
             }
-            GROWS => { said = grows(s, c.has_field(), mut mown) }
+            GROWS => { said = grows(s, c, mut mown) }
             GROWN => { grown(mut c, s, mown, cells) }
             READY_TO_HEAR => {
                 let eye = s[0].eye

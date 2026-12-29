@@ -94,6 +94,8 @@ pub fn Field.wind_at(f: Field, x: f32, z: f32) -> f32 {
     storm * (waves + f.gust_much / (1.0 + off * off * off * off))
 }
 
+/// As clamp, but a number that is none becomes the lowest one.
+fn between(x: f32, low: f32, high: f32) -> f32 { if x > low { std.f32.min(x, high) } else { low } }
 fn share(x: f32) -> f32 { if x > 0.0 { std.f32.min(x, 1.0) } else { 0.0 } }
 
 /// The part of `Scene.close` for all of this.
@@ -103,11 +105,11 @@ fn Scene.close_day(mut s: Scene) {
         s.lamp.on = false
         if !(s.sun.to.dot(s.sun.to) > 0.0001) { s.sun.to = stage.vec(0.0, 1.0, 0.0) }
         s.sun.to = s.sun.to.one_long()
-        s.sun.near_wide = std.f32.clamp(s.sun.near_wide, 1.0, 100.0)
-        s.sun.place_wide = std.f32.clamp(s.sun.place_wide, 0.0, 200.0)
+        s.sun.near_wide = between(s.sun.near_wide, 1.0, 100.0)
+        s.sun.place_wide = between(s.sun.place_wide, 0.0, 200.0)
     }
     s.sky.glows = share(s.sky.glows)
-    s.sky.bands = std.f32.clamp(s.sky.bands, 0.0, 64.0)
+    s.sky.bands = between(s.sky.bands, 0.0, 64.0)
     s.inks.much = share(s.inks.much)
     s.inks.dots = share(s.inks.dots)
     s.field = s.field.whole()
@@ -116,5 +118,5 @@ fn Scene.close_day(mut s: Scene) {
 pub fn Field.whole(f: Field) -> Field {
     let (most, tile) = (CELLS_WIDE.to_u32(), TILE.to_u32())
     let (wide, deep) = (std.num.min(f.wide, most) / tile * tile, std.num.min(f.deep, most) / tile * tile)
-    Field { number: if wide == 0 || deep == 0 { 0 } else { f.number }, wide, deep, step: std.f32.clamp(f.step, 0.02, 2.0), tall: std.f32.clamp(f.tall, 0.01, 10.0), thick: std.f32.clamp(f.thick, 0.2, 1.0), blade: std.f32.clamp(f.blade, 0.002, 0.2), ..f }
+    Field { number: if wide == 0 || deep == 0 { 0 } else { f.number }, wide, deep, step: between(f.step, 0.02, 2.0), tall: between(f.tall, 0.01, 10.0), thick: between(f.thick, 0.2, 1.0), blade: between(f.blade, 0.002, 0.2), ..f }
 }

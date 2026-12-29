@@ -11,7 +11,7 @@ const SIDE: f32 = 64.0
 @repr(C) @derive(Copy) struct Chaff { at: stage.Vec3, go: stage.Vec3, turn: f32, age: f32 }
 @repr(C) @derive(Copy)
 struct Game {
-    cells: [u16; 262144], time: f32, x: f32, z: f32, way: f32, row: u32, told: scene.Part,
+    cells: [u16; 262144], time: f32, x: f32, z: f32, way: f32, row: u32, told: scene.Mown,
     turn: f32, high: f32, back: f32, leaves: u32, sun_turn: f32, sun_high: f32, stick: [f32; 2], next: u64, chaff: [Chaff; 480], dice: u32,
 }
 
@@ -35,7 +35,7 @@ fn chance(mut g: Game) -> f32 { g.dice = g.dice.wrapping_mul(1664525).wrapping_a
     for z in 160u64..260 { for x in 330u64..352 { if x > 340 || chance(mut g) < 0.12 { g.cells[z * WIDE + x] = scene.cell(if x > 340 { 90 + (chance(mut g) * 60.0).to_u32() } else { 0 }, 4, 0) } else { g.cells[z * WIDE + x] = scene.cell(0, 3, 0) } } }
     // Some rows are cut already.
     for row in 0u32..9 { for x in 0..240 { cut(mut g, 8.0 + x.to_f32() * STEP, 5.0 + row.to_f32(), if row & 1 == 0 { 1.0 } else { -1.0 }) } }
-    g.told = scene.Part { x: 0, z: 0, wide: 0, deep: 0 }
+    g.told = scene.Mown.new(false)
 }
 
 /// Cuts one place as wide as the mower.
@@ -59,7 +59,8 @@ fn cut(mut g: Game, x: f32, z: f32, way: f32) {
     let (from, to) = (std.f32.min(before, blade), std.f32.max(before, blade))
     let x = from
     loop { cut(mut g, x, g.z, g.way); x = x + STEP * 0.9; if x > to { break } }
-    g.told = scene.Part { x: (from / STEP).to_u32(), z: ((g.z - 0.5) / STEP).to_u32(), wide: ((to - from) / STEP).to_u32() + 3, deep: 8 }
+    // There may be more than one step before the next picture, so this only adds.
+    g.told.add((from / STEP).to_u32(), ((g.z - 0.5) / STEP).to_u32(), ((to - from) / STEP).to_u32() + 3, 8)
     for _ in 0..4 {
         let c = Chaff { at: v(g.x + chance(mut g) - 0.5, -0.4, g.z + 0.5), go: v(chance(mut g) - 0.5 - g.way * 0.3, -2.2 - chance(mut g) * 1.6, 1.2 + chance(mut g)), turn: chance(mut g) * 6.0, age: 0.0 }
         g.chaff[g.next] = c
@@ -82,10 +83,14 @@ fn cut(mut g: Game, x: f32, z: f32, way: f32) {
 }
 
 @export("cart_field") pub fn cart_field(mut g: Game, mut m: scene.Mown, mut cells: [u16]) {
+    let told = g.told
+    g.told = scene.Mown.new(false)
     if m.all { for i in 0..WIDE * WIDE { cells[i] = g.cells[i] }; return }
-    let p = g.told
-    for z in p.z.to_u64()..std.num.min((p.z + p.deep).to_u64(), WIDE) { for x in p.x.to_u64()..std.num.min((p.x + p.wide).to_u64(), WIDE) { cells[z * WIDE + x] = g.cells[z * WIDE + x] } }
-    m.add(p.x, p.z, p.wide, p.deep)
+    for k in 0..told.many.to_u64() {
+        let p = told.parts[k]
+        for z in p.z.to_u64()..std.num.min((p.z + p.deep).to_u64(), WIDE) { for x in p.x.to_u64()..std.num.min((p.x + p.wide).to_u64(), WIDE) { cells[z * WIDE + x] = g.cells[z * WIDE + x] } }
+        m.add(p.x, p.z, p.wide, p.deep)
+    }
 }
 
 @export("cart_build") pub fn cart_build(g: Game, mut plan: scene.Plan, mut _faces: [scene.Face], mut points: [scene.Point]) {

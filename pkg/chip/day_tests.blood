@@ -24,6 +24,32 @@ test "a field has the blades that one sees, and not more than the chip can take"
     for i in 0..d.out.len() / 4 { assert d.out[i * 4 + 1] < 30.0 }
 }
 
+test "less thick is fewer blades also where little grass is, and small cells keep the grass before the eye" {
+    let f = scene.Field { wide: 16, deep: 16, corner: stage.vec(7.0, 0.0, 4.0), ..a_field() }
+    let d = grown(f)
+    d.choose(f, seen_from(1.6, 0.2), 28.0)
+    let all = d.drawn
+    d.choose(scene.Field { thick: 0.2, ..f }, seen_from(1.6, 0.2), 28.0)
+    assert d.drawn > 0 && d.drawn < all / 2
+    let small = scene.Field { number: 1, wide: 512, deep: 512, step: 0.05, ..scene.NO_FIELD }
+    let e = grown(small)
+    let m = seen_from(1.6, 0.2)
+    e.choose(small, m, 28.0)
+    let nearest: f32 = 100.0
+    for i in 0..e.out.len() / 4 { nearest = std.f32.min(nearest, e.out[i * 4 + 1]) }
+    assert nearest < 4.5
+}
+
+test "a field of another size is another field, and a number that is none breaks nothing" {
+    let f = a_field()
+    let d = grown(f)
+    d.number = 1; d.wide = 128; d.deep = 512
+    assert d.has(f) && !d.has(scene.Field { wide: 256, ..f }) && !d.has(scene.Field { number: 2, ..f })
+    let none = 0.0f32 / 0.0
+    d.choose(scene.Field { corner: v(none, 0.0, none), ..f }, seen_from(1.6, 0.2), 28.0)
+    assert d.drawn < 30000
+}
+
 test "bare ground has no blades, and neither has a field behind the eye" {
     let f = a_field()
     let d = no_day()
