@@ -68,8 +68,43 @@ pub fn Screen.forget(mut s: Screen) needs { Kernel } {
     s.beat.rested()
 }
 
-/// The same program starts again at once: the panel keeps the last picture until then, and nobody sees the stock menu.
-pub fn Screen.stay(mut s: Screen) { s.before.y = s.first + 768 * s.page }
+/// This program starts again at once, or another version of it: the panel keeps the last picture until then, and nobody sees a black screen or the stock menu.
+/// The graphics chip draws on pages of its own, so the picture that is on the panel now goes to a page of ours first. `room` has 1024 by 768 dots.
+pub fn Screen.stay(mut s: Screen, mut room: [u32]) needs { Kernel, Page } {
+    if s.memory == 0 || room.len() < 786432 { return }
+    s.take(mut room)
+    let now = NO_SHAPE
+    let shown = Kernel.ask_screen(s.file, 0x4600, mut now) == 0 && now.y == s.first + 768 * s.page
+    if shown { s.before.y = now.y; return }
+    s.page = s.page ^ 1
+    s.before.y = s.first + 768 * s.page
+    let to = s.memory + s.before.y.to_u64() * LINE
+    for number in 0..stage.BANDS { Page.put(room[number * stage.BAND_DOTS..(number + 1) * stage.BAND_DOTS], to + number * stage.BAND_DOTS * 4, stage.BAND_DOTS) }
+}
+
+/// The line of the screen's memory that the panel shows from now. -1 when nobody can say.
+pub fn panel_line() -> i64 needs { Kernel } {
+    let file = Kernel.open(c"/dev/fb0", READ_WRITE | OWN, 0)
+    if file < 0 { return -1 }
+    let now = NO_SHAPE
+    let good = Kernel.ask_screen(file, 0x4600, mut now) == 0
+    let _ = Kernel.close(file)
+    if good { now.y.to_i64() } else { -1 }
+}
+
+/// The panel shows the memory of the screen from this line on, as `panel_line` said it before the chip opened or closed.
+pub fn panel_to(line: i64) needs { Kernel } {
+    if line < 0 { return }
+    let file = Kernel.open(c"/dev/fb0", READ_WRITE | OWN, 0)
+    if file < 0 { return }
+    let now = NO_SHAPE
+    if Kernel.ask_screen(file, 0x4600, mut now) == 0 && now.y.to_i64() != line && line + 768 <= now.all_high.to_i64() {
+        now.x = 0
+        now.y = line.to_u32()
+        Kernel.ask_screen(file, 0x4606, mut now)
+    }
+    let _ = Kernel.close(file)
+}
 
 /// For the menu, which can find a picture of ours after `stay`: at its end the panel goes to the stock menu all the same.
 pub fn Screen.for_menu(mut s: Screen) { if s.before.y >= s.first { s.before.y = 0 } }

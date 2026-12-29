@@ -27,6 +27,8 @@ A picture of the menu is one list of marks (`stage.Stage`) and one list of cartr
 
 The program `room` draws with the chip. When the chip does not open, or fails three times in ten minutes, `device/run.sh` starts the painted menu, `shell`, for the rest of that version. The page of the settings with the model of the handheld and everything over a game that waits are always painted. `/tmp/homeboy-hall` says who draws: `chip`, or `painted` and why.
 
+The menu starts again for a new version and when something new is on the shelf, and the chip needs about a second to open. Until then the last picture stays on the panel: `Screen.stay` puts it on a page of ours, and `panel_to` holds the panel there while the driver closes and opens. The log says where the driver moved the panel to.
+
 The menu draws only when something moves. Five seconds after the last press all of it stands still.
 
 `lab/look` makes pictures with the painter, `bin/rackshot` with the chip's code on Mesa. `build/look WORD MILLISECONDS CARTS...` knows the words at the top of `shell/pose.blood`, and `film` takes a script of buttons.
