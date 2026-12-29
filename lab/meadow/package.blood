@@ -1,0 +1,7 @@
+Package {
+    name: "meadow"
+    version: "0.1.0"
+    caps: []
+    deps: [Dep { name: "stage" }, Dep { name: "scene" }]
+    ffi: Ffi { symbols: ["cart_*"] }
+}

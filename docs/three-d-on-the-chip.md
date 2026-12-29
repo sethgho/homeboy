@@ -43,9 +43,40 @@ The light of CELLAR is worked out on the server, so its room is always the same.
 - **The pack has no light and no room,** only surfaces, things, bodies and clips: `carts/ashlane/deep/make.py`. `lab/pack/pack.py` has what each such workshop needs.
 - **A game for two** has `cart_view(g, me, s)` and `cart_look(g, me, st)` in the place of `cart_scene` and `cart_show`, and all else as in "A game for two" of `engine.md`. `host/deep/pair.blood` plays it.
 
+## A day in the open
+
+Sun, sky, a field of real grass, the look of a print, and small things in the air (since 2026-12-29). `lab/meadow` has all of it in one place: build it with `bin/deep meadow here`, and copy from it. The types are in `pkg/scene/day.blood`. All of it needs a house (`s.house`), and a house of no faces with 4 by 4 points of even light is enough. All of it is off until `cart_scene` says it, in each picture. One player only: a game for two must keep its map out of what the radio sends, and nobody tried that.
+
+    s.sun = scene.Sun { on: true, to, color: v(3.6, 2.7, 1.7), near: mower, near_wide: 12.0, place: middle, place_wide: 40.0, still: 1, edge: 0.6 }
+    s.sky = scene.Sky { on: true, low: s.haze, top, glow, glows: 0.8, disc: 0.09, bands: 0.0 }
+    s.inks = scene.Inks { much: 0.35, dark, middle, light, dots: 0.5 }
+    s.field = scene.Field { number: 1, wide: 512, deep: 512, step: 0.125, corner, tall: 0.75, wind, time: g.time, through: 0.8, ..scene.NO_FIELD }
+    s.field.kinds[0] = scene.Kind { root, tip, bloom, blooms: 0.03 }
+    s.put_bit(scene.Bit { at, way, wide: 0.008, turn, color, shape: scene.BLADE })
+
+- **The sun (`s.sun`) takes the place of the lamp.** What moves throws a sharp shadow round `near`: 12 metres to each side is 3 cm for one dot. **What stands** gets `held: scene.STANDS` in its set. Its shadow is drawn one time and stays, over `place_wide` metres round `place`, and so do the faces of the house with `casts`. A thing with STANDS comes in when it is first in the list, so put all of them in the first picture. When one is gone, or the sun moved, say another `still`: the host begins again, and that picture is a heavy one. `edge` is the light that runs along a thing against the sun.
+- **In the light of the sun the points of the house are the sky:** only `color` and `open` count.
+- **The sky (`s.sky`):** `low` at the edge of the earth, `top` overhead, and round the sun `glow`, which the haze takes too. Make `s.haze` the same as `low`. `disc` is how large the sun is, and `bands` above 0 makes flat steps.
+- **The inks (`s.inks`)** pull the picture to three colors, with the dots of a print between them. The words in front stay as they are.
+- **A field (`s.field`)** has at most 512 by 512 cells, and both numbers go by 8. The game keeps the map: one `u16` for each cell, made with `scene.cell(height, kind, lean)`. `height` 255 is `tall` metres. `kind` is one of 8 in `kinds`: a height of 0 shows its `root`, so a path, earth or a floor is a kind too. `lean` is how the blades lie: `scene.lean_to(x, z)` for the way that a mower went makes the light and dark stripes, and 0 is standing. The field is its own ground, so lay no floor there. Past its edge the ground goes on to the horizon as the edge is, without blades: a mown or bare edge all round looks best.
+- **`cart_field` gives the map to the host,** one time in each picture, before it is drawn:
+
+        @export("cart_field") pub fn cart_field(mut g: Game, mut m: scene.Mown, mut cells: [u16]) {
+            if m.all { for i in 0..WIDE * DEEP { cells[i] = g.cells[i] }; return }
+            // The cells that changed since the last call, row by row, and then where they are.
+            m.add(x, z, wide, deep)
+        }
+
+  `m.all` is there at the start and after another `s.field.number`: then write every cell. A row has `s.field.wide` cells. **`g` may change here, but only to note what the host knows now.** At most 8 parts in a picture, and small ones. Let grass grow some rows in each picture, and not the whole map at once.
+- **There are never many more than 24,000 blades,** times `thick`. The host spreads them: 800 for a square metre near the eye, fewer and wider farther off, and none beyond 28 metres, where the ground has their color. When the eye looks over much grass, all of them get fewer. `film ... time:60` says how many there are. A low eye with the grass before it needs the most.
+- **Light goes through the blades** when one looks against the sun: `through`. A low sun before the eye is the best picture of all.
+- **Small things (`s.put_bit`):** 512 of them, solid and in one draw: `scene.BLADE`, `PETAL`, `SEED` and `GLOW`, which has light of its own. `s.puffs` stay for dust and smoke.
+- **At night** the field takes the lamp in its place, with its shadow. A lamp low on a mower lights the blades before it.
+- **The time is not measured yet** (2026-12-29): no handheld was awake. The plan is 3 to 4 ms for the field, 1.5 to 2 for the sun, 1 for the sky and the inks, and 0.5 for 500 small things. So keep all other faces below 8,000 with a field, and give the first version to one handheld.
+
 ## To the shelf
 
-`bin/deep CART pack` keeps the pack outside git, in `~/.local/state/homeboy-chip/packs`, and writes its sum into `pack.sum` beside `make.py`. `bin/device` builds the one file with that pack in it, and stops when the pack is not there. A pack has at most 48 MB, and the whole file 49 MB: `bin/deep` stops when it is larger. Such a game takes the room in memory two times while a friend gets it. The simulator does not have the chip: of a game for two it shows only the flat things, and that is enough for the tests of the rules.
+`bin/deep CART pack` keeps the pack outside git, in `~/.local/state/homeboy-chip/packs`, and writes its sum into `pack.sum` beside `make.py`. `bin/device` builds the one file with that pack in it, and stops when the pack is not there. A pack has at most 48 MB, and the whole file 49 MB: `bin/deep` stops when it is larger. Such a game takes the room in memory two times while a friend gets it. The simulator draws it too: see below.
 
 `ash` is the workshop of ASHLANE: its raw art, its sounds, `things.pkl` and `bodies.pkl`. BABYSITTER takes furniture from it. `mesh` and `astcenc` are the two tools of `bin/deep CART pack`, and it finds them by itself.
 

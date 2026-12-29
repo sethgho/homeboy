@@ -40,3 +40,9 @@ test.skipIf(game === undefined)("the page draws the scene of a game", async () =
   await room.shot("lens-menu");
   expect(await colors()).toBeGreaterThan(1000);
 }, 40_000);
+
+test.skipIf(!existsSync(join(ROOT, "build/lens.wasm")))("the page has all calls that the engine wants", async () => {
+  const wants = WebAssembly.Module.imports(await WebAssembly.compile(readFileSync(join(ROOT, "build/lens.wasm")))).map(({ name }) => name);
+  const has = ["gl", "lens"].map((name) => readFileSync(join(ROOT, `sim/client/${name}.ts`), "utf8")).join("\n");
+  expect(wants.filter((name) => !has.includes(`${name}:`))).toEqual([]);
+});

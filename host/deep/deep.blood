@@ -29,6 +29,8 @@ shareable extern service Cart {
     fn scene(@ptr game: [u64], mut s: scene.Scene) = "cart_scene";
     /// A house that the game makes itself: scene.Scene.house.
     fn build(@ptr game: [u64], mut plan: scene.Plan, mut faces: [scene.Face], mut points: [scene.Point]) = "cart_build";
+    /// The map of a field of grass: scene.Mown says what the host wants, and what changed. The game may write into its state here, as "all of this is told".
+    fn field(@ptr mut game: [u64], mut m: scene.Mown, mut cells: [u16]) = "cart_field";
     /// For a film only.
     fn attempt(@ptr mut game: [u64], what: i32, a: i32, b: i32, c: i32) = "cart_try";
     /// A cart for two has these in the place of `sticks`, `step`, `scene`, `show` and `sound`, as in host/duo. bin/deep makes `cart_two` 1 when it has `cart_pair`.
@@ -78,12 +80,25 @@ fn faulty() -> bool needs { Cart, std.sys.Stdio } {
     f != 0
 }
 
-/// The place for a house that the game makes itself. Without one it stays empty.
-struct Yard { plan: scene.Plan, faces: Vec<scene.Face>, points: Vec<scene.Point> }
-fn Yard.new() -> Yard { Yard { plan: scene.Plan { faces: 0, wide: 0, deep: 0, step: 1.0, across: 1 }, faces: [], points: [] } }
+/// The place for a house and for a field that the game makes itself. Without one it stays empty.
+struct Yard { plan: scene.Plan, faces: Vec<scene.Face>, points: Vec<scene.Point>, cells: Vec<u16> }
+fn Yard.new() -> Yard { Yard { plan: scene.Plan { faces: 0, wide: 0, deep: 0, step: 1.0, across: 1 }, faces: [], points: [], cells: [] } }
 
-/// When the scene is in another house than the last one, the game makes it and the chip gets it. False when the cart has a fault.
-fn Yard.keep_up(mut y: Yard, game: Vec<u64>, s: scene.Scene, mut c: chip.Chip) -> bool needs { chip.Gl, Cart, std.sys.Stdio } {
+/// The chip gets what the game changed in its field, and all of a new one. False when the cart has a fault.
+fn Yard.grow(mut y: Yard, mut game: Vec<u64>, s: scene.Scene, mut c: chip.Chip) -> bool needs { chip.Gl, Cart, std.sys.Stdio } {
+    if s.field.number == 0 { return true }
+    let f = s.field.whole()
+    if y.cells.is_empty() { y.cells = std.Vec.filled<u16>(scene.CELLS_WIDE * scene.CELLS_WIDE, 0) }
+    let m = scene.Mown.new(f.number != c.has_field())
+    Cart.field(mut game, mut m, mut y.cells)
+    if faulty() { return false }
+    c.mow(f, m, y.cells)
+    true
+}
+
+/// When the scene is in another house than the last one, the game makes it and the chip gets it. So it is with the field. False when the cart has a fault.
+fn Yard.keep_up(mut y: Yard, mut game: Vec<u64>, s: scene.Scene, mut c: chip.Chip) -> bool needs { chip.Gl, Cart, std.sys.Stdio } {
+    if !y.grow(mut game, s, mut c) { return false }
     if s.house == 0 || s.house == c.has_house() { return true }
     if y.faces.is_empty() {
         let v = stage.vec(0.0, 0.0, 0.0)
@@ -183,7 +198,7 @@ fn play(move pack: Vec<u8>, seconds: u64, name: brick.Name) needs { brick.Kernel
         st.clear()
         Cart.show(game, mut st)
         broken = faulty() || broken
-        if !broken { broken = !yard.keep_up(game, s, mut c) }
+        if !broken { broken = !yard.keep_up(mut game, s, mut c) }
         // What it kept the last time stays.
         if broken { why = "a fault"; break }
         if p.time_to_keep() {
@@ -344,7 +359,7 @@ fn film(move pack: Vec<u8>, a: [str]) needs { chip.Egl, chip.Gl, chip.Memory, Ca
             "listen" => { listen_to = rest.clone() }
             "shot" => {
                 if !picture_of(game, two, still, mut s, mut st) { return }
-                if !yard.keep_up(game, s, mut c) { return }
+                if !yard.keep_up(mut game, s, mut c) { return }
                 c.draw(mut s, st, art)
                 let out = std.bytes.of_str("P6\n1024 768\n255\n")
                 for dot in c.take() { for by in [0u32, 8, 16] { out.push(((dot >> by) & 255).to_u8()) } }
@@ -363,7 +378,7 @@ fn film(move pack: Vec<u8>, a: [str]) needs { chip.Egl, chip.Gl, chip.Memory, Ca
                     let seen = brick.now_us()
                     if !flat_of(game, two, still, mut st) { return }
                     let laid = brick.now_us()
-                    if !yard.keep_up(game, s, mut c) { return }
+                    if !yard.keep_up(mut game, s, mut c) { return }
                     for _ in 0..s.beats() { one_step(mut game, two, aim); if faulty() { return } }
                     let stepped = brick.now_us()
                     c.draw(mut s, st, art)
@@ -374,7 +389,7 @@ fn film(move pack: Vec<u8>, a: [str]) needs { chip.Egl, chip.Gl, chip.Memory, Ca
                 chip.finish()
                 c.in_time = false
                 let n = most.to_i64()
-                say("${60 / s.beats().to_i32()} in a second: ${ms((brick.now_us() - from) / n)} ms for a picture, the longest ${ms(longest)}. The scene ${ms(sums[0] / n)}, the flat things ${ms(sums[1] / n)}, the rules ${ms(sums[2] / n)}, to tell the chip ${ms(sums[3] / n)}")
+                say("${60 / s.beats().to_i32()} in a second: ${ms((brick.now_us() - from) / n)} ms for a picture, the longest ${ms(longest)}. The scene ${ms(sums[0] / n)}, the flat things ${ms(sums[1] / n)}, the rules ${ms(sums[2] / n)}, to tell the chip ${ms(sums[3] / n)}${if c.blades() > 0 { ", ${c.blades()} blades" } else { "" }}")
             }
             _ => {
                 match buttons(word) { .Some(p) => { pad = p }, .None => { return say("not a step: ${a[i]}") } }

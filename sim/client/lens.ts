@@ -6,7 +6,7 @@ import type { CartCalls, Program } from "./program";
 const WIDE = 1024;
 const HIGH = 768;
 /** The jobs of host/lens/lens.blood. */
-const CLEAR = 1, DRAW = 2, HOUSE = 3, HEAR = 4, FILL = 5, READY_TO_HEAR = 6;
+const CLEAR = 1, DRAW = 2, HOUSE = 3, HEAR = 4, FILL = 5, READY_TO_HEAR = 6, GROWS = 7, GROWN = 8;
 /** Room for what the endless loop of the engine has in its hands while it waits. */
 const WAITING = 16384;
 /** What `asyncify_get_state` says while the loop wakes up. */
@@ -20,7 +20,7 @@ const LensCalls = z.object({
 
 /** A place in the memory of the engine, and the same room in the memory of the game. */
 type Place = { at: number; size: number; there: number };
-const ROOMS = ["scene", "stage", "hearing", "plan", "faces", "points"] as const;
+const ROOMS = ["scene", "stage", "hearing", "plan", "faces", "points", "mown", "cells"] as const;
 type Room = (typeof ROOMS)[number];
 
 /** The game that the engine draws: its program, its state, where its stage is, and from which side it looks. */
@@ -76,6 +76,7 @@ export class Lens {
         room("plan", plan, planSize); room("faces", faces, faceSize * manyFaces); room("points", points, pointSize * manyPoints);
         this.many = { faces: manyFaces, points: manyPoints };
       },
+      lens_field: (mown: number, mownSize: number, cells: number, cellsSize: number): void => { room("mown", mown, mownSize); room("cells", cells, cellsSize); },
       lens_sound: (at: number): void => { this.sound = at >>> 0; },
       lens_next: (said: number): number => this.next(said),
     };
@@ -125,6 +126,12 @@ export class Lens {
     if (calls.cart_view !== undefined) calls.cart_view(state, side, scene); else calls.cart_scene?.(state, scene);
     this.carry("scene", "here");
     this.carry("stage", "here");
+    if (calls.cart_field !== undefined && this.do(GROWS) === 1) {
+      const place = this.rooms.get("cells");
+      calls.cart_field(state, this.carry("mown", "there"), place?.there ?? 0, (place?.size ?? 0) / 2);
+      for (const name of ["mown", "cells"] as const) this.carry(name, "here");
+      this.do(GROWN);
+    }
     let said = this.do(DRAW);
     if (said === 1) {
       calls.cart_build?.(state, this.carry("plan", "there"), this.carry("faces", "there"), this.many.faces, this.carry("points", "there"), this.many.points);

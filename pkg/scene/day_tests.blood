@@ -1,0 +1,43 @@
+namespace scene
+
+test "a cell keeps what it was given" {
+    for (height, kind, lean) in [(0u32, 0u32, 0u32), (255, 7, 16), (40, 3, 9)] {
+        let c = cell(height, kind, lean)
+        assert height_of(c) == height && kind_of(c) == kind && lean_of(c) == lean
+    }
+    assert height_of(cell(900, 0, 0)) == 255
+}
+
+test "blades lie the way that the mower went" {
+    assert lean_to(1.0, 0.0) == 1 && lean_to(0.0, 1.0) == 5 && lean_to(-1.0, 0.0) == 9 && lean_to(0.0, -1.0) == 13
+    assert lean_to(1.0, -0.01) == 1 && lean_to(0.0, 0.0) == 0
+}
+
+test "after eight parts of a map the last one grows" {
+    let m = Mown.new(false)
+    for i in 0u32..8 { m.add(i * 10, 0, 4, 4) }
+    m.add(5, 5, 0, 4)
+    m.add(200, 30, 10, 2)
+    assert m.many == 8
+    let p = m.parts[7]
+    assert p.x == 70 && p.z == 0 && p.wide == 140 && p.deep == 32
+}
+
+test "a day is off until the game says it, and becomes one that the chip can draw" {
+    let s = Scene.new()
+    s.sun = Sun { on: true, to: NOWHERE, near_wide: 0.0, ..NO_SUN }
+    s.lamp.on = true
+    s.field = Field { number: 3, wide: 1000, deep: 77, thick: 9.0, ..NO_FIELD }
+    s.many_bits = 9000
+    s.close()
+    assert s.sun.to.y == 1.0 && s.sun.near_wide == 1.0 && !s.lamp.on
+    assert s.field.number == 3 && s.field.wide == 512 && s.field.deep == 72 && s.field.thick == 1.0
+    assert s.many_bits == 512
+    s.field.deep = 7
+    s.close()
+    assert s.field.number == 0
+    s.clear()
+    assert !s.sun.on && s.many_bits == 0
+    for _ in 0..514 { s.put_bit(NO_BIT) }
+    assert s.many_bits == 512 && s.lost == 2
+}

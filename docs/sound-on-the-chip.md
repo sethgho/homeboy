@@ -29,6 +29,8 @@ At most 16 sounds begin in one picture, 16 go round, and 32 play at the same tim
 
 ## A game for two
 
+**Keep an empty `cart_ring` beside `cart_hear`:** the simulator and the test of the two handhelds (`host/twice`) only take a game for two that exports it. The host of the chip does not call it then.
+
 `news` comes only one time for each picture of the rules, also when the host goes back and does steps again. So a sound that begins with a bit of `news` plays one time. (When the steps again put the thing into another picture, it can sound two times: that is rare.) Who did it and where comes from the state. What lasts, as a chase, comes from the state too and not from `news`: ASHLANE's `Night.lasting`. `h.kept` helps to find who it was: ASHLANE keeps the step count of each man there, and a step sounds only when the news says STEP and his count changed. Do not ask for "the counter is 0 now": after the host goes back for the friend's pad it does more than one step before `cart_hear`. Ask if the counter went down since the last call, as ASHLANE does for blows and knocks.
 
 ## The recordings

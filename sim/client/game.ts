@@ -53,7 +53,7 @@ export class Game {
     const artAt = program.room(artSize);
     calls.cart_art?.(artAt, artSize);
     const art = program.bytes(artAt, artSize).slice();
-    const staged = calls.cart_show !== undefined || pair !== undefined;
+    const staged = calls.cart_show !== undefined || pair !== undefined || isForChip(calls);
     const at: Places = { state: program.room(size), samples: program.room(SAMPLES * 2), kept: program.room(KEPT), stage: staged ? glass.room(program) : 0, dots: staged ? 0 : program.room(SMALL * 4), voices: pair === undefined ? 0 : glass.roomForVoices(program) };
     const game = new Game(program, glass, size, at, art, seats);
     calls.cart_start(at.state, dice);

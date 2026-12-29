@@ -57,7 +57,7 @@ fn play_two(move pack: Vec<u8>, seconds: u64, name: brick.Name) needs { brick.Ke
     // The house is made before the first picture, so that the first one is not late.
     Cart.view(game, order.seat, mut s)
     ask(mut code)
-    if code == 0 && !yard.keep_up(game, s, mut c) { code = 99 }
+    if code == 0 && !yard.keep_up(mut game, s, mut c) { code = 99 }
     p.begin()
     let (all, late, shown, new) = (0u32, 0u32, 0u32, 0u32)
     let end = brick.now_us() + seconds.to_i64() * 1000000
@@ -136,7 +136,7 @@ fn play_two(move pack: Vec<u8>, seconds: u64, name: brick.Name) needs { brick.Ke
         }
         s.clear()
         if code == 0 { Cart.view(game, order.seat, mut s); ask(mut code) }
-        if code == 0 && !yard.keep_up(game, s, mut c) { code = 99 }
+        if code == 0 && !yard.keep_up(mut game, s, mut c) { code = 99 }
         // What it kept the last time stays. The menu comes back, and the log says why.
         if code != 0 { why = "a fault"; break }
         if keeps && p.time_to_keep() {

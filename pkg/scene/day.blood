@@ -1,0 +1,108 @@
+/// A day in the open: the sun, the sky, the inks of the picture, a field of grass, and small things in the air. All of it is for a house (`Scene.house`), and all of it is off until the game says it in this picture.
+/// docs/three-d-on-the-chip.md has what each costs, under "A day in the open".
+namespace scene
+
+pub const BITS: u64 = 512
+/// A field has at most so many cells on a side.
+pub const CELLS_WIDE: u64 = 512
+/// So many cells of a side are one tile: the chip draws the blades tile by tile.
+pub const TILE: u64 = 8
+
+/// For `Set.held`: this thing never moves, so its shadow is drawn one time and then stays. See `Sun.still`.
+pub const STANDS: u32 = 512
+
+/// The sun, in the place of the lamp: with it on, the lamp is out. `to` is the way that its light goes, so down is above 0, and `color` how much light it brings: 3 is a bright day.
+/// What moves throws a shadow within `near_wide` metres of `near`: the smaller, the sharper. What stands throws one within `place_wide` of `place`, which is all that the game has of ground: 0 is none.
+/// `still` is a number for what stands: the host draws those shadows one time, and each thing with STANDS when it first comes into the list. After another number it begins again, as when a tree fell. `edge` is how much light runs along the edge of a thing that stands against the sun, up to 1.
+@repr(C) @derive(Copy) pub struct Sun { pub on: bool, pub to: stage.Vec3, pub color: stage.Vec3, pub near: stage.Vec3, pub near_wide: f32, pub place: stage.Vec3, pub place_wide: f32, pub still: u32, pub edge: f32 }
+
+/// What is behind all things. `low` is the color at the edge of the earth and `top` the one overhead, as the screen shows them, up to 1. `haze` should be `low`, or the far things show.
+/// Round the sun the sky and the haze go into `glow`, as much as `glows` says, up to 1. `disc` is how large the sun is: 0.03 is a real one, and a poster has 0.12. With `bands` above 0 the sky has so many flat steps, as a print has.
+@repr(C) @derive(Copy) pub struct Sky { pub on: bool, pub low: stage.Vec3, pub top: stage.Vec3, pub glow: stage.Vec3, pub glows: f32, pub disc: f32, pub bands: f32 }
+
+/// The picture as a print with three inks: what is dark goes into `dark`, what is light into `light`, and `much` says how far: 0 is off, and 0.4 keeps most of the own colors. `dots` is how much one sees the dots of the print where one ink goes into the next, up to 1.
+@repr(C) @derive(Copy) pub struct Inks { pub much: f32, pub dark: stage.Vec3, pub middle: stage.Vec3, pub light: stage.Vec3, pub dots: f32 }
+
+/// One of the 8 kinds of what grows. `root` is the color of the ground and of the foot of a blade, `tip` that of its end, both as light, so 0.2 is already bright. `blooms` is how many of 1 carry a flower or an ear of the color `bloom`.
+@repr(C) @derive(Copy) pub struct Kind { pub root: stage.Vec3, pub tip: stage.Vec3, pub bloom: stage.Vec3, pub blooms: f32 }
+
+/// A flat field with real blades. It has `wide` by `deep` cells, `step` metres each, and its corner in the west and south is at `corner`, with `corner.y` as its ground. The field is its own ground: lay no floor there.
+/// With another `number` the host takes the whole map from `cart_field`. A cell of 255 is `tall` metres high. The wind goes along `wind`, and 1 is a storm. `time` is in seconds.
+/// `thick` is how many blades there are, from 0.2 to 1, and `blade` how wide one is near by. `through` is how much the sun shines through them when one looks against it, up to 1.
+@repr(C) @derive(Copy) pub struct Field { pub number: u32, pub wide: u32, pub deep: u32, pub step: f32, pub corner: stage.Vec3, pub tall: f32, pub kinds: [Kind; 8], pub wind: stage.Vec3, pub time: f32, pub thick: f32, pub blade: f32, pub through: f32 }
+
+/// What a small thing looks like. A blade is a thin triangle, a petal a leaf with two sides, a seed a square that looks at the eye, and a glow the same but with light of its own.
+pub const BLADE: u32 = 0
+pub const PETAL: u32 = 1
+pub const SEED: u32 = 2
+pub const GLOW: u32 = 3
+
+/// One of the many small things that fly about: cut grass, petals, seeds, sparks. It is solid, so it costs far less than a puff. `way` goes from its middle to its end, and `turn` is how far it turned round that. `wide` is half of its width. `color` is light, as that of a blade.
+@repr(C) @derive(Copy) pub struct Bit { pub at: stage.Vec3, pub way: stage.Vec3, pub wide: f32, pub turn: f32, pub color: stage.Vec3, pub shape: u32 }
+
+pub const NO_SUN: Sun = Sun { on: false, to: NOWHERE, color: NOWHERE, near: NOWHERE, near_wide: 12.0, place: NOWHERE, place_wide: 0.0, still: 0, edge: 0.0 }
+pub const NO_SKY: Sky = Sky { on: false, low: NOWHERE, top: NOWHERE, glow: NOWHERE, glows: 0.0, disc: 0.0, bands: 0.0 }
+pub const NO_INKS: Inks = Inks { much: 0.0, dark: NOWHERE, middle: NOWHERE, light: NOWHERE, dots: 0.0 }
+const NO_KIND: Kind = Kind { root: NOWHERE, tip: NOWHERE, bloom: NOWHERE, blooms: 0.0 }
+pub const NO_FIELD: Field = Field { number: 0, wide: 0, deep: 0, step: 0.125, corner: NOWHERE, tall: 0.3, kinds: [NO_KIND; 8], wind: NOWHERE, time: 0.0, thick: 1.0, blade: 0.016, through: 0.5 }
+const NO_BIT: Bit = Bit { at: NOWHERE, way: NOWHERE, wide: 0.0, turn: 0.0, color: NOWHERE, shape: 0 }
+
+pub fn Scene.put_bit(mut s: Scene, bit: Bit) {
+    if s.many_bits.to_u64() == BITS { s.lost = s.lost + 1; return }
+    s.bits[s.many_bits.to_u64()] = bit
+    s.many_bits = s.many_bits + 1
+}
+
+/// One cell of a field: how high it is up to 255, its kind up to 7, and which way its blades lie. `lean` is 0 when they stand, and else what `lean_to` says.
+pub fn cell(height: u32, kind: u32, lean: u32) -> u16 { (std.num.min(height, 255) | ((kind & 7) << 8) | ((lean & 31) << 11)).to_u16() }
+pub fn height_of(cell: u16) -> u32 { (cell & 255).to_u32() }
+pub fn kind_of(cell: u16) -> u32 { ((cell >> 8) & 7).to_u32() }
+pub fn lean_of(cell: u16) -> u32 { (cell >> 11).to_u32() }
+/// Blades that lie along this way, as a mower leaves them: 1 to 16.
+pub fn lean_to(x: f32, z: f32) -> u32 {
+    if !(x * x + z * z > 0.000001) { return 0 }
+    let turn = std.f32.atan2(z, x) / 6.2831853
+    1 + ((turn + 1.0) * 16.0 + 0.5).to_u32() % 16
+}
+
+/// The part of a map that changed.
+@repr(C) @derive(Copy) pub struct Part { pub x: u32, pub z: u32, pub wide: u32, pub deep: u32 }
+
+/// What `cart_field` says about the map. With `all` the host has none of it yet, and the game writes every cell. Else it writes the cells that changed since the last time, and says where they are with `add`.
+@repr(C) @derive(Copy) pub struct Mown { pub all: bool, pub many: u32, pub parts: [Part; 8] }
+
+pub fn Mown.new(all: bool) -> Mown { Mown { all, many: 0, parts: [Part { x: 0, z: 0, wide: 0, deep: 0 }; 8] } }
+
+/// These cells changed. After eight parts the last one grows, so keep them few and small: the chip gets each cell again.
+pub fn Mown.add(mut m: Mown, x: u32, z: u32, wide: u32, deep: u32) {
+    if wide == 0 || deep == 0 { return }
+    if m.many < 8 { m.parts[m.many.to_u64()] = Part { x, z, wide, deep }; m.many = m.many + 1; return }
+    let p = m.parts[7]
+    let (left, low) = (std.num.min(p.x, x), std.num.min(p.z, z))
+    m.parts[7] = Part { x: left, z: low, wide: std.num.max(p.x + p.wide, x + wide) - left, deep: std.num.max(p.z + p.deep, z + deep) - low }
+}
+
+fn share(x: f32) -> f32 { if x > 0.0 { std.f32.min(x, 1.0) } else { 0.0 } }
+
+/// The part of `Scene.close` for all of this.
+fn Scene.close_day(mut s: Scene) {
+    s.many_bits = std.num.min(s.many_bits, BITS.to_u32())
+    if s.sun.on {
+        s.lamp.on = false
+        if !(s.sun.to.dot(s.sun.to) > 0.0001) { s.sun.to = stage.vec(0.0, 1.0, 0.0) }
+        s.sun.to = s.sun.to.one_long()
+        s.sun.near_wide = std.f32.clamp(s.sun.near_wide, 1.0, 100.0)
+        s.sun.place_wide = std.f32.clamp(s.sun.place_wide, 0.0, 200.0)
+    }
+    s.sky.glows = share(s.sky.glows)
+    s.sky.bands = std.f32.clamp(s.sky.bands, 0.0, 64.0)
+    s.inks.much = share(s.inks.much)
+    s.inks.dots = share(s.inks.dots)
+    s.field = s.field.whole()
+}
+/// A field as the chip takes it, whatever a game wrote. The blades come in whole tiles.
+pub fn Field.whole(f: Field) -> Field {
+    let (most, tile) = (CELLS_WIDE.to_u32(), TILE.to_u32())
+    let (wide, deep) = (std.num.min(f.wide, most) / tile * tile, std.num.min(f.deep, most) / tile * tile)
+    Field { number: if wide == 0 || deep == 0 { 0 } else { f.number }, wide, deep, step: std.f32.clamp(f.step, 0.02, 2.0), tall: std.f32.clamp(f.tall, 0.01, 10.0), thick: std.f32.clamp(f.thick, 0.2, 1.0), blade: std.f32.clamp(f.blade, 0.002, 0.2), ..f }
+}
