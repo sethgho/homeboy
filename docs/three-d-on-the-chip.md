@@ -1,6 +1,6 @@
 # Three dimensions on the graphics chip: 60 or 30 pictures a second
 
-What a game may put in a picture when the graphics chip draws it. The numbers are from handheld 1 on 2026-12-26 (PowerVR GE8300, 1024 by 768), with a test room that is now the cart CELLAR. **ASHLANE is the first game of the shelf that the chip draws**; `pkg/stage` draws all others with the processor, and its prices are in `rendering.md`.
+What a game may put in a picture when the graphics chip draws it. The numbers are from handheld 1 on 2026-12-26 (PowerVR GE8300, 1024 by 768), with a test room that is now the cart CELLAR. **ASHLANE is the first game of the shelf that the chip draws**; **it is the engine for each new game in three dimensions** (since 2026-12-28). `pkg/stage` draws the flat games and the older ones with the processor, and its prices are in `rendering.md`.
 
 ## How a game uses it
 
