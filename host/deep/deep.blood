@@ -5,6 +5,7 @@
 ///         A   LEFT:500   LEFT+A:300   wait:500   sticks:80,0,-30,0   dice:7
 ///         shot:FILE     the picture, as PPM
 ///         pause         the sign of the pause comes, and goes the next time
+///         kept          the game keeps its numbers, and a new one that loads them must keep the same. The film goes on with the old one
 ///         time:60       draws 60 pictures and says how long the chip needs for one, and how long the longest of them took
 ///         try:1,20,30,0 four numbers for `cart_try` of the cart, which puts somebody somewhere to look at it. Only a film calls it
 ///         listen:FILE   from here on what one hears, as `cart_hear` says it, 48000 times in a second in two channels of 16 bits, with no header. FILE is written at the end
@@ -330,6 +331,16 @@ fn film(move pack: Vec<u8>, a: [str]) needs { chip.Egl, chip.Gl, chip.Memory, Ca
                 if two { aim = pixels.with_aim(0, at[2], at[3]) } else { Cart.sticks(mut game, at[0], at[1], at[2], at[3]) }
             }
             "pause" => { still = !still }
+            "kept" => {
+                let (one, two) = ([0u8; 64], [0u8; 64])
+                Cart.keep(game, mut one)
+                let again = new_game()
+                Cart.start(mut again, 1)
+                Cart.load(mut again, one)
+                Cart.keep(again, mut two)
+                if faulty() { return }
+                for k in 0..64 { if one[k] != two[k] { return say("the game cannot load what it kept: byte $k") } }
+            }
             "listen" => { listen_to = rest.clone() }
             "shot" => {
                 if !picture_of(game, two, still, mut s, mut st) { return }

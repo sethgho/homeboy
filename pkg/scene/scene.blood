@@ -94,7 +94,7 @@ pub fn Scene.new() -> Scene {
     }
 }
 
-/// The host does this before each picture. The pace stays.
+/// The host does this before each picture. The pace, the distance, the haze and how fine it is stay, and what lasts only a moment goes.
 pub fn Scene.clear(mut s: Scene) {
     s.many_sets = 0
     s.many_bodies = 0
@@ -102,6 +102,8 @@ pub fn Scene.clear(mut s: Scene) {
     s.many_puffs = 0
     s.seen = [0; 128]
     s.lamp = NO_LAMP
+    s.stark = 0
+    s.fade = 0.0
 }
 
 /// The game sees this cell of its house.

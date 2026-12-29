@@ -1,19 +1,36 @@
 #!/bin/sh
-# A short film of each cart that the graphics chip draws, on Mesa here: the game must have no fault, the driver no error, and the pack must have all that the game names.
-# A pack lies outside of git. A cart that has no pack on this machine is left out, and the check says so.
+# bin/film-check [CART...]: a film of ten seconds of each cart that the graphics chip draws, on Mesa here, with buttons and sticks going up and down. The game must have no fault, the driver no error, and the pack must have all that the game names. The pictures must change, and a new game must load what the old one kept.
+# With no name it takes all such carts. A pack lies outside of git: a cart whose pack is not on this machine is left out then, and the check says so. With a name that is a fault.
 set -eu
 cd "$(dirname "$0")/.."
 mkdir -p build/log
+CHIP=${CHIP:-$HOME/.local/state/homeboy-chip} named=$#
+[ $# -gt 0 ] || set -- $(grep -l '"cart_scene"\|"cart_view"' samples/*/*.blood carts/*/*.blood 2> /dev/null | cut -d/ -f2 | sort -u)
+# The same buttons each time, so a fault comes again.
+steps=$(awk 'BEGIN {
+  split("UP DOWN LEFT RIGHT A B X Y L1 R1 L2 R2", b, " "); srand(1)
+  for (i = 0; i < 84; i++) {
+    if (i % 3 == 0) printf "sticks:%d,%d,%d,%d ", rand() * 200 - 100, rand() * 200 - 100, rand() * 200 - 100, rand() * 200 - 100
+    printf "%s+%s:%d ", b[1 + int(rand() * 12)], b[1 + int(rand() * 12)], 80 + rand() * 80
+    if (i % 20 == 5) printf "shot:LOG-%d.ppm ", i / 20
+  }
+}')
 failed=0
-for cart in $(grep -l '"cart_scene"\|"cart_view"' samples/*/*.blood carts/*/*.blood 2> /dev/null | cut -d/ -f2 | sort -u); do
-  pack=$(ls -t "$HOME/.local/state/homeboy-chip/packs/$cart-"[0-9a-f]* 2> /dev/null | head -1 || true)
-  if [ -z "$pack" ] && [ -e "build/deep/$cart.pack" ]; then pack=build/deep/$cart.pack; fi
-  if [ -z "$pack" ]; then echo "$cart: no pack on this machine, left out"; continue; fi
-  log=build/log/film-$cart
-  if ! bin/deep "$cart" here > "$log" 2>&1; then echo "$cart: it does not build"; cat "$log"; failed=1; continue; fi
-  if ! EGL_PLATFORM=surfaceless "build/deep/$cart-here" "$pack" film wait:800 A:3500 listen:$log.raw UP:2000 LEFT:500 A:300 shot:$log.ppm > "$log" 2>&1; then echo "$cart: the film stopped"; cat "$log"; failed=1; continue; fi
-  if grep -q "has a fault\|driver says\|not whole\|cannot\|not a step" "$log" || ! grep -q "seconds heard" "$log"; then echo "$cart: the film is not right"; cat "$log"; failed=1; continue; fi
-  rm -f "$log.raw" "$log.ppm"
+for cart in "$@"; do
+  home=$(bin/where "$cart") log=build/log/film-$cart sum=$(cat "$home/deep/pack.sum" "$home/art/pack.sum" 2> /dev/null | head -1 || true)
+  bad() { echo "$cart: $1"; cat "$log"; failed=1; }
+  pack=$CHIP/packs/$cart-$sum; [ -n "$sum" ] && [ -e "$pack" ] || pack=build/deep/$cart.pack
+  if [ ! -e "$pack" ]; then
+    [ "$named" = 0 ] || { echo "$cart: its pack is not on this machine: bin/deep $cart pack"; exit 1; }
+    echo "$cart: no pack on this machine, left out"; continue
+  fi
+  bin/deep "$cart" here > "$log" 2>&1 || { bad "it does not build"; continue; }
+  rm -f "$log"-*.ppm
+  EGL_PLATFORM=surfaceless "build/deep/$cart-here" "$pack" film "listen:$log.raw" $(echo "$steps" | sed "s|LOG|$log|g") kept > "$log" 2>&1 || { bad "the film stopped"; continue; }
+  if grep -q "has a fault\|driver says\|not whole\|cannot\|not a step\|not four" "$log" || ! grep -q "seconds heard" "$log"; then bad "the film is not right"; continue; fi
+  [ "$(cat "$log"-?.ppm | wc -c)" = $((4 * 2359312)) ] || { bad "a picture is missing"; continue; }
+  [ "$(sha256sum "$log"-?.ppm | cut -d' ' -f1 | sort -u | wc -l)" -ge 3 ] || { bad "the pictures do not change"; continue; }
+  rm -f "$log.raw" "$log"-?.ppm
   echo "$cart: $(grep "seconds heard" "$log")"
 done
 exit $failed

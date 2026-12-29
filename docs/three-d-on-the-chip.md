@@ -55,6 +55,8 @@ The light of CELLAR is worked out on the server, so its room is always the same.
 2. `packs`: `bin/deep CART pack` for each cart that has a `pack.sum`. The head of its `make.py` says what it needs. For ASHLANE `fetch_things.py`, `draw_things.py`, `things.py` and `bodies.py` come first (`carts/ashlane/deep/SOURCES.md`).
 3. A pack that is made again can have another sum, for instance after another version of a tool. Then look at the game before you put the new `pack.sum` into git.
 
+No server can say how long the chip needs. So the first version that the chip draws goes to one handheld: `bin/game deploy CART 1`. When `bin/crib state CART` shows its time and few late pictures there, `bin/crib deploy CART` gives the same build to everybody.
+
 ## The choice
 
 A game chooses one of two paces, in each picture. When it changes, the host changes the pace of the panel. For two, the pace is always 60.
@@ -127,7 +129,7 @@ True dust, more figures or more faces, mirrors on all surfaces, and more smoke. 
 
 ## What is not built
 
-- The simulator does not show a scene, so `bin/build` leaves a cart with `cart_scene` out.
+- The simulator does not show a scene, so `bin/build` leaves a cart with `cart_scene` out. `bin/game check` plays it as a film with random buttons (`bin/film-check CART`).
 - A check that counts faces, draws, figures and layers against the limits above.
 
 ## What is not proven

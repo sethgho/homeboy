@@ -3,13 +3,14 @@
 #     bin/game new <TITLE> <1|2|both> '...'   a new game: its first cart goes on the shelf in some seconds, and its builder gets the words. Say who wants it and what
 #     bin/game check <TITLE>                  builds the cart, plays it with random buttons, and runs its tests
 #     bin/game deploy <TITLE>                 the same, and then the version goes to everybody who has the game, and into git. Do not wait for it: the crib tells you when it is there (docs/deploy.md)
+#     bin/game deploy <TITLE> <1|2>           only this handheld gets it, to see how fast it is there. Then `bin/crib deploy <TITLE>` gives the same build to everybody
 # The games are a repository of their own in carts/, which this one does not follow: the first `new` begins it. The samples in samples/ belong to the system, and nobody changes them here.
 # The title is the name of the folder in carts/ in capitals. For a title with spaces put it in carts/<name>/title.
 # Many builders work at the same time in this folder: each one changes only the folder of its game.
 set -eu
 cd "$(dirname "$0")/.."
 export PATH="$HOME/.blood/bin:$HOME/.bun/bin:$PATH"
-use() { sed -n '3,5s/^# *//p' "$0" >&2; exit 2; }
+use() { sed -n '3,6s/^# *//p' "$0" >&2; exit 2; }
 [ $# -ge 2 ] || use
 todo=$1 title=$(echo "$2" | tr a-z A-Z)
 name=$(echo "$title" | tr A-Z a-z)
@@ -54,12 +55,17 @@ check() {
   [ -d "$cart" ] || { echo "no game $title in carts/$([ ! -d "samples/$name" ] || echo ": it is a sample of the system, and nobody changes it here")" >&2; exit 1; }
   bin/space
   bin/build "$name" > "build/log/build-$name" 2>&1 || { cat "build/log/build-$name"; exit 1; }
-  [ -e build/glass.wasm ] || bin/build glass > /dev/null
-  bun test --timeout 60000 -t "^$name.cart runs" sim/test/carts.test.ts > "build/log/play-$name" 2>&1 || { cat "build/log/play-$name"; exit 1; }
+  # What the graphics chip draws is not in the simulator, so a film plays it.
+  if grep -q '"cart_scene"\|"cart_view"' "$cart"/*.blood; then bin/film-check "$name" > "build/log/chip-$name" 2>&1 || { cat "build/log/chip-$name"; exit 1; }; fi
+  # A game for one that the chip draws has nothing there at all.
+  if ! grep -q '"cart_scene"' "$cart"/*.blood; then
+    [ -e build/glass.wasm ] || bin/build glass > /dev/null
+    bun test --timeout 60000 -t "^$name.cart runs" sim/test/carts.test.ts > "build/log/play-$name" 2>&1 || { cat "build/log/play-$name"; exit 1; }
+  fi
   # Two handhelds must stay the same.
   if grep -q '"cart_pair"' "$cart"/*.blood; then bin/twice "$name" > "build/log/twice-$name" 2>&1 || { cat "build/log/twice-$name"; exit 1; }; fi
   if ls "$cart"/*_tests.blood > /dev/null 2>&1; then (cd "build/own/$name" && blood test "$name") > "build/log/test-$name" 2>&1 || { cat "build/log/test-$name"; exit 1; }; fi
-  echo "$title works in the simulator"
+  echo "$title passed its checks here"
 }
 
 deploy() {
@@ -70,13 +76,13 @@ deploy() {
   check
   bin/device "$name" > "build/log/device-$name" 2>&1 || { cat "build/log/device-$name"; exit 1; }
   keep "$title $(wc -l < "$cart/versions.txt"): $(tail -1 "$cart/versions.txt")"
-  bin/crib deploy "$title"
+  if [ -n "$only" ]; then bin/crib put "$only" "$title"; else bin/crib deploy "$title"; fi
   bin/labels "$title" > "build/log/labels-$name" 2>&1 || cat "build/log/labels-$name"
 }
 
 case $todo in
   new) [ $# = 4 ] || use; case $3 in 1|2|both) ;; *) use ;; esac; new "$3" "$4" ;;
   check) check ;;
-  deploy) deploy ;;
+  deploy) only=${3:-}; case $only in 1|2|'') ;; *) use ;; esac; deploy ;;
   *) use ;;
 esac

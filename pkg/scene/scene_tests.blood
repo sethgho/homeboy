@@ -14,7 +14,10 @@ test "a new picture is empty and keeps the pace" {
     s.pace = THIRTY
     s.put(1, stage.Place.at(0.0, 0.0, 0.0))
     s.lamp.on = true
+    s.stark = 1
+    s.fade = 0.5
     s.clear()
+    assert s.stark == 0 && s.fade == 0.0
     assert s.many_sets == 0 && !s.lamp.on && s.beats() == 2
     s.pace = 7
     assert s.beats() == 1
