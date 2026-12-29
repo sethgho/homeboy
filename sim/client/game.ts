@@ -88,7 +88,7 @@ export class Game {
   /** One step of the game and its picture. `other` is the pad of the second player in a game for two. With `seen` false the graphics chip draws nothing, because the next step comes at once. */
   frame(pad: number, other = 0, sticks = MIDDLE, seen = true): void {
     const { calls } = this.program;
-    const { state, stage, dots } = this.at;
+    const { state, dots } = this.at;
     this.picture += 1;
     if (calls.cart_frame !== undefined) {
       calls.cart_frame(state, pad, dots, SMALL);
@@ -102,9 +102,22 @@ export class Game {
     this.news = calls.cart_news?.(state) ?? 0;
     // A game with 30 pictures in a second has two steps for each.
     if (this.lens !== undefined && (!seen || this.picture % this.lens.beats !== 0)) return;
-    this.glass.clear(this.program, stage);
+    this.show(0);
+  }
+
+  /** The picture of a game that stands still for so many milliseconds. True when it has a sign of its own for that. */
+  stand(ms: number): boolean {
+    if (this.program.calls.cart_frame !== undefined) return false;
+    this.show(Math.max(Math.floor(ms), 1));
+    return this.glass.signed(this.program, this.at.stage);
+  }
+
+  private show(stands: number): void {
+    const { calls } = this.program;
+    const { state, stage } = this.at;
+    this.glass.clear(this.program, stage, stands);
     if (this.pair === undefined) calls.cart_show?.(state, stage); else this.pair.cart_look(state, this.seats.side, stage);
-    if (this.lens !== undefined) this.lens.draw(); else this.glass.show(this.program, stage, this.art);
+    if (this.lens !== undefined) this.lens.draw(stands); else this.glass.show(this.program, stage, this.art);
   }
 
   /** The part of the state of a game for two that changes, as it is now. */

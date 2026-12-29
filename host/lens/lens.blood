@@ -53,7 +53,7 @@ layer Told: std.sys.Stdio needs { Page } {
 @inline(never) fn a_scene() -> Vec<scene.Scene> { [scene.Scene.new()] }
 @inline(never) fn a_stage() -> Vec<stage.Stage> { [stage.empty()] }
 @inline(never) fn a_hearing() -> Vec<sound.Hearing> { [sound.Hearing.new()] }
-@inline(never) fn clear(mut s: Vec<scene.Scene>) { s[0].clear() }
+@inline(never) fn clear(mut s: Vec<scene.Scene>, stands: u32) { s[0].clear(); s[0].stands = stands.to_f32() / 1000.0 }
 @inline(never) fn show(mut c: chip.Chip, mut s: Vec<scene.Scene>, mut st: Vec<stage.Stage>, art: [u8]) needs { chip.Gl, chip.Memory, std.sys.Stdio } {
     st[0].close()
     c.draw(mut s[0], st[0], art)
@@ -92,7 +92,7 @@ fn draw_all() -> u32 needs { chip.Gl, chip.Memory, Page, std.sys.Stdio } {
         let job = Page.next(said)
         said = 0
         match job & 0xffff {
-            CLEAR => { clear(mut s) }
+            CLEAR => { clear(mut s, job >> 16) }
             DRAW => {
                 if s[0].house != 0 && s[0].house != c.has_house() { said = 1; continue }
                 show(mut c, mut s, mut st, art)

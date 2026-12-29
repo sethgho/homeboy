@@ -98,6 +98,18 @@ fn cut(mut g: Game, x: f32, z: f32, way: f32) {
     for i in 0u64..16 { points[i] = scene.Point { color: if g.leaves & 64 != 0 { v(0.02, 0.03, 0.05) } else { v(0.34, 0.42, 0.52) }, x: 0.0, y: 0.0, high: 3.2, open: 1.0 } }
 }
 
+fn soft(x: f32) -> f32 { let k = std.f32.clamp(x, 0.0, 1.0); k * k * (3.0 - 2.0 * k) }
+
+/// Only the sign of the pause. The words come in from the side and then stand still: large things that move cost the processor much.
+@export("cart_show") pub fn cart_show(_g: Game, mut st: stage.Stage) {
+    if st.stands <= 0.0 { return }
+    st.own_sign = true
+    st.flat_ink(1, 0xffb3e6fa)
+    let come = soft(st.stands * 4.0 - 0.4)
+    st.write(stage.Type.Sign, 56.0 - 700.0 * (1.0 - come), 610.0, 150.0, "STANDING", stage.with(1))
+    if come >= 1.0 { st.write(stage.Type.Text, 60.0, 724.0, 40.0, "A goes on", stage.with(1)); st.write_mid(stage.Type.Text, 800.0, 724.0, 40.0, "MENU for the panel", stage.with(1)) }
+}
+
 const GREEN: scene.Kind = scene.Kind { root: stage.Vec3 { x: 0.045, y: 0.05, z: 0.018 }, tip: stage.Vec3 { x: 0.20, y: 0.30, z: 0.045 }, bloom: stage.Vec3 { x: 0.55, y: 0.44, z: 0.2 }, blooms: 0.03, glows: 0.0 }
 
 @export("cart_scene") pub fn cart_scene(g: Game, mut s: scene.Scene) {
@@ -118,6 +130,12 @@ const GREEN: scene.Kind = scene.Kind { root: stage.Vec3 { x: 0.045, y: 0.05, z: 
     }
     if g.leaves & 4 == 0 { s.sky = scene.Sky { on: true, low: s.haze, top: v(0.20, 0.42, 0.52), glow: v(1.0, 0.82, 0.5), glows: 0.8, disc: 0.09, bands: 0.0 } }
     if g.leaves & 16 == 0 { s.inks = scene.Inks { much: 0.35, dark: v(0.07, 0.10, 0.12), middle: v(0.62, 0.42, 0.20), light: v(1.0, 0.94, 0.76), dots: 0.5 } }
+    if s.stands > 0.0 {
+        // The pause is a poster: three inks and nothing else, and black bars that come in.
+        let come = soft(s.stands * 4.0)
+        s.inks = scene.Inks { much: 0.35 + 0.65 * come, dark: v(0.05, 0.09, 0.11), middle: v(0.80, 0.30, 0.12), light: v(0.98, 0.90, 0.70), dots: 1.0 }
+        s.bars = (come * 112.0).to_u32()
+    } else { s.bars = 0 }
     if g.leaves & 1 == 0 {
         let f = scene.Field { number: 1, wide: 512, deep: 512, step: STEP, corner: v(0.0, 0.0, 0.0), tall: 0.75, wind: v(0.35, 0.0, 0.2), time: g.time, through: 0.8, ..scene.NO_FIELD }
         f.kinds[0] = GREEN

@@ -5,7 +5,7 @@ import type { CartCalls, Program } from "./program";
 
 const WIDE = 1024;
 const HIGH = 768;
-/** The jobs of host/lens/lens.blood. */
+/** The jobs of host/lens/lens.blood. CLEAR has above 16 bits for how many milliseconds the game stands still. */
 const CLEAR = 1, DRAW = 2, HOUSE = 3, HEAR = 4, FILL = 5, READY_TO_HEAR = 6, GROWS = 7, GROWN = 8;
 /** Room for what the endless loop of the engine has in its hands while it waits. */
 const WAITING = 16384;
@@ -118,10 +118,10 @@ export class Lens {
     return place.there;
   }
 
-  /** Draws the game as it is now, with its stage in front. */
-  draw(): void {
+  /** Draws the game as it is now, with its stage in front. `stands` is for how many milliseconds it stands still, or 0. */
+  draw(stands = 0): void {
     const { state, side, program: { calls } } = this.player;
-    this.do(CLEAR);
+    this.do(CLEAR | (Math.min(stands, 0xffff) << 16));
     const scene = this.carry("scene", "there");
     if (calls.cart_view !== undefined) calls.cart_view(state, side, scene); else calls.cart_scene?.(state, scene);
     this.carry("scene", "here");

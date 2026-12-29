@@ -36,10 +36,17 @@ export class Glass {
     return at;
   }
 
-  clear(owner: Owner, at: number): void {
+  /** `stands` is for how many milliseconds the game stands still, or 0. */
+  clear(owner: Owner, at: number, stands = 0): void {
     this.program.bytes(this.stage, this.size).set(owner.bytes(at, this.size));
-    this.program.calls.glass_clear(this.stage);
+    this.program.calls.glass_clear(this.stage, stands);
     owner.bytes(at, this.size).set(this.program.bytes(this.stage, this.size));
+  }
+
+  /** True when the game drew the sign of its pause itself. */
+  signed(owner: Owner, at: number): boolean {
+    this.program.bytes(this.stage, this.size).set(owner.bytes(at, this.size));
+    return this.program.calls.glass_signed(this.stage) === 1;
   }
 
   /** Keeps a picture for behind the stage. */

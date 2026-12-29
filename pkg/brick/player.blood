@@ -22,7 +22,7 @@ pub fn Player.for_chip(name: Name) -> Player needs { Kernel, std.sys.Env } { Pla
 fn Player.with(own_screen: bool, name: Name) -> Player needs { Kernel, std.sys.Env } {
     go_first()
     let calls = Calls.open()
-    Player { screen: if own_screen { Screen.open() } else { NO_SCREEN }, pad: Pad.open(), speaker: NO_SPEAKER, calls, signs: Signs.open(), light: Light.open(), pause: Pause { still: false, soon: 0 }, speed: 0, own_start: false, name, kept: [0; 64], writer: Writer.new(), count: 0, warm: 0 }
+    Player { screen: if own_screen { Screen.open() } else { NO_SCREEN }, pad: Pad.open(), speaker: NO_SPEAKER, calls, signs: Signs.open(), light: Light.open(), pause: Pause { still: false, soon: 0, from: 0 }, speed: 0, own_start: false, name, kept: [0; 64], writer: Writer.new(), count: 0, warm: 0 }
 }
 
 /// The volume from 0 to 20 and the brightness from 0 to 10, as the stock key program has them.
@@ -79,6 +79,9 @@ pub fn Player.stands_still(mut p: Player) -> bool needs { Kernel } {
     }
     was || p.pause.still
 }
+
+/// After `stands_still`, for `stands` of the stage and the scene: how many seconds the game waits for its player, or 0.
+pub fn Player.waits(mut p: Player) -> f32 { p.pause.waits(now_ms()) }
 
 /// What the game kept the last time.
 pub fn Player.load(mut p: Player) -> [u8; 64] needs { Kernel } {

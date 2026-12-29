@@ -7,7 +7,7 @@ const Base = z.object({ memory: z.instanceof(WebAssembly.Memory), blood_alloc: C
 export const ShellCalls = z.object({
   shell_size: Call, shell_look: Call, shell_start: Call, shell_battery: Call, shell_add: Call, shell_slot_size: Call, shell_begin: Call, shell_step: Call, shell_show: Call, shell_art: Call, shell_sound: Call, shell_gives: Call, shell_calls: Call, shell_phase: Call, shell_hear: Call, shell_speak: Call, shell_open: Call, shell_rests: Call, shell_over: Call, shell_feel: Call, shell_switch: Call, shell_settings: Call, shell_blue_wants: Call, shell_blue_question: Call, shell_blue_tell: Call,
 });
-export const GlassCalls = z.object({ glass_size: Call, glass_begin: Call, glass_clear: Call, glass_show: Call, glass_sound_size: Call, glass_sound_new: Call, glass_sound_fill: Call });
+export const GlassCalls = z.object({ glass_size: Call, glass_begin: Call, glass_clear: Call, glass_signed: Call, glass_show: Call, glass_sound_size: Call, glass_sound_new: Call, glass_sound_fill: Call });
 /** What a game for two has in the place of `cart_step`, `cart_show` and `cart_sound`: see "A game for two" in docs/engine.md. */
 const PairCalls = z.object({ cart_moving: Call, cart_seats: Call, cart_pair: Call, cart_look: Call, cart_news: Call, cart_ring: Call });
 /** A cart has `cart_show` for a stage, `cart_frame` for a small picture, or all of the calls of a game for two. It may leave out all the rest that is optional. */

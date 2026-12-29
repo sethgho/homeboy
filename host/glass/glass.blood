@@ -4,7 +4,10 @@ namespace glass
 @export("glass_size") pub fn size() -> u32 { std.mem.size_of<stage.Stage>().to_u32() }
 /// The memory must be all zeros before.
 @export("glass_begin") pub fn begin(mut st: stage.Stage) { st.begin() }
-@export("glass_clear") pub fn clear(mut st: stage.Stage) { st.clear() }
+/// `stands` is for how many milliseconds the game stands still, or 0.
+@export("glass_clear") pub fn clear(mut st: stage.Stage, stands: u32) { st.clear(); st.stands = stands.to_f32() / 1000.0 }
+/// 1 when the game drew the sign of its pause itself.
+@export("glass_signed") pub fn signed(st: stage.Stage) -> u32 { if st.own_sign { 1 } else { 0 } }
 
 /// Draws the bands that are not as they were. `sums` belongs to this picture: one number for each band, and all zero for a new picture. `behind` is a whole picture that goes under the stage, or empty. Returns how many bands it drew. A dot is red, green, blue and alpha, as a web page wants it.
 @export("glass_show") pub fn show(mut st: stage.Stage, art: [u8], mut sums: [u64], mut picture: [u32], behind: [u32]) -> u32 {
