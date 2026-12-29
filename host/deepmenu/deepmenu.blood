@@ -5,6 +5,8 @@ namespace deepmenu
 const NO_CHIP: i32 = 5
 /// One beat of the panel, in microseconds.
 const BEAT_US: i64 = 16667
+/// So long there is no second line on late pictures.
+const QUIET: i64 = 60000000
 
 /// What the chip has: the driver, the picture of the menu, and whether its picture went out one time.
 struct Room { d: chip.Driver, shelf: chip.Shelf, shown: bool, broken: bool }
@@ -56,8 +58,8 @@ fn went_out(mut r: Room) needs { brick.Kernel } {
 
 /// With HOMEBOY_ROOM_TIMES set, a line each second on what the pictures of the chip took: to tell the chip and to show. The cost line of the menu does not have that time.
 /// And a line with the times of the first picture after a rest: `rested` counts the beats with no new picture.
-/// And a line for each late picture: `out` is when the last picture went out.
-struct Times { on: bool, finish: bool, chip_most: i64, chip_all: i64, since: i64, pictures: u32, paint_most: i64, show_most: i64, slow: u32, rested: u32, out: i64 }
+/// And a line for each late picture: `out` is when the last picture went out. Without HOMEBOY_ROOM_TIMES too, but then at most one in a minute, and it says how many there were.
+struct Times { missed: u32, said: i64, on: bool, finish: bool, chip_most: i64, chip_all: i64, since: i64, pictures: u32, paint_most: i64, show_most: i64, slow: u32, rested: u32, out: i64 }
 
 /// A picture is late when more than a beat and a half lies between it and the last one, less the `kept` beats between them that kept their picture. After a long rest that is no motion, so only pictures that follow each other count.
 fn Times.late(mut t: Times, seen: menu.Seen, marks: u64, from: i64, painted: i64, out: i64, kept: u32) needs { brick.Kernel, std.sys.Stdio } {
@@ -65,8 +67,13 @@ fn Times.late(mut t: Times, seen: menu.Seen, marks: u64, from: i64, painted: i64
     let gap = whole - kept.to_i64() * BEAT_US
     let last = t.out
     t.out = out
-    if !t.on || gap < 25000 || whole > 200000 { return }
-    brick.say("late: ${gap / 100} tenths ms after the last one, ${marks} marks, ${seen.rack.many} cartridges; before the chip ${(from - last) / 100} (shell ${seen.parts[0] / 100}, card ${seen.parts[1] / 100}, signs ${seen.parts[2] / 100}), tell ${(painted - from) / 100}, show ${(out - painted) / 100}")
+    if gap < 25000 || whole > 200000 { return }
+    t.missed += 1
+    if !t.on && out - t.said < QUIET { return }
+    let missed = t.missed
+    t.missed = 0
+    t.said = out
+    brick.say("late: $missed since the last such line. This one ${gap / 100} tenths ms after the last one, $kept beats kept between them, ${marks} marks, ${seen.rack.many} cartridges; before the chip ${(from - last) / 100} (shell ${seen.parts[0] / 100}, card ${seen.parts[1] / 100}, signs ${seen.parts[2] / 100}), tell ${(painted - from) / 100}, show ${(out - painted) / 100}")
 }
 
 fn Times.count(mut t: Times, carts: u64, from: i64, painted: i64, shown: i64) needs { brick.Kernel, std.sys.Stdio } {
@@ -116,7 +123,7 @@ fn run(number: u32, kept: str, shelf: str) -> i32 needs { brick.Kernel, brick.Pa
     d.pace(1)
     let r = Room { d, shelf: s, shown: false, broken: false }
     let finish = match std.sys.Env.var("HOMEBOY_ROOM_TIMES") { .Some(v) => v == "finish", .None => false }
-    let times = Times { on: std.sys.Env.var("HOMEBOY_ROOM_TIMES") is .Some(_), finish, chip_most: 0, chip_all: 0, since: 0, pictures: 0, paint_most: 0, show_most: 0, slow: 0, rested: 0, out: 0 }
+    let times = Times { missed: 0, said: -QUIET, on: std.sys.Env.var("HOMEBOY_ROOM_TIMES") is .Some(_), finish, chip_most: 0, chip_all: 0, since: 0, pictures: 0, paint_most: 0, show_most: 0, slow: 0, rested: 0, out: 0 }
     let code = menu.run(number, kept, shelf, true) { seen, label, st, art => picture(mut r, mut times, seen, label, st, art) }
     let last = brick.panel_line()
     d.close()
