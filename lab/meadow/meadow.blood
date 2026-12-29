@@ -2,6 +2,7 @@
 ///     film try:0,A,B,C     the eye: A is its turn in degrees, B how high in centimetres, C how far behind the mower
 ///     film try:1,A,0,0     leaves out: 1 the field, 2 the sun, 4 the sky, 8 the bits, 16 the inks, 32 the ruins. 64 puts a lamp on the mower, and 128 leaves out the counter
 ///     film try:2,A,B,0     the sun: A its turn in degrees, B how high in degrees
+///     film try:3,A,B,C     what makes it quicker: A how thick the grass is, and B how fine the picture is, both in hundredths. With C 1 it has 30 pictures in a second
 namespace meadow
 
 const WIDE: u64 = 512
@@ -12,7 +13,7 @@ const SIDE: f32 = 64.0
 @repr(C) @derive(Copy)
 struct Game {
     cells: [u16; 262144], time: f32, x: f32, z: f32, way: f32, row: u32, told: scene.Mown,
-    turn: f32, high: f32, back: f32, leaves: u32, sun_turn: f32, sun_high: f32, stick: [f32; 2], next: u64, chaff: [Chaff; 480], dice: u32, eaten: u32, steps: u32,
+    turn: f32, high: f32, back: f32, leaves: u32, sun_turn: f32, sun_high: f32, stick: [f32; 2], next: u64, chaff: [Chaff; 480], dice: u32, eaten: u32, steps: u32, thick: f32, fine: f32, slow: bool,
 }
 
 fn v(x: f32, y: f32, z: f32) -> stage.Vec3 { stage.vec(x, y, z) }
@@ -21,6 +22,7 @@ fn chance(mut g: Game) -> f32 { g.dice = g.dice.wrapping_mul(1664525).wrapping_a
 @export("cart_size") pub fn cart_size() -> u32 { std.mem.size_of<Game>().to_u32() }
 @export("cart_start") pub fn cart_start(mut g: Game, _dice: u32) {
     g.dice = 7
+    g.thick = 1.0; g.fine = 1.0
     g.x = 24.0; g.z = 14.0; g.way = 1.0
     g.turn = 0.35; g.high = 2.0; g.back = 5.0; g.sun_turn = -0.5; g.sun_high = 0.38
     for z in 0..WIDE { for x in 0..WIDE {
@@ -81,6 +83,7 @@ fn cut(mut g: Game, x: f32, z: f32, way: f32) {
 @export("cart_try") pub fn cart_try(mut g: Game, what: i32, a: i32, b: i32, c: i32) {
     if what == 0 { g.turn = a.to_f32() * 0.0174533; g.high = b.to_f32() * 0.01; g.back = c.to_f32() }
     if what == 1 { g.leaves = a.to_u32() }
+    if what == 3 { g.thick = a.to_f32() * 0.01; g.fine = b.to_f32() * 0.01; g.slow = c == 1 }
     if what == 2 { g.sun_turn = a.to_f32() * 0.0174533; g.sun_high = b.to_f32() * 0.0174533 }
 }
 
@@ -181,6 +184,8 @@ const GREEN: scene.Kind = scene.Kind { root: stage.Vec3 { x: 0.045, y: 0.05, z: 
 @export("cart_scene") pub fn cart_scene(g: Game, mut s: scene.Scene) {
     s.house = 1 + (g.leaves & 64)
     s.far = 90.0
+    s.fine = g.fine
+    s.pace = if g.slow { scene.THIRTY } else { scene.SIXTY }
     s.haze = v(0.86, 0.66, 0.44)
     let look = v(std.f32.sin(g.turn), 0.0, std.f32.cos(g.turn))
     s.eye = stage.Place.at(g.x - look.x * g.back, -g.high, g.z - look.z * g.back).turn(g.turn).nod(if g.high > 8.0 { -0.55 } else { -0.12 })
@@ -203,7 +208,7 @@ const GREEN: scene.Kind = scene.Kind { root: stage.Vec3 { x: 0.045, y: 0.05, z: 
         s.bars = (come * 112.0).to_u32()
     } else { s.bars = 0 }
     if g.leaves & 1 == 0 {
-        let f = scene.Field { number: 1, wide: 512, deep: 512, step: STEP, corner: v(0.0, 0.0, 0.0), tall: 0.75, wind: v(0.35, 0.0, 0.2), time: g.time, through: 0.8, ..scene.NO_FIELD }
+        let f = scene.Field { number: 1, wide: 512, deep: 512, step: STEP, corner: v(0.0, 0.0, 0.0), tall: 0.75, wind: v(0.35, 0.0, 0.2), time: g.time, through: 0.8, thick: g.thick, ..scene.NO_FIELD }
         f.kinds[0] = GREEN
         f.kinds[1] = scene.Kind { root: v(0.08, 0.06, 0.02), tip: v(0.42, 0.33, 0.12), bloom: v(0.6, 0.5, 0.25), blooms: 0.15, glows: 0.0 }
         f.kinds[2] = scene.Kind { bloom: v(0.75, 0.16, 0.05), blooms: 0.10, ..GREEN }
