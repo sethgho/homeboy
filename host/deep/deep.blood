@@ -8,6 +8,7 @@
 ///         kept          the game keeps its numbers, and a new one that loads them must keep the same. The film goes on with the old one
 ///         time:60       draws 60 pictures and says how long the chip needs for one, and how long the longest of them took
 ///         try:1,20,30,0 four numbers for `cart_try` of the cart, which puts somebody somewhere to look at it. Only a film calls it
+///         made:FILE     only as the first step: takes the programs of the chip out of FILE, says how long the start took, and writes FILE when some are new
 ///         listen:FILE   from here on what one hears, as `cart_hear` says it, 48000 times in a second in two channels of 16 bits, with no header. FILE is written at the end
 /// A cart for two (`cart_pair`) draws with `cart_view`, and plays over the radio when the menu says so: pair.blood.
 /// PACK has the surfaces, the sets, the clips and the light: art/make.py of the cart.
@@ -60,6 +61,8 @@ shareable extern service Cart {
 
 /// A picture is late when it comes this much after its beat.
 const SPARE: i64 = 3400
+/// After so many pictures the driver lives with the programs of the chip, and the new ones go to the card.
+const KEEPS_AT: u32 = 120
 /// The first pictures do not count: the driver still makes its own things.
 const WARM: u32 = 30
 /// A tap in a film, in steps of the rules: 80 ms.
@@ -117,15 +120,19 @@ fn Yard.keep_up(mut y: Yard, mut game: Vec<u64>, s: scene.Scene, mut c: chip.Chi
 
 /// On the panel. The rules make 60 steps a second at both paces, so a game goes as fast at 30 as at 60.
 fn play(move pack: Vec<u8>, seconds: u64, name: brick.Name) needs { brick.Kernel, chip.Egl, chip.Gl, chip.Memory, Cart, std.sys.Env, std.sys.Stdio } {
+    let start = Start.new(name)
     let p = brick.Player.for_chip(name)
     if !p.pad.works() { return say("no buttons") }
     let d = chip.Driver.open(true, chip.looks_for(pack), 1024, 768)
     if !d.works() { return }
+    start.did("the driver")
     let ears = Ears.open(pack)
     let hears = Cart.hears() != 0
-    let c = chip.Chip.open(pack, false, 4)
+    start.did("the sound")
+    let c = chip.Chip.open_with(pack, false, 4, chip.Made.open(start.programs()))
     if !c.works() { d.close(); return }
     c.in_time = true
+    start.did("the chip")
     let game = new_game()
     let art = std.Vec.filled<u8>(Cart.art_size().to_u64(), 0)
     Cart.art(mut art)
@@ -146,8 +153,9 @@ fn play(move pack: Vec<u8>, seconds: u64, name: brick.Name) needs { brick.Kernel
     broken = faulty() || broken
     let pace = s.beats()
     d.pace(pace.to_i32())
+    start.did("the game")
     p.begin()
-    let (all, late, count, new) = (0u32, 0u32, 0u32, 0u32)
+    let (all, late, count, new, shown) = (0u32, 0u32, 0u32, 0u32, 0u32)
     // For `cart_hear`: the news of all steps of this picture.
     let heard: u32 = 0
     let end = brick.now_us() + seconds.to_i64() * 1000000
@@ -201,6 +209,7 @@ fn play(move pack: Vec<u8>, seconds: u64, name: brick.Name) needs { brick.Kernel
         Cart.show(game, mut st)
         broken = faulty() || broken
         if !broken { broken = !yard.keep_up(mut game, s, mut c) }
+        if start.open { start.did("the house and the field") }
         // What it kept the last time stays.
         if broken { why = "a fault"; break }
         if p.time_to_keep() {
@@ -210,14 +219,18 @@ fn play(move pack: Vec<u8>, seconds: u64, name: brick.Name) needs { brick.Kernel
         }
         p.add_signs(mut st)
         c.draw(mut s, st, art)
+        if start.open { start.did("the first picture") }
         let ready = brick.now_us()
         work += ready - from
         if !d.show() { why = "no picture went out"; break }
         let done = brick.now_us()
+        if start.open { start.over(c) }
         p.went_out(mut st, ready, done, pace)
         let took = done - last
         last = done
         count += 1
+        shown += 1
+        if shown == KEEPS_AT { start.keep(mut c, false) }
         new += 1
         most = std.num.max(most, took)
         if new > WARM && !still {
@@ -230,6 +243,7 @@ fn play(move pack: Vec<u8>, seconds: u64, name: brick.Name) needs { brick.Kernel
             second = done; count = 0; most = 0; work = 0
         }
     }
+    start.keep(mut c, true)
     d.close()
     if !broken {
         Cart.keep(game, mut kept)
@@ -313,7 +327,12 @@ fn film(move pack: Vec<u8>, a: [str]) needs { chip.Egl, chip.Gl, chip.Memory, Ca
     let own = !d.works()
     if own { d = chip.Driver.open(false, 0, 1024, 768) }
     if !d.works() { return }
-    let c = chip.Chip.open(pack, own || !d.is_handheld(), 4)
+    let made_file = if a.len() > 0 && parts(a[0], 58)[0] == "made" { parts(a[0], 58)[1].clone() } else { "" }
+    let begun = brick.now_us()
+    let old: Vec<u8> = []
+    if made_file.len() > 0 { try { old = std.sys.Fs.read(made_file)? } catch { _ => {} } }
+    let c = chip.Chip.open_with(pack, own || !d.is_handheld(), 4, if made_file.len() > 0 { chip.Made.open(old) } else { chip.no_made() })
+    if made_file.len() > 0 { say("the chip opened in ${ms(brick.now_us() - begun)} ms: ${c.made.made} programs made, and ${c.made.loaded} were there") }
     if !c.works() { return }
     let game = new_game()
     let s = scene.Scene.new()
@@ -361,6 +380,7 @@ fn film(move pack: Vec<u8>, a: [str]) needs { chip.Egl, chip.Gl, chip.Memory, Ca
                 for k in 0..64 { if one[k] != two[k] { return say("the game cannot load what it kept: byte $k") } }
             }
             "listen" => { listen_to = rest.clone() }
+            "made" => {}
             "shot" => {
                 if !picture_of(game, two, stands, mut s, mut st) { return }
                 if !yard.keep_up(mut game, s, mut c) { return }
@@ -417,6 +437,11 @@ fn film(move pack: Vec<u8>, a: [str]) needs { chip.Egl, chip.Gl, chip.Memory, Ca
         }
         try { std.sys.Fs.write(listen_to, out)? } catch { _ => { say("cannot write $listen_to") } }
         say("${heard.len() / 2 / 48000} seconds heard, ${ears.mixer.pushed} sounds pushed away, ${ears.h.lost} lost, at most ${ears.most_playing} at the same time. The sound took ${ms(ears.spent_us / std.num.max(ears.picture_number, 1).to_i64())} ms for a picture, the longest ${ms(ears.most_us)}")
+    }
+    if made_file.len() > 0 {
+        let new = c.made.to_keep()
+        say("in all ${c.made.made} programs made, and ${c.made.loaded} were there")
+        if !new.is_empty() { try { std.sys.Fs.write(made_file, new)? } catch { _ => { say("cannot write $made_file") } } }
     }
     let e = chip.error()
     if e != 0 || s.lost != 0 || c.unknown() != 0 { say("the driver says $e, ${s.lost} things did not fit, and ${c.unknown()} were not in the pack") }

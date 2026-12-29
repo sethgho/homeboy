@@ -106,6 +106,8 @@ export function callsOf(gl: WebGL2RenderingContext, memory: () => ArrayBuffer): 
     glCreateProgram: () => programs.add(),
     glAttachShader: (program, shader) => { const [a, b] = [programs.get(program), shaders[n(shader)]]; if (a && b) gl.attachShader(a, b); },
     glLinkProgram: (program) => { const one = programs.get(program); if (one) gl.linkProgram(one); },
+    // A page has no such thing. The engine asks only when a host gave it a place to keep programs, and host/lens does not.
+    glProgramParameteri: () => undefined, glGetProgramBinary: () => undefined, glProgramBinary: () => undefined,
     glGetProgramiv: (program, what, at) => { const one = programs.get(program); ints(at ?? 0, 1)[0] = one ? Number(gl.getProgramParameter(one, n(what))) : 0; },
     glGetProgramInfoLog: (program, size, _used, at) => { const one = programs.get(program); tell(one ? gl.getProgramInfoLog(one) : "", size ?? 0, at ?? 0); },
     glUseProgram: (program) => gl.useProgram(programs.get(program)),

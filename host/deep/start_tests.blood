@@ -1,0 +1,8 @@
+namespace deep
+
+fn a_name(text: str) -> brick.Name { let n = brick.Name.new(); n.text(text); n }
+
+test "the programs lie beside the folder of what the games keep, and a game that keeps nothing has none" {
+    assert programs_at(a_name("/mnt/SDCARD/homeboy/kept/LAWNZADDY")).same(a_name("/mnt/SDCARD/homeboy/programs"))
+    assert programs_at(a_name("")).is_empty() && programs_at(a_name("kept/X")).is_empty() && programs_at(a_name("/X")).is_empty()
+}

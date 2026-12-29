@@ -1,0 +1,63 @@
+/// The start of a game: what took how long, a sign of life for the menu, and the programs of the chip from the last time.
+namespace deep
+
+/// The menu ends a game that says nothing for five seconds, and the pictures say something only after the first 60. So each part of the start says that it is over.
+struct Start { from: i64, last: i64, words: str, file: brick.Name, writer: brick.Writer, open: bool }
+
+/// This file is there while a game starts with programs of the last time. When it is still there at the next start, the driver may have broken on them, and then they go.
+fn tried() -> brick.Name { let n = brick.Name.new(); n.text("/tmp/homeboy-programs-tried"); n }
+const MOST_PROGRAMS: i64 = 0x800000
+
+/// `kept` is the file of what the game keeps, in a folder of our home: the programs lie beside that folder, for all games. A game that keeps nothing has no such place.
+fn Start.new(kept: brick.Name) -> Start needs { brick.Kernel } {
+    let now = brick.now_us()
+    let s = Start { from: now, last: now, words: "", file: programs_at(kept), writer: brick.Writer.new(), open: true }
+    let _ = brick.write_line(c"/tmp/homeboy-cost", std.bytes.of_str("the game starts\n"))
+    s
+}
+
+fn programs_at(kept: brick.Name) -> brick.Name {
+    let name = brick.Name.new()
+    let b = kept.view_of()
+    let (at, slashes) = (b.len(), 0u32)
+    while at > 0 && slashes < 2 { at = at - 1; if b[at] == 47 { slashes = slashes + 1 } }
+    if slashes < 2 || at == 0 { return name }
+    name.add(b[0..at])
+    name.text("/programs")
+    name
+}
+
+/// The programs of the last time. Empty when there are none, or when they may be bad.
+fn Start.programs(s: Start) -> Vec<u8> needs { brick.Kernel } {
+    if s.file.is_empty() { return [] }
+    if brick.size_at(tried()) >= 0 { brick.remove(s.file) }
+    let size = brick.size_at(s.file)
+    if size <= 0 || size > MOST_PROGRAMS { return [] }
+    let _ = brick.write_file(tried(), std.bytes.of_str("a game starts\n"), 0o644)
+    let out = std.Vec.filled<u8>(size.to_u64(), 0)
+    if brick.read_file(s.file, mut out) == size.to_u64() { out } else { [] }
+}
+
+/// `what` is over.
+fn Start.did(mut s: Start, what: str) needs { brick.Kernel } {
+    let now = brick.now_us()
+    s.words = "${s.words}, $what ${ms(now - s.last)}"
+    s.last = now
+    let _ = brick.write_line(c"/tmp/homeboy-cost", std.bytes.of_str("the game starts\n"))
+}
+
+/// The first picture is on the panel. The log gets one line.
+fn Start.over(mut s: Start, c: chip.Chip) needs { brick.Kernel, std.sys.Stdio } {
+    s.did("the panel")
+    s.open = false
+    say("the start took ${ms(s.last - s.from)} ms${s.words}. The driver made ${c.made.made} programs, and ${c.made.loaded} were there")
+}
+
+/// After some pictures, and at the end of the game: the driver lives with the programs, and new ones go to the card. Another process writes, so no picture is late.
+fn Start.keep(mut s: Start, mut c: chip.Chip, ends: bool) needs { brick.Kernel } {
+    if s.file.is_empty() { return }
+    brick.remove(tried())
+    let new = c.made.to_keep()
+    if !new.is_empty() { s.writer.write(s.file, new, 0o644) }
+    if ends { let _ = s.writer.ready(true) }
+}

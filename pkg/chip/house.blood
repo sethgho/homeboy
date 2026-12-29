@@ -32,14 +32,14 @@ const NO_HOUSE: House = House { number: 0, list: 0, points: 0, index: [0; 3], tu
 
 const ROOMS: [str; 6] = ["#define WALL\n", "#define WALL\n#define SHINE\n", "#define WALL\n#define COVER\n#define SHINE\n", "#define THING\n#define SHINE\n", "#define MAN\n#define SHINE\n", "#define THING\n#define COVER\n#define SHINE\n"]
 
-fn make_rooms() -> Rooms needs { Gl, Memory, std.sys.Stdio } {
+fn make_rooms(mut made: Made) -> Rooms needs { Gl, Memory, std.sys.Stdio } {
     let r = Rooms { all: [NO_SKILL; 18], shows: [NO_SKILL; 2], puffs: NO_SKILL }
     for i in 0u64..6 {
-        r.all[i] = skill(ROOMS[i], PLACE_VERT, PLACE_FRAG)
-        r.all[i + 6] = skill("${ROOMS[i]}#define LAMP\n", PLACE_VERT, PLACE_FRAG)
+        r.all[i] = skill(mut made, ROOMS[i], PLACE_VERT, PLACE_FRAG)
+        r.all[i + 6] = skill(mut made, "${ROOMS[i]}#define LAMP\n", PLACE_VERT, PLACE_FRAG)
     }
-    r.shows = [skill("#define WALL\n#define SHOWS\n", PLACE_VERT, PLACE_FRAG), skill("#define THING\n#define SHOWS\n", PLACE_VERT, PLACE_FRAG)]
-    r.puffs = skill("", PUFF_VERT, PUFF_FRAG)
+    r.shows = [skill(mut made, "#define WALL\n#define SHOWS\n", PLACE_VERT, PLACE_FRAG), skill(mut made, "#define THING\n#define SHOWS\n", PLACE_VERT, PLACE_FRAG)]
+    r.puffs = skill(mut made, "", PUFF_VERT, PUFF_FRAG)
     r
 }
 /// The last two are for what shines by itself, of a house and of things.
