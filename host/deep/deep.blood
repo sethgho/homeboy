@@ -469,12 +469,13 @@ fn film(move pack: Vec<u8>, a: [str]) needs { chip.Egl, chip.Gl, chip.Memory, Ca
             }
             "time" => {
                 let (from, most) = (0i64, std.num.parse_u64(rest) ?? 60)
-                // The scene, the flat things, the rules, and the calls to the chip.
-                let sums = [0i64; 4]
+                // The scene, the flat things, the rules, the calls to the chip, and the wait for it.
+                let sums = [0i64; 5]
                 let longest: i64 = 0
+                let ahead = chip.Ahead.new()
                 c.in_time = true
                 for k in 0..most + 6 {
-                    if k == 6 { chip.finish(); from = brick.now_us(); sums = [0; 4] }
+                    if k == 6 { chip.finish(); from = brick.now_us(); sums = [0; 5] }
                     let begun = brick.now_us()
                     if !scene_of(game, two, stands, mut s) { return }
                     let seen = brick.now_us()
@@ -485,13 +486,15 @@ fn film(move pack: Vec<u8>, a: [str]) needs { chip.Egl, chip.Gl, chip.Memory, Ca
                     let stepped = brick.now_us()
                     c.draw(mut s, st, art)
                     c.look_at_one_dot()
+                    let told = brick.now_us()
+                    ahead.keep()
                     longest = std.num.max(longest, brick.now_us() - begun)
-                    sums[0] += seen - begun; sums[1] += laid - seen; sums[2] += stepped - laid; sums[3] += brick.now_us() - stepped
+                    sums[0] += seen - begun; sums[1] += laid - seen; sums[2] += stepped - laid; sums[3] += told - stepped; sums[4] += brick.now_us() - told
                 }
                 chip.finish()
                 c.in_time = false
                 let n = most.to_i64()
-                say("${60 / s.beats().to_i32()} in a second: ${ms((brick.now_us() - from) / n)} ms for a picture, the longest ${ms(longest)}. The scene ${ms(sums[0] / n)}, the flat things ${ms(sums[1] / n)}, the rules ${ms(sums[2] / n)}, to tell the chip ${ms(sums[3] / n)}${if c.blades() > 0 { ", ${c.blades()} blades" } else { "" }}")
+                say("${60 / s.beats().to_i32()} in a second: ${ms((brick.now_us() - from) / n)} ms for a picture, the longest ${ms(longest)}. The scene ${ms(sums[0] / n)}, the flat things ${ms(sums[1] / n)}, the rules ${ms(sums[2] / n)}, to tell the chip ${ms(sums[3] / n)}, the wait for it ${ms(sums[4] / n)}${if c.blades() > 0 { ", ${c.blades()} blades" } else { "" }}")
             }
             _ => {
                 match buttons(word) { .Some(p) => { pad = p }, .None => { return say("not a step: ${a[i]}") } }
