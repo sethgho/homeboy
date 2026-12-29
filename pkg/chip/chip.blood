@@ -618,7 +618,7 @@ pub fn Chip.fill_picture(c: Chip, surface: u32, dots: [u32], wide: i32, high: i3
 /// The ends of the last pictures, for a film: on a panel no picture begins while the chip still has two to do, and a film has no panel. Without this the driver copies each picture that we change, because the chip still reads it.
 @derive(Copy) pub struct Ahead { ends: [u64; 2] }
 pub fn Ahead.new() -> Ahead { Ahead { ends: [0; 2] } }
-/// The calls for a picture are done: waits until the chip has at most one more to do.
+/// The calls for a picture are done: waits for the end of the one two before it.
 pub fn Ahead.keep(mut a: Ahead) needs { Gl } {
     let old = a.ends[0]
     a.ends = [a.ends[1], Gl.fence(0x9117, 0)]
@@ -626,6 +626,7 @@ pub fn Ahead.keep(mut a: Ahead) needs { Gl } {
     let _ = Gl.wait_fence(old, 1, 1000000000)
     Gl.drop_fence(old)
 }
+pub fn Ahead.end(a: Ahead) needs { Gl } { for one in a.ends { if one != 0 { Gl.drop_fence(one) } } }
 /// Waits until the chip is done.
 pub fn finish() needs { Gl } { Gl.finish() }
 pub fn error() -> u32 needs { Gl } { Gl.error() }

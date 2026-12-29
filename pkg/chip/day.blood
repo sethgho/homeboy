@@ -7,7 +7,7 @@ const BLADES: u64 = 800
 const FEWER: f32 = 2.5
 const LAST: f32 = 28.0
 /// No picture has many more than so many of them, times `Field.thick`. When it would, there are fewer everywhere and each one is wider.
-const MOST: f32 = 19000.0
+const MOST: f32 = 10000.0
 /// How many blades of each tile one draw has.
 const STEPS: [u32; 12] = [800, 600, 450, 340, 250, 180, 130, 95, 70, 45, 28, 14]
 /// After so many different places of things that stand, the map of their shadow begins again.
@@ -16,8 +16,8 @@ const STOOD: u64 = 1024
 const SPAN: i32 = 1024
 const LEVELS: u64 = 6
 /// The picture of the large spots and the wind: its dots on a side, and how many metres of the field one has. So it goes past the last blades.
-const AIR: i32 = 192
-const AIR_STEP: f32 = 0.5
+const AIR: i32 = 256
+const AIR_STEP: f32 = 0.75
 
 /// A program that draws a field or its ground.
 @derive(Copy) struct Grass { one: Skill, corner: i32, much: i32, wind: i32, kinds: i32, cells: i32, airy: i32 }
@@ -412,6 +412,14 @@ fn Chip.draw_wind(mut c: Chip, f: scene.Field, m: Moment) needs { Gl, Memory, st
         c.day.air_frame = one[0]
         Gl.bind_frame(0x8d40, one[0])
         Gl.frame_picture(0x8d40, 0x8ce0, 0x0de1, c.day.air, 0)
+        // Without the program there is no wind, and the field has its middle color.
+        Gl.clear_color(0.5, 0.0, 0.0, 1.0)
+        Gl.clear(0x4000)
+        if Gl.frame_state(0x8d40) != 0x8cd5 {
+            c.day.blows = NO_GRASS
+            Gl.picture(0x0de1, 0, 0x8058, 1, 1, 0, 0x1908, 0x1401, .None)
+            Gl.part_of(0x0de1, 0, 0, 0, 1, 1, 0x1908, 0x1401, [0xff000080])
+        }
     }
     let g = c.day.blows
     if g.one.program == 0 { return }
@@ -421,6 +429,7 @@ fn Chip.draw_wind(mut c: Chip, f: scene.Field, m: Moment) needs { Gl, Memory, st
     let storm = std.f32.max(std.f32.sqrt(wx * wx + wz * wz), 0.001)
     Gl.bind_frame(0x8d40, c.day.air_frame)
     Gl.area(0, 0, AIR, AIR)
+    // All of it comes new, so the chip need not read the last one.
     Gl.clear(0x4000)
     Gl.off(0x0b71)
     Gl.off(0x0b44)

@@ -30,7 +30,7 @@ On a handheld, `film` draws on a surface that nobody sees. `play` takes the pane
 - A program of the chip that is stopped with SIGSTOP gives the panel away: another program can take the picture from `/dev/fb0` and show pages of its own. The driver uses the first pages, as the stock menu does, and ours are the last ones. After SIGCONT it takes the panel back by itself. `cat /sys/class/disp/disp/attr/sys` says which page is on the panel (`crop`).
 - The chip counts `mediump` in half numbers, and Mesa in full ones for most sums. A direction that was 0.01 long was lost on the chip only. So bones may not carry a size: `make.py` puts it into the points.
 - The driver does not draw a hidden picture that nobody looks at. A time is only true when one takes a dot out of each picture: `Chip.look_at_one_dot`.
-- In `film time:` the numbers for a picture and "to tell the chip" are beside each other, and not one after the other. When the chip is behind, the driver waits in the call that brings the flat things, and that looks like work.
+- In `film time:` the numbers for a picture and "to tell the chip" are beside each other, and not one after the other. When the chip is behind, the driver waits in the call that brings the flat things, and that looks like work. Since 2026-12-29 the film stops at two pictures ahead, and the wait for the chip has a number of its own.
 - A photo of the panel (`/dev/fb0`) of a moving picture has parts of many pictures in it. Use `film shot:`.
 - Mesa 25.2 ends the program on `exp2` of a `mediump` number. Give it a `highp` one.
 - A hidden surface of Mesa without a window system cannot be read. There, the program draws in a picture of its own.

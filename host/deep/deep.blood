@@ -492,6 +492,7 @@ fn film(move pack: Vec<u8>, a: [str]) needs { chip.Egl, chip.Gl, chip.Memory, Ca
                     sums[0] += seen - begun; sums[1] += laid - seen; sums[2] += stepped - laid; sums[3] += told - stepped; sums[4] += brick.now_us() - told
                 }
                 chip.finish()
+                ahead.end()
                 c.in_time = false
                 let n = most.to_i64()
                 say("${60 / s.beats().to_i32()} in a second: ${ms((brick.now_us() - from) / n)} ms for a picture, the longest ${ms(longest)}. The scene ${ms(sums[0] / n)}, the flat things ${ms(sums[1] / n)}, the rules ${ms(sums[2] / n)}, to tell the chip ${ms(sums[3] / n)}, the wait for it ${ms(sums[4] / n)}${if c.blades() > 0 { ", ${c.blades()} blades" } else { "" }}")
