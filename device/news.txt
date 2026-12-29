@@ -9,3 +9,4 @@ New menu: a tab for each system. R2 finds a game by voice
 R2 finds a game in 2 seconds now, and looks in all tabs
 DELETE GAME asks twice with care, so a slip deletes nothing
 SELECT, then What is new: all that the updates brought
+Settings, Color: the lights can go through all colors

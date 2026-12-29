@@ -11,6 +11,7 @@ The look is that of two inks on dark paper: aubergine ground with a printed rast
 - **What is new:** the last row of the settings has the ten newest lines of `device/news.txt`, the newest first, and those of this version are yellow. So each update that a player can notice needs a line there, also a repair.
 - **R2 searches by voice**, on each tab: hold it and say a name, or tap it, say it and wait. The words stay on the handheld (`docs/ears.md`). All tabs count: the open one wins unless another one has a game that fits clearly better. `shell/seek.blood` compares the sound of the words with the titles, so ASHLANE is found by "ash lane" and FINAL FANTASY III by "final fantasy three".
 - **X is the favorite**: on the shelf it shows only those, and on a page it marks the game.
+- **The lights:** the row Color has eight colors, and a ninth choice where the lights go slowly from one color to the next, 8 seconds for each. The driver of the lights does the steps between (`pkg/brick/lamps.blood`), so it goes on in a game too, and the menu writes to it one time in 8 seconds.
 - SELECT opens the settings and MENU the panel: `docs/buttons.md` has all buttons.
 
 ## How it is made

@@ -15,6 +15,8 @@ pub struct Facts {
     pub lights: u32,
     /// The color of the lights: its place in LAMPS.
     pub color: u32,
+    /// The color that the lights have now. It is another one than `color` when they change.
+    pub lamp: u32,
     /// 1 when both are on the home Wi-Fi, and 0 when they have only each other.
     pub home: u32,
     /// The first letters of the name of our version.
@@ -68,6 +70,8 @@ const NEWS_ROW: u32 = 7
 
 /// What the lights can be: orange, green, blue, yellow, red, purple, pink and white. These are the inks for it, and the host knows what the lights need for each.
 const LAMPS: [u32; 8] = [0xff2080ff, 0xff50d040, 0xfff08020, 0xff28dce6, 0xff3040e8, 0xffe060a0, 0xffb080ff, 0xfff8f8f8]
+/// The place after the last color: the lights go slowly from one color to the next.
+pub const ALL_COLORS: u32 = 8
 /// The first of eight inks for them.
 const LAMP_INKS: u32 = 200
 /// The color of a handheld that nobody changed: the first one is orange, and the second one is green.
@@ -82,7 +86,7 @@ pub const COLOR: u32 = 10
 
 fn new_desk() -> Desk {
     Desk {
-        room: Room.Shelf, row: 0, facts: Facts { volume: 0, light: 0, lights: 2, color: 0, home: 0, version: [0; 8], ears: false, quiet: false }, raw: 0, raw_was: 0, sticks: [0; 4], feels: false, spoken: NO_KEY, spoken_at: 0,
+        room: Room.Shelf, row: 0, facts: Facts { volume: 0, light: 0, lights: 2, color: 0, lamp: 0, home: 0, version: [0; 8], ears: false, quiet: false }, raw: 0, raw_was: 0, sticks: [0; 4], feels: false, spoken: NO_KEY, spoken_at: 0,
         back_from: 0, turned: 0.0, came_at: 0, start: false, start_was: false, over: false,
     }
 }
@@ -188,7 +192,7 @@ fn Shell.step_settings(mut s: Shell, now: u32, pad: u32, press: u32) -> u32 {
         return LIGHTS | (s.desk.facts.lights << 8)
     }
     if s.desk.row == COLOR_ROW {
-        s.desk.facts.color = (f.color + (if turn > 0 { 1 } else { 7 })) % 8
+        s.desk.facts.color = (f.color + (if turn > 0 { 1 } else { ALL_COLORS })) % (ALL_COLORS + 1)
         return COLOR | (s.desk.facts.color << 8)
     }
     REST
@@ -257,10 +261,12 @@ fn Shell.draw_settings(s: Shell, now: u32, t: f32, mut st: stage.Stage) {
         if i == LIGHTS_ROW { steps(mut st, y, f.lights, 3, on) }
         if i == WIFI_ROW { s.draw_wifi_row(568.0, y + 45.0, ink, mut st) }
         if i == BLUE_ROW { s.draw_blue_row(568.0, y + 45.0, ink, mut st) }
-        if i == COLOR_ROW { for c in 0u32..8 {
-            let x = 357.0 + c.to_f32() * 28.0
-            if c == f.color { st.block(x - 14.0, y + 19.0, 28.0, 28.0, stage.with(ink)) }
-            st.block(x - 9.0, y + 24.0, 18.0, 18.0, stage.with(LAMP_INKS + c))
+        if i == COLOR_ROW { for c in 0u32..ALL_COLORS + 1 {
+            let x = 356.0 + c.to_f32() * 25.0
+            if c == f.color { st.block(x - 13.0, y + 20.0, 26.0, 26.0, stage.with(ink)) }
+            if c < ALL_COLORS { st.block(x - 8.0, y + 25.0, 16.0, 16.0, stage.with(LAMP_INKS + c)) }
+            // All of them: red, yellow, green and blue in one.
+            else { for i in 0u32..4 { st.block(x - 8.0 + (i % 2).to_f32() * 8.0, y + 25.0 + (i / 2).to_f32() * 8.0, 8.0, 8.0, stage.with(LAMP_INKS + [4u32, 3, 2, 1][i.to_u64()])) } }
         } }
         if i == NEWS_ROW { words_to(mut st, face.MONO, 568.0, y + 42.0, 22.0, f.version, stage.with(ink)) }
     }
