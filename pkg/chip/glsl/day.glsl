@@ -10,8 +10,9 @@ uniform mediump vec4 haze;
 uniform mediump vec4 glows;
 uniform mediump float stays;
 uniform highp vec2 ground;
-// Where the band of a gust is along the wind, 1 over how wide it is, and how strong.
-uniform highp vec3 blow;
+// The large spots and the wind round the eye, from air.frag.glsl: which place of the field its middle is, and 1 over its side.
+uniform highp sampler2D air;
+uniform highp vec3 airy;
 uniform highp vec4 sparks[6];
 uniform mediump sampler2D light9;
 uniform highp sampler2DShadow dark;
@@ -21,13 +22,18 @@ mediump vec3 film(mediump vec3 x) {
   x = min(x, 25.0);
   return (x * (4.4 * x + 0.36)) / (x * (4.4 * x + 1.45) + 0.07);
 }
-// How much of the sun or the lamp comes to a place, before the surface turns away from it.
-mediump float lit(highp vec3 w) {
 #ifdef SUN
-  highp vec3 a = (shade * vec4(w, 1.0)).xyz * 0.5 + 0.5, b = (rest * vec4(w, 1.0)).xyz * 0.5 + 0.5;
+// How much of the sun comes to a place, by its places in the two pictures of the shadow.
+mediump float lit_at(highp vec3 a, highp vec3 b) {
   highp vec2 c = abs(a.xy - 0.5), d = abs(b.xy - 0.5);
   mediump float s = max(c.x, c.y) > 0.49 ? 1.0 : textureLod(dark, a, 0.0);
   return max(d.x, d.y) > 0.49 ? s : s * textureLod(still, b, 0.0);
+}
+#endif
+// How much of the sun or the lamp comes to a place, before the surface turns away from it.
+mediump float lit(highp vec3 w) {
+#ifdef SUN
+  return lit_at((shade * vec4(w, 1.0)).xyz * 0.5 + 0.5, (rest * vec4(w, 1.0)).xyz * 0.5 + 0.5);
 #else
   highp vec3 to = lamp - w;
   highp float far = length(to);
@@ -67,14 +73,5 @@ mediump vec3 near_by(highp vec3 w) {
   }
   return sum;
 }
-// Large soft spots, so that no field is one flat color.
-mediump float spots(highp vec2 p) {
-  return 0.5 + 0.25 * sin(p.x * 0.83 + 1.7 * sin(p.y * 0.61)) + 0.25 * sin(p.y * 1.13 + 1.3 * sin(p.x * 0.47 + 2.0));
-}
-// The wind at a place: long waves that run over the field. pkg/scene/day.blood has the same for the rules.
-mediump float gust(highp vec2 p, highp vec2 way, highp float time) {
-  highp float a = dot(p, way), b = dot(p, vec2(-way.y, way.x));
-  highp float off = (a - blow.x) * blow.y;
-  off *= off;
-  return 0.55 + 0.45 * sin(a * 0.55 - time * 2.1 + 1.4 * sin(b * 0.31 + time * 0.4)) + 0.18 * sin(a * 2.3 - time * 5.3 + b) + blow.z / (1.0 + off * off);
-}
+// The large spots of the field at a place of it, and the wind there.
+mediump vec2 aired(highp vec2 p) { return textureLod(air, (p - airy.xy) * airy.z + 0.5, 0.0).xy; }

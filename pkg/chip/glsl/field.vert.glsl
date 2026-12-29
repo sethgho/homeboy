@@ -37,7 +37,8 @@ void main() {
   highp vec2 flat_ = look.xz / max(length(look.xz), 0.001);
   // The wide side turns to the eye, but not all of the way.
   highp vec2 side = normalize(vec2(-flat_.y, flat_.x) + part.zw * 0.6);
-  highp float storm = length(wind.xy), g = storm > 0.001 ? gust(w.xz, wind.xy / storm, wind.z) : 0.0;
+  highp vec2 blown = textureLod(air, (p - airy.xy) * airy.z + 0.5, 0.0).xy;
+  highp float storm = length(wind.xy), g = blown.y;
   highp vec2 bend = part.zw * 0.38 + lies * 0.75 + wind.xy * (g * 0.8);
   bend *= min(1.0, 0.92 / max(length(bend), 0.001));
   highp float up = part.y, wide = much.w * (0.7 + 0.6 * own.x) / near * (0.4 + 0.6 * grows);
@@ -51,7 +52,7 @@ void main() {
   mediump vec3 l = look / far, to = goes(w);
   mediump float s = lit(w + vec3(0.0, tall * 0.6, 0.0));
   mediump vec4 sky = textureLod(light9, w.xz * ground, 0.0);
-  mediump float tint = 0.7 + 0.34 * own.y + 0.34 * spots(p);
+  mediump float tint = 0.7 + 0.34 * own.y + 0.34 * blown.x;
   // The foot of a high blade is in the shade of the others, and a short one is all tip.
   mediump float deep = clamp(tall * 6.0, 0.0, 1.0), end = blooms ? 1.0 : mix(1.0 - 0.45 * deep, 1.0, part.y);
   mediump vec3 c = blooms ? bloom.rgb * (0.7 + 0.5 * own.x) : mix(root.rgb, tip.rgb, end) * tint;

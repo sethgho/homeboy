@@ -15,10 +15,13 @@ const STOOD: u64 = 1024
 /// The shadow of what stands has so many dots on a side.
 const SPAN: i32 = 1024
 const LEVELS: u64 = 6
+/// The picture of the large spots and the wind: its dots on a side, and how many metres of the field one has. So it goes past the last blades.
+const AIR: i32 = 192
+const AIR_STEP: f32 = 0.5
 
 /// A program that draws a field or its ground.
-@derive(Copy) struct Grass { one: Skill, corner: i32, much: i32, wind: i32, kinds: i32, cells: i32, blow: i32 }
-const NO_GRASS: Grass = Grass { one: NO_SKILL, corner: -1, much: -1, wind: -1, kinds: -1, cells: -1, blow: -1 }
+@derive(Copy) struct Grass { one: Skill, corner: i32, much: i32, wind: i32, kinds: i32, cells: i32, airy: i32 }
+const NO_GRASS: Grass = Grass { one: NO_SKILL, corner: -1, much: -1, wind: -1, kinds: -1, cells: -1, airy: -1 }
 
 /// The first steps of the programs with the lamp, and of those with the sun.
 const LIGHTS: [str; 2] = ["", "#define SUN\n"]
@@ -34,6 +37,8 @@ struct Day {
     bit_list: u32, bit_points: [u32; 3], bit_out: Vec<f32>,
     /// The shadow of what stands, for which sun it was made, and which things are in it.
     still: u32, still_frame: u32, still_index: u32, still_for: [u32; 10], stands: Vec<u64>,
+    /// The large spots of the field and the wind, made new for each picture, and the place of the field that its middle has.
+    air: u32, air_frame: u32, blows: Grass, blow: i32, air_at: [f32; 2],
     /// How many blades the last picture had.
     drawn: u32,
     /// How many of the blades that it wanted, from 0 to 1.
@@ -41,7 +46,7 @@ struct Day {
 }
 
 fn no_day() -> Day {
-    Day { blades: [NO_GRASS; 2], earth: [NO_GRASS; 2], bits: [NO_SKILL; 2], sky: NO_SKILL, sky_top: -1, sky_disc: -1, sky_turned: -1, bright: false, tried: 0, number: 0, maps: [0; 3], now: 0, before: [scene.Mown.new(false); 2], grain: 0, wide: 0, deep: 0, levels: [], high: [], list: 0, tiles: [0; 3], turn: 0, out: [], groups: [0; 12], bit_list: 0, bit_points: [0; 3], bit_out: [], still: 0, still_frame: 0, still_index: 0, still_for: [0; 10], stands: [], drawn: 0, share: 1.0 }
+    Day { blades: [NO_GRASS; 2], earth: [NO_GRASS; 2], bits: [NO_SKILL; 2], sky: NO_SKILL, sky_top: -1, sky_disc: -1, sky_turned: -1, bright: false, tried: 0, number: 0, maps: [0; 3], now: 0, before: [scene.Mown.new(false); 2], grain: 0, wide: 0, deep: 0, levels: [], high: [], list: 0, tiles: [0; 3], turn: 0, out: [], groups: [0; 12], bit_list: 0, bit_points: [0; 3], bit_out: [], air: 0, air_frame: 0, blows: NO_GRASS, blow: -1, air_at: [0.0; 2], still: 0, still_frame: 0, still_index: 0, still_for: [0; 10], stands: [], drawn: 0, share: 1.0 }
 }
 
 /// True the first time that one asks for these programs.
@@ -154,8 +159,11 @@ fn send_floats(buffer: u32, all: Vec<f32>) needs { Gl } {
 
 fn grass(mut made: Made, steps: str, points: str, dots: str) -> Grass needs { Gl, Memory, std.sys.Stdio } {
     let one = skill(mut made, steps, "$DAY$points", "precision mediump float;\n$DAY$dots")
+    grass_of(one)
+}
+fn grass_of(one: Skill) -> Grass needs { Gl } {
     if one.program == 0 { return NO_GRASS }
-    Grass { one, corner: Gl.place(one.program, c"corner"), much: Gl.place(one.program, c"much"), wind: Gl.place(one.program, c"wind"), kinds: Gl.place(one.program, c"kinds"), cells: Gl.place(one.program, c"cells"), blow: Gl.place(one.program, c"blow") }
+    Grass { one, corner: Gl.place(one.program, c"corner"), much: Gl.place(one.program, c"much"), wind: Gl.place(one.program, c"wind"), kinds: Gl.place(one.program, c"kinds"), cells: Gl.place(one.program, c"cells"), airy: Gl.place(one.program, c"airy") }
 }
 
 /// A number from 0 to 255 that looks like chance.
@@ -388,6 +396,46 @@ fn Day.choose(mut d: Day, f: scene.Field, m: Moment, reach: f32) {
     }
 }
 
+/// Which place of the field the middle of that picture has: the eye, but by whole dots, so that nothing crawls.
+fn middle_of_air(x: f32, z: f32) -> [f32; 2] { [std.f32.floor(x / AIR_STEP) * AIR_STEP, std.f32.floor(z / AIR_STEP) * AIR_STEP] }
+
+/// Draws the large spots of the field and the wind of this picture.
+fn Chip.draw_wind(mut c: Chip, f: scene.Field, m: Moment) needs { Gl, Memory, std.sys.Stdio } {
+    if c.day.first(8) {
+        c.day.blows = grass_of(skill(mut c.made, "", ENLARGE_VERT, AIR_FRAG))
+        c.day.blow = Gl.place(c.day.blows.one.program, c"blow")
+        Gl.unit(0x84c0 + 9)
+        c.day.air = picture(0x0de1, false, false, false)
+        Gl.picture(0x0de1, 0, 0x822f, AIR, AIR, 0, 0x8227, 0x140b, .None)
+        let one = [0u32]
+        Gl.frames(1, mut one)
+        c.day.air_frame = one[0]
+        Gl.bind_frame(0x8d40, one[0])
+        Gl.frame_picture(0x8d40, 0x8ce0, 0x0de1, c.day.air, 0)
+    }
+    let g = c.day.blows
+    if g.one.program == 0 { return }
+    let corner = flipped(f.corner)
+    c.day.air_at = middle_of_air(m.eye.x - corner.x, corner.z - m.eye.z)
+    let (wx, wz) = (f.wind.x, -f.wind.z)
+    let storm = std.f32.max(std.f32.sqrt(wx * wx + wz * wz), 0.001)
+    Gl.bind_frame(0x8d40, c.day.air_frame)
+    Gl.area(0, 0, AIR, AIR)
+    Gl.clear(0x4000)
+    Gl.off(0x0b71)
+    Gl.off(0x0b44)
+    Gl.use_program(g.one.program)
+    Gl.set_two(g.one.cone, 1.0, 1.0)
+    Gl.set_fours(g.corner, 1, [corner.x, corner.y, corner.z, f.step])
+    Gl.set_fours(g.wind, 1, [wx, wz, f.time, f.tall])
+    Gl.set_threes(g.airy, 1, [c.day.air_at[0], c.day.air_at[1], AIR.to_f32() * AIR_STEP])
+    Gl.set_threes(c.day.blow, 1, [(f.gust.x * f.wind.x + f.gust.z * f.wind.z) / storm, 1.0 / std.f32.max(f.gust_wide, 0.1), f.gust_much])
+    Gl.bind_list(0)
+    Gl.draw_plain(4, 0, 3)
+    Gl.on(0x0b71)
+    Gl.on(0x0b44)
+}
+
 fn Chip.draw_field(mut c: Chip, s: scene.Scene, m: Moment, k: u64) needs { Gl, Memory, std.sys.Stdio } {
     if c.day.list == 0 { c.make_field() }
     if c.day.first(1) {
@@ -410,9 +458,8 @@ fn Chip.draw_field(mut c: Chip, s: scene.Scene, m: Moment, k: u64) needs { Gl, M
         }
     }
     let (wx, wz) = (f.wind.x, -f.wind.z)
-    let storm = std.f32.max(std.f32.sqrt(wx * wx + wz * wz), 0.001)
-    let blow = [(f.gust.x * f.wind.x + f.gust.z * f.wind.z) / storm, 1.0 / std.f32.max(f.gust_wide, 0.1), f.gust_much]
-    for (unit, id) in [(7u32, c.day.maps[c.day.now]), (8, c.day.grain)] { Gl.unit(0x84c0 + unit); Gl.bind_picture(0x0de1, id) }
+    let airy = [c.day.air_at[0], c.day.air_at[1], 1.0 / (AIR.to_f32() * AIR_STEP)]
+    for (unit, id) in [(7u32, c.day.maps[c.day.now]), (8, c.day.grain), (9, c.day.air)] { Gl.unit(0x84c0 + unit); Gl.bind_picture(0x0de1, id) }
     let g = c.day.blades[k]
     if c.day.out.len() > 0 && g.one.program != 0 {
         c.ready(g.one, s, m)
@@ -420,7 +467,7 @@ fn Chip.draw_field(mut c: Chip, s: scene.Scene, m: Moment, k: u64) needs { Gl, M
         Gl.set_fours(g.much, 1, [side * side * c.day.share, FEWER, reach, f.blade / std.f32.sqrt(c.day.share)])
         Gl.set_fours(g.wind, 1, [wx, wz, f.time, f.tall])
         Gl.set_fours(g.kinds, 24, kinds)
-        Gl.set_threes(g.blow, 1, blow)
+        Gl.set_threes(g.airy, 1, airy)
         Gl.bind_list(c.day.list)
         send_floats(c.day.tiles[c.day.turn], c.day.out)
         let from: u64 = 0
@@ -439,7 +486,7 @@ fn Chip.draw_field(mut c: Chip, s: scene.Scene, m: Moment, k: u64) needs { Gl, M
     Gl.set_two(e.cells, f.wide.to_f32(), f.deep.to_f32())
     Gl.set_fours(e.wind, 1, [wx, wz, f.time, f.tall])
     Gl.set_fours(e.kinds, 24, kinds)
-    Gl.set_threes(e.blow, 1, blow)
+    Gl.set_threes(e.airy, 1, airy)
     Gl.bind_list(0)
     Gl.draw_plain(5, 0, 4)
 }

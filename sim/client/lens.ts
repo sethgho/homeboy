@@ -50,6 +50,8 @@ export class Lens {
     const gl = canvas.getContext("webgl2", { alpha: false, antialias: true, depth: true, stencil: false, preserveDrawingBuffer: true, powerPreference: "high-performance" });
     if (gl === null) throw new Error("this browser has no WebGL 2");
     if (gl.getExtension("WEBGL_compressed_texture_astc") === null) throw new Error("this browser cannot read the surfaces of the pack (ASTC)");
+    // The wind over a field is a picture of half numbers, and one of the two lets a program draw into it.
+    if (gl.getExtension("EXT_color_buffer_half_float") === null && gl.getExtension("EXT_color_buffer_float") === null) console.warn("this browser cannot draw the wind of a field");
     const lens = new Lens(canvas, gl, player);
     try { await lens.begin(code, pack, art); } catch (error) { lens.close(); throw error; }
     return lens;
