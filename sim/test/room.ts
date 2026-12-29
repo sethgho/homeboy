@@ -17,16 +17,17 @@ function browserProgram(): string {
 export class Room {
   private constructor(readonly page: Page, private readonly end: () => Promise<void>) {}
 
-  static async open(): Promise<Room> {
+  /** `games` are those of the page, and `last` is the title of the last one on the second handheld, or of the only one on the first. */
+  static async open(games = ["catch", "maze"], who = 2, last = "MAZE"): Promise<Room> {
     const news = { turn: 1, ok: true, ms: 0, text: "" };
-    const server = Bun.serve({ port: 0, hostname: "127.0.0.1", idleTimeout: 60, fetch: makeApp({ last: () => news, listen: () => () => undefined }, ["catch", "maze"]).fetch });
-    const browser = await chromium.launch({ executablePath: browserProgram() });
+    const server = Bun.serve({ port: 0, hostname: "127.0.0.1", idleTimeout: 60, fetch: makeApp({ last: () => news, listen: () => () => undefined }, games).fetch });
+    const browser = await chromium.launch({ executablePath: browserProgram(), args: ["--enable-unsafe-swiftshader"] });
     const page = await browser.newPage({ viewport: { width: 1000, height: 560 } });
     page.on("pageerror", (error) => { throw error; });
     await page.addInitScript(() => { Element.prototype.setPointerCapture = () => undefined; });
     await page.goto(`http://127.0.0.1:${server.port}/`);
     const room = new Room(page, async () => { await browser.close(); await server.stop(true); });
-    await room.until(2, "shelf", "MAZE");
+    await room.until(who, "shelf", last);
     return room;
   }
 

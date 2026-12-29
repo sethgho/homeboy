@@ -127,9 +127,15 @@ True dust, more figures or more faces, mirrors on all surfaces, and more smoke. 
 - `cost` has only the time of the processor. The chip works on beside it.
 - `film time:60` on the handheld says how long the chip needs for a picture. The server can judge the look, and never the time.
 
+## In the simulator
+
+- The page draws a scene with the same engine: `host/lens` is `pkg/chip` for a page, and `sim/client/gl.ts` gives it the calls of OpenGL ES on WebGL 2. A change in `pkg/chip` is a change there too.
+- The page takes the pack from `~/.local/state/homeboy-chip/packs` by the sum in `pack.sum`. When it is not there, or the browser cannot read ASTC, the game runs with its flat things only, and the line under the handheld says why.
+- Judge the look there, and never the time: the page has the chip of your computer.
+- `bin/game check` plays a game as a film with random buttons (`bin/film-check CART`).
+
 ## What is not built
 
-- The simulator does not show a scene, so `bin/build` leaves a cart with `cart_scene` out. `bin/game check` plays it as a film with random buttons (`bin/film-check CART`).
 - A check that counts faces, draws, figures and layers against the limits above.
 
 ## What is not proven

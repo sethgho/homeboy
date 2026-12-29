@@ -1,0 +1,7 @@
+Package {
+    name: "lens"
+    version: "0.1.0"
+    caps: [.Stdio]
+    deps: [Dep { name: "stage" }, Dep { name: "scene" }, Dep { name: "chip", allow_ffi: true, caps: [.Stdio] }, Dep { name: "sound" }]
+    ffi: Ffi { symbols: ["lens_*"], common: Link { ld_flags: ["--allow-undefined"] } }
+}

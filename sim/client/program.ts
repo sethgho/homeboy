@@ -14,6 +14,7 @@ const PairCalls = z.object({ cart_moving: Call, cart_seats: Call, cart_pair: Cal
 export const CartCalls = PairCalls.partial().extend({
   cart_size: Call, cart_start: Call, cart_frame: Call.optional(), cart_show: Call.optional(),
   cart_art_size: Call.optional(), cart_art: Call.optional(), cart_begin: Call.optional(), cart_sticks: Call.optional(), cart_aims: Call.optional(), cart_mix: Call.optional(), cart_step: Call.optional(),
+  cart_scene: Call.optional(), cart_view: Call.optional(), cart_build: Call.optional(), cart_hear: Call.optional(),
   cart_sound: Call.optional(), cart_load: Call.optional(), cart_keep: Call.optional(),
 });
 

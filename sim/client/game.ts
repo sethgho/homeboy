@@ -1,12 +1,15 @@
 /** One running cart, with no page: the handheld and the checks use it. */
 import type { z } from "zod";
 import { Glass } from "./glass";
+import { isForChip, type Lens, type Player } from "./lens";
 import { CartCalls, pairOf, Program } from "./program";
 
 const SMALL = 256 * 192;
 export const KEPT = 64;
 /** On the handheld this number moves a little around 400, because the sound has its own clock. */
 export const SAMPLES = 400;
+/** The same time in frames of the new sound. */
+const FRAMES = SAMPLES * 2;
 
 /** The right stick in the pad, as `with_aim` in pkg/pixels does it for a game for two. */
 export function withAim(pad: number, [, , right, below]: Sticks): number {
@@ -33,6 +36,9 @@ type Places = {
 export class Game {
   private picture = 0;
   private readonly pair: ReturnType<typeof pairOf>;
+  private lens: Lens | undefined;
+  /** What happened in the last step, for the sound. */
+  private news = 0;
 
   private constructor(private readonly program: Program<z.infer<typeof CartCalls>>, readonly glass: Glass, readonly size: number, private readonly at: Places, private readonly art: Uint8Array, private readonly seats: Seats) {
     this.pair = pairOf(program.calls);
@@ -60,11 +66,27 @@ export class Game {
     return game;
   }
 
+  /** True when the graphics chip draws this game. Without a lens only its flat things are there. */
+  get forChip(): boolean { return isForChip(this.program.calls); }
+
+  /** Gives the game its graphics chip. */
+  async wear(make: (art: Uint8Array, player: Player) => Promise<Lens>): Promise<void> {
+    const { state, stage } = this.at;
+    this.lens = await make(this.art, { program: this.program, state, stage, side: this.seats.side });
+  }
+
+  /** The picture for a page. */
+  get canvas(): OffscreenCanvas { return this.lens?.canvas ?? this.glass.canvas; }
+  /** All its dots. */
+  get dots(): Uint8Array<ArrayBuffer> { return this.lens?.picture ?? this.glass.picture; }
+
+  close(): void { this.lens?.close(); this.lens = undefined; }
+
   /** True when the cart is a game for two. */
   get forTwo(): boolean { return this.pair !== undefined; }
 
-  /** One picture of the game, on its glass. `other` is the pad of the second player in a game for two. */
-  frame(pad: number, other = 0, sticks = MIDDLE): void {
+  /** One step of the game and its picture. `other` is the pad of the second player in a game for two. With `seen` false the graphics chip draws nothing, because the next step comes at once. */
+  frame(pad: number, other = 0, sticks = MIDDLE, seen = true): void {
     const { calls } = this.program;
     const { state, stage, dots } = this.at;
     this.picture += 1;
@@ -77,9 +99,12 @@ export class Game {
       calls.cart_sticks?.(state, ...sticks);
       calls.cart_step?.(state, pad);
     } else this.pair.cart_pair(state, calls.cart_aims?.() ? withAim(pad, sticks) : pad, other);
+    this.news = calls.cart_news?.(state) ?? 0;
+    // A game with 30 pictures in a second has two steps for each.
+    if (this.lens !== undefined && (!seen || this.picture % this.lens.beats !== 0)) return;
     this.glass.clear(this.program, stage);
     if (this.pair === undefined) calls.cart_show?.(state, stage); else this.pair.cart_look(state, this.seats.side, stage);
-    this.glass.show(this.program, stage, this.art);
+    if (this.lens !== undefined) this.lens.draw(); else this.glass.show(this.program, stage, this.art);
   }
 
   /** The part of the state of a game for two that changes, as it is now. */
@@ -87,6 +112,9 @@ export class Game {
 
   /** Goes back to what `moving` gave. */
   goBack(moving: Uint8Array): void { this.program.bytes(this.at.state, moving.length).set(moving); }
+
+  /** The sound of a game that says what it hears, in two channels, 48000 frames in a second. The other games have `sound`. */
+  hear(): Int16Array<ArrayBuffer> | undefined { return this.lens?.hear(this.news, FRAMES); }
 
   sound(): Int16Array<ArrayBuffer> | undefined {
     const { calls } = this.program;

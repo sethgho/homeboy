@@ -55,13 +55,10 @@ check() {
   [ -d "$cart" ] || { echo "no game $title in carts/$([ ! -d "samples/$name" ] || echo ": it is a sample of the system, and nobody changes it here")" >&2; exit 1; }
   bin/space
   bin/build "$name" > "build/log/build-$name" 2>&1 || { cat "build/log/build-$name"; exit 1; }
-  # What the graphics chip draws is not in the simulator, so a film plays it.
+  # The checks have no page, so a film shows what the graphics chip draws.
   if grep -q '"cart_scene"\|"cart_view"' "$cart"/*.blood; then bin/film-check "$name" > "build/log/chip-$name" 2>&1 || { cat "build/log/chip-$name"; exit 1; }; fi
-  # A game for one that the chip draws has nothing there at all.
-  if ! grep -q '"cart_scene"' "$cart"/*.blood; then
-    [ -e build/glass.wasm ] || bin/build glass > /dev/null
-    bun test --timeout 60000 -t "^$name.cart runs" sim/test/carts.test.ts > "build/log/play-$name" 2>&1 || { cat "build/log/play-$name"; exit 1; }
-  fi
+  [ -e build/glass.wasm ] || bin/build glass > /dev/null
+  bun test --timeout 60000 -t "^$name.cart runs" sim/test/carts.test.ts > "build/log/play-$name" 2>&1 || { cat "build/log/play-$name"; exit 1; }
   # Two handhelds must stay the same.
   if grep -q '"cart_pair"' "$cart"/*.blood; then bin/twice "$name" > "build/log/twice-$name" 2>&1 || { cat "build/log/twice-$name"; exit 1; }; fi
   if ls "$cart"/*_tests.blood > /dev/null 2>&1; then (cd "build/own/$name" && blood test "$name") > "build/log/test-$name" 2>&1 || { cat "build/log/test-$name"; exit 1; }; fi

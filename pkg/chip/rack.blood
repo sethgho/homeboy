@@ -82,7 +82,7 @@ fn bake_front(form: u32) -> (u32, u32) needs { Gl, Memory, std.sys.Stdio } {
     for i in 0u64..2 {
         two[i] = picture(0x0de1, false, true, false)
         Gl.how(0x0de1, 0x2801, 0x2703)
-        Gl.picture(0x0de1, 0, 0x8058, wide, high, 0, 0x1908, 0x1401, 0)
+        Gl.picture(0x0de1, 0, 0x8058, wide, high, 0, 0x1908, 0x1401, .None)
     }
     let frame = [0u32]
     Gl.frames(1, mut frame)

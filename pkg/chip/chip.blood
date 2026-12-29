@@ -241,7 +241,7 @@ pub fn Chip.open(move bytes: Vec<u8>, own: bool, looks: i32) -> Chip needs { Gl,
     c.dark = picture(0x0de1, false, false, false)
     Gl.how(0x0de1, 0x884c, 0x884e)
     Gl.how(0x0de1, 0x884d, 0x0203)
-    Gl.picture(0x0de1, 0, 0x81a5, SHADE, SHADE, 0, 0x1902, 0x1403, 0)
+    Gl.picture(0x0de1, 0, 0x81a5, SHADE, SHADE, 0, 0x1902, 0x1403, .None)
     let frame = [0u32]
     Gl.frames(1, mut frame)
     c.dark_frame = frame[0]
@@ -251,7 +251,7 @@ pub fn Chip.open(move bytes: Vec<u8>, own: bool, looks: i32) -> Chip needs { Gl,
     if Gl.frame_state(0x8d40) != 0x8cd5 { say("no place for the shadow"); return c }
     Gl.bind_frame(0x8d40, 0)
     c.tiny = picture(0x0de1, true, false, false)
-    Gl.picture(0x0de1, 0, 0x8058, 4, 4, 0, 0x1908, 0x1401, 0)
+    Gl.picture(0x0de1, 0, 0x8058, 4, 4, 0, 0x1908, 0x1401, .None)
     if map.size == 0 {
         c.rooms = make_rooms()
         if !c.rooms.whole() { return c }
@@ -575,7 +575,7 @@ pub fn Chip.own_picture(mut c: Chip, surface: u32, wide: i32, high: i32) needs {
     let id = [c.pictures[at]]
     Gl.drop_pictures(1, id)
     c.pictures[at] = picture(0x0de1, false, true, false)
-    Gl.picture(0x0de1, 0, 0x8c43, wide, high, 0, 0x1908, 0x1401, 0)
+    Gl.picture(0x0de1, 0, 0x8c43, wide, high, 0, 0x1908, 0x1401, .None)
     Gl.levels(0x0de1)
 }
 
