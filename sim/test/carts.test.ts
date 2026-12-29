@@ -26,7 +26,9 @@ for (const name of readdirSync(folder).filter((file) => file.endsWith(".cart")))
       if (i % 20 === 0) pictures.add(Bun.hash(game.glass.picture));
       game.sound();
     }
-    expect(pictures.size).toBeGreaterThan(5);
+    // Of a game for two that the graphics chip draws there are only the words and bars here. bin/film-check has its pictures.
+    const chip = WebAssembly.Module.exports(new WebAssembly.Module(cart.code)).some(({ name }) => name === "cart_view");
+    expect(pictures.size).toBeGreaterThan(chip ? 1 : 5);
     const kept = game.keep();
     if (kept !== undefined) expect((await Game.load(cart.code, 1, kept, await Glass.load(glassCode))).keep()).toEqual(kept);
   });
