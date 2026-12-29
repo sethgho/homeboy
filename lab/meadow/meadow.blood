@@ -31,6 +31,8 @@ fn chance(mut g: Game) -> f32 { g.dice = g.dice.wrapping_mul(1664525).wrapping_a
         let path = std.f32.abs(a - 38.0 - 3.0 * std.f32.sin(b * 0.17))
         g.cells[z * WIDE + x] = if path < 0.9 { scene.cell((chance(mut g) * 30.0).to_u32(), 3, 0) } else { scene.cell(height.to_u32(), kind, 0) }
     } }
+    // A line of fire, and ash with embers behind it.
+    for z in 160u64..260 { for x in 330u64..352 { if x > 340 || chance(mut g) < 0.12 { g.cells[z * WIDE + x] = scene.cell(if x > 340 { 90 + (chance(mut g) * 60.0).to_u32() } else { 0 }, 4, 0) } else { g.cells[z * WIDE + x] = scene.cell(0, 3, 0) } } }
     // Some rows are cut already.
     for row in 0u32..9 { for x in 0..240 { cut(mut g, 8.0 + x.to_f32() * STEP, 5.0 + row.to_f32(), if row & 1 == 0 { 1.0 } else { -1.0 }) } }
     g.told = scene.Part { x: 0, z: 0, wide: 0, deep: 0 }
@@ -91,14 +93,14 @@ fn cut(mut g: Game, x: f32, z: f32, way: f32) {
     for i in 0u64..16 { points[i] = scene.Point { color: if g.leaves & 64 != 0 { v(0.02, 0.03, 0.05) } else { v(0.34, 0.42, 0.52) }, x: 0.0, y: 0.0, high: 3.2, open: 1.0 } }
 }
 
-const GREEN: scene.Kind = scene.Kind { root: stage.Vec3 { x: 0.045, y: 0.05, z: 0.018 }, tip: stage.Vec3 { x: 0.20, y: 0.30, z: 0.045 }, bloom: stage.Vec3 { x: 0.55, y: 0.44, z: 0.2 }, blooms: 0.03 }
+const GREEN: scene.Kind = scene.Kind { root: stage.Vec3 { x: 0.045, y: 0.05, z: 0.018 }, tip: stage.Vec3 { x: 0.20, y: 0.30, z: 0.045 }, bloom: stage.Vec3 { x: 0.55, y: 0.44, z: 0.2 }, blooms: 0.03, glows: 0.0 }
 
 @export("cart_scene") pub fn cart_scene(g: Game, mut s: scene.Scene) {
     s.house = 1 + (g.leaves & 64)
     s.far = 90.0
     s.haze = v(0.86, 0.66, 0.44)
     let look = v(std.f32.sin(g.turn), 0.0, std.f32.cos(g.turn))
-    s.eye = stage.Place.at(g.x - look.x * g.back, -g.high, g.z - look.z * g.back).turn(g.turn).nod(-0.12)
+    s.eye = stage.Place.at(g.x - look.x * g.back, -g.high, g.z - look.z * g.back).turn(g.turn).nod(if g.high > 8.0 { -0.55 } else { -0.12 })
     let (sin, cos) = std.f32.sin_cos(g.sun_high)
     let to = v(-std.f32.sin(g.sun_turn) * cos, sin, -std.f32.cos(g.sun_turn) * cos)
     if g.leaves & 2 == 0 {
@@ -114,12 +116,16 @@ const GREEN: scene.Kind = scene.Kind { root: stage.Vec3 { x: 0.045, y: 0.05, z: 
     if g.leaves & 1 == 0 {
         let f = scene.Field { number: 1, wide: 512, deep: 512, step: STEP, corner: v(0.0, 0.0, 0.0), tall: 0.75, wind: v(0.35, 0.0, 0.2), time: g.time, through: 0.8, ..scene.NO_FIELD }
         f.kinds[0] = GREEN
-        f.kinds[1] = scene.Kind { root: v(0.08, 0.06, 0.02), tip: v(0.42, 0.33, 0.12), bloom: v(0.6, 0.5, 0.25), blooms: 0.15 }
+        f.kinds[1] = scene.Kind { root: v(0.08, 0.06, 0.02), tip: v(0.42, 0.33, 0.12), bloom: v(0.6, 0.5, 0.25), blooms: 0.15, glows: 0.0 }
         f.kinds[2] = scene.Kind { bloom: v(0.75, 0.16, 0.05), blooms: 0.10, ..GREEN }
-        f.kinds[3] = scene.Kind { root: v(0.16, 0.11, 0.07), tip: v(0.2, 0.2, 0.06), bloom: v(0.0, 0.0, 0.0), blooms: 0.0 }
+        f.kinds[3] = scene.Kind { root: v(0.16, 0.11, 0.07), tip: v(0.2, 0.2, 0.06), ..scene.NO_KIND }
+        f.kinds[4] = scene.Kind { root: v(0.06, 0.03, 0.02), tip: v(0.9, 0.22, 0.03), glows: 5.0, ..scene.NO_KIND }
+        f.gust = v((g.time * 0.08 - std.f32.floor(g.time * 0.08)) * 90.0, 0.0, 0.0)
+        f.gust_much = 1.6
         s.field = f
     }
     s.put(MOWER, stage.Place.at(g.x, 0.0, g.z).turn(g.way * 1.5708))
+    if g.leaves & 64 != 0 { s.put_spark(scene.Spark { at: v(41.0, -0.6, 26.0), far: 7.0, color: v(3.0, 1.1, 0.3) }) }
     if g.leaves & 32 == 0 {
         for (what, x, z, turn) in [(WALL, 20.0f32, 34.0f32, 0.3f32), (WALL, 27.5, 36.0, -0.1), (PILLAR, 14.0, 26.0, 0.2), (PILLAR, 30.0, 24.0, 0.9), (PILLAR, 44.0, 30.0, 0.4), (SLAB, 23.0, 25.0, 0.5), (SLAB, 34.0, 40.0, 2.0), (PANEL, 40.0, 20.0, 0.4), (PANEL, 44.0, 20.5, 0.4), (PANEL, 48.0, 21.0, 0.4), (WALL, 10.0, 48.0, 1.2), (PILLAR, 36.0, 52.0, 0.1), (WALL, 50.0, 45.0, 0.8)] {
             s.put_set(scene.Set { number: what, at: stage.Place.at(x, 0.0, z).turn(turn), light: 1.0, held: scene.STANDS })

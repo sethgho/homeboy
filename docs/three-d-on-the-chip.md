@@ -51,7 +51,7 @@ Sun, sky, a field of real grass, the look of a print, and small things in the ai
     s.sky = scene.Sky { on: true, low: s.haze, top, glow, glows: 0.8, disc: 0.09, bands: 0.0 }
     s.inks = scene.Inks { much: 0.35, dark, middle, light, dots: 0.5 }
     s.field = scene.Field { number: 1, wide: 512, deep: 512, step: 0.125, corner, tall: 0.75, wind, time: g.time, through: 0.8, ..scene.NO_FIELD }
-    s.field.kinds[0] = scene.Kind { root, tip, bloom, blooms: 0.03 }
+    s.field.kinds[0] = scene.Kind { root, tip, bloom, blooms: 0.03, glows: 0.0 }
     s.put_bit(scene.Bit { at, way, wide: 0.008, turn, color, shape: scene.BLADE })
 
 - **The sun (`s.sun`) takes the place of the lamp.** What moves throws a sharp shadow round `near`: 12 metres to each side is 3 cm for one dot. **What stands** gets `held: scene.STANDS` in its set. Its shadow is drawn one time and stays, over `place_wide` metres round `place`, and so do the faces of the house with `casts`. A thing with STANDS comes in when it is first in the list, so put all of them in the first picture. When one is gone, or the sun moved, say another `still`: the host begins again, and that picture is a heavy one. `edge` is the light that runs along a thing against the sun.
@@ -67,8 +67,10 @@ Sun, sky, a field of real grass, the look of a print, and small things in the ai
             m.add(x, z, wide, deep)
         }
 
-  `m.all` is there at the start and after another `s.field.number`: then write every cell. A row has `s.field.wide` cells. **`g` may change here, but only to note what the host knows now.** At most 8 parts in a picture, and small ones. Let grass grow some rows in each picture, and not the whole map at once.
+  `m.all` is there at the start and after another `s.field.number`: then write every cell. A row has `s.field.wide` cells. **`g` may change here, but only to note what the host knows now.** At most 16 parts in a picture, and all of them together a few thousand cells: a mower takes about 100. Let grass grow some rows in each picture, and not the whole map at once.
 - **There are never many more than 24,000 blades,** times `thick`. The host spreads them: 800 for a square metre near the eye, fewer and wider farther off, and none beyond 28 metres, where the ground has their color. When the eye looks over much grass, all of them get fewer. `film ... time:60` says how many there are. A low eye with the grass before it needs the most.
+- **The rules can use the wind that one sees:** `s.field.wind_at(x, z)`. `wind` has its way and strength, and `gust`, `gust_wide` and `gust_much` put one band of strong wind where the game wants it.
+- **A kind can glow** (`glows`): fire with high cells, and embers with a height of 0. The two `s.sparks` light the grass, also with the sun on, and a `GLOW` is the lamp itself. All colors, the inks and the haze may change in each picture.
 - **Light goes through the blades** when one looks against the sun: `through`. A low sun before the eye is the best picture of all.
 - **Small things (`s.put_bit`):** 512 of them, solid and in one draw: `scene.BLADE`, `PETAL`, `SEED` and `GLOW`, which has light of its own. `s.puffs` stay for dust and smoke.
 - **At night** the field takes the lamp in its place, with its shadow. A lamp low on a mower lights the blades before it.

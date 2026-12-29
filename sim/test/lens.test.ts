@@ -33,7 +33,10 @@ test.skipIf(game === undefined)("the page draws the scene of a game", async () =
   await room.shot("lens");
   // The flat things alone have some hundred colors.
   expect(await colors()).toBeGreaterThan(5000);
-  expect(await page.locator("#handheld-1 .cost").textContent()).toStartWith("A picture takes");
+  // This line comes after 60 pictures, and a busy computer needs longer for them.
+  const cost = page.locator("#handheld-1 .cost");
+  while ((await cost.textContent()) === "" && Date.now() < end + 10_000) await room.wait(300);
+  expect(await cost.textContent()).toStartWith("A picture takes");
   // The menu comes in front of the scene, and the game goes on behind it.
   await room.press(1, "MENU");
   await room.wait(600);

@@ -16,8 +16,8 @@ const SPAN: i32 = 1024
 const LEVELS: u64 = 6
 
 /// A program that draws a field or its ground.
-@derive(Copy) struct Grass { one: Skill, corner: i32, much: i32, wind: i32, kinds: i32, cells: i32 }
-const NO_GRASS: Grass = Grass { one: NO_SKILL, corner: -1, much: -1, wind: -1, kinds: -1, cells: -1 }
+@derive(Copy) struct Grass { one: Skill, corner: i32, much: i32, wind: i32, kinds: i32, cells: i32, blow: i32 }
+const NO_GRASS: Grass = Grass { one: NO_SKILL, corner: -1, much: -1, wind: -1, kinds: -1, cells: -1, blow: -1 }
 
 struct Day {
     /// Each two times: with the lamp and with the sun.
@@ -142,7 +142,7 @@ fn send_floats(buffer: u32, all: Vec<f32>) needs { Gl } {
 fn grass(steps: str, points: str, dots: str) -> Grass needs { Gl, Memory, std.sys.Stdio } {
     let one = skill(steps, "$DAY$points", "precision mediump float;\n$DAY$dots")
     if one.program == 0 { return NO_GRASS }
-    Grass { one, corner: Gl.place(one.program, c"corner"), much: Gl.place(one.program, c"much"), wind: Gl.place(one.program, c"wind"), kinds: Gl.place(one.program, c"kinds"), cells: Gl.place(one.program, c"cells") }
+    Grass { one, corner: Gl.place(one.program, c"corner"), much: Gl.place(one.program, c"much"), wind: Gl.place(one.program, c"wind"), kinds: Gl.place(one.program, c"kinds"), cells: Gl.place(one.program, c"cells"), blow: Gl.place(one.program, c"blow") }
 }
 
 /// A number from 0 to 255 that looks like chance.
@@ -212,7 +212,7 @@ fn Day.mow(mut d: Day, f: scene.Field, m: scene.Mown, cells: [u16]) needs { Gl }
     if d.wide != wide || d.deep != deep { return }
     if m.all { d.number = f.number }
     let new = scene.Mown.new(false)
-    if m.all { new.add(0, 0, f.wide, f.deep) } else { for k in 0..std.num.min(m.many, 8).to_u64() { if d.inside(m.parts[k]) is .Some(p) { new.add(p.x, p.z, p.wide, p.deep) } } }
+    if m.all { new.add(0, 0, f.wide, f.deep) } else { for k in 0..std.num.min(m.many, 16).to_u64() { if d.inside(m.parts[k]) is .Some(p) { new.add(p.x, p.z, p.wide, p.deep) } } }
     for k in 0..new.many.to_u64() { d.take(new.parts[k], cells) }
     if m.all {
         d.before = [scene.Mown.new(false); 2]
@@ -376,12 +376,14 @@ fn Chip.draw_field(mut c: Chip, s: scene.Scene, m: Moment, k: u64) needs { Gl, M
     let kinds = [0f32; 96]
     for i in 0u64..8 {
         let one = f.kinds[i]
-        for (j, color, more) in [(0u64, one.root, one.blooms), (1, one.tip, f.through), (2, one.bloom, 0.0f32)] {
+        for (j, color, more) in [(0u64, one.root, one.blooms), (1, one.tip, f.through), (2, one.bloom, one.glows)] {
             let at = i * 12 + j * 4
             kinds[at] = color.x; kinds[at + 1] = color.y; kinds[at + 2] = color.z; kinds[at + 3] = more
         }
     }
     let (wx, wz) = (f.wind.x, -f.wind.z)
+    let storm = std.f32.max(std.f32.sqrt(wx * wx + wz * wz), 0.001)
+    let blow = [(f.gust.x * f.wind.x + f.gust.z * f.wind.z) / storm, 1.0 / std.f32.max(f.gust_wide, 0.1), f.gust_much]
     for (unit, id) in [(7u32, c.day.maps[c.day.now]), (8, c.day.grain)] { Gl.unit(0x84c0 + unit); Gl.bind_picture(0x0de1, id) }
     let g = c.day.blades[k]
     if c.day.out.len() > 0 && g.one.program != 0 {
@@ -390,6 +392,7 @@ fn Chip.draw_field(mut c: Chip, s: scene.Scene, m: Moment, k: u64) needs { Gl, M
         Gl.set_fours(g.much, 1, [side * side * c.day.share, FEWER, reach, f.blade / std.f32.sqrt(c.day.share)])
         Gl.set_fours(g.wind, 1, [wx, wz, f.time, f.tall])
         Gl.set_fours(g.kinds, 24, kinds)
+        Gl.set_threes(g.blow, 1, blow)
         c.day.turn = (c.day.turn + 1) % 3
         Gl.bind_list(c.day.list)
         send_floats(c.day.tiles[c.day.turn], c.day.out)
@@ -409,6 +412,7 @@ fn Chip.draw_field(mut c: Chip, s: scene.Scene, m: Moment, k: u64) needs { Gl, M
     Gl.set_two(e.cells, f.wide.to_f32(), f.deep.to_f32())
     Gl.set_fours(e.wind, 1, [wx, wz, f.time, f.tall])
     Gl.set_fours(e.kinds, 24, kinds)
+    Gl.set_threes(e.blow, 1, blow)
     Gl.bind_list(0)
     Gl.draw_plain(5, 0, 4)
 }

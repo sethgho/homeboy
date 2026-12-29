@@ -28,7 +28,7 @@ void main() {
   if (shape < 2.5) {
     mediump vec4 sky = textureLod(light9, at.xz * ground, 0.0);
     mediump float against = max(dot(l, -to), 0.0);
-    sum *= sky.rgb * 0.8 + lampcolor * (lit(at.xyz) * (turned + against * against * 0.8));
+    sum *= sky.rgb * 0.8 + near_by(at.xyz) + lampcolor * (lit(at.xyz) * (turned + against * against * 0.8));
   }
   color_ = hazed(sum, l, far);
 }

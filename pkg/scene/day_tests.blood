@@ -13,14 +13,14 @@ test "blades lie the way that the mower went" {
     assert lean_to(1.0, -0.01) == 1 && lean_to(0.0, 0.0) == 0
 }
 
-test "after eight parts of a map the last one grows" {
+test "after 16 parts of a map the last one grows" {
     let m = Mown.new(false)
-    for i in 0u32..8 { m.add(i * 10, 0, 4, 4) }
+    for i in 0u32..16 { m.add(i * 10, 0, 4, 4) }
     m.add(5, 5, 0, 4)
     m.add(200, 30, 10, 2)
-    assert m.many == 8
-    let p = m.parts[7]
-    assert p.x == 70 && p.z == 0 && p.wide == 140 && p.deep == 32
+    assert m.many == 16
+    let p = m.parts[15]
+    assert p.x == 150 && p.z == 0 && p.wide == 60 && p.deep == 32
 }
 
 test "a day is off until the game says it, and becomes one that the chip can draw" {
@@ -40,4 +40,12 @@ test "a day is off until the game says it, and becomes one that the chip can dra
     assert !s.sun.on && s.many_bits == 0
     for _ in 0..514 { s.put_bit(NO_BIT) }
     assert s.many_bits == 512 && s.lost == 2
+}
+
+test "a gust is where the game put it, across the wind" {
+    let f = Field { wind: stage.vec(0.0, 0.0, 0.5), gust: stage.vec(3.0, 0.0, 40.0), gust_wide: 4.0, gust_much: 2.0, ..NO_FIELD }
+    let calm = Field { gust_much: 0.0, ..f }
+    assert std.f32.abs(f.wind_at(20.0, 40.0) - calm.wind_at(20.0, 40.0) - 1.0) < 0.001
+    assert f.wind_at(3.0, 80.0) - calm.wind_at(3.0, 80.0) < 0.01
+    assert NO_FIELD.wind_at(1.0, 1.0) == 0.0
 }

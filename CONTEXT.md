@@ -76,7 +76,7 @@ The shell, the link and the carts allocate nothing for the host to free, read no
 - A cart with a small picture has `cart_frame(game, pad, dots)` and not `cart_show`. It fills 256 by 192 dots, and each is 4 by 4 on the screen.
 - `cart_sound(game, out)`, if it has sound: fill all of `out`, after each picture. 24000 samples in a second, one channel, so about 400. The number changes a little, so use `out.len()`.
 - `cart_load(game, kept)` and `cart_keep(game, kept)`, if it keeps something: 64 bytes for each title on each handheld. Load comes one time after `cart_start`, and all bytes are 0 the first time. Keep comes each second and at the end. A new build keeps them, and a give does not carry them.
-- A cart file for a handheld is at most 33 MB (`INBOX` in `host/menu`), and 1 MB in the simulator. Keep a game of ours under 4 MB, and one of the graphics chip under 16 when it can, because a friend waits for it at a give. ASHLANE has more. A bigger one is refused, not cut.
+- A cart file for a handheld is at most 49 MB (`INBOX` in `host/menu`), and 1 MB in the simulator. Keep a game of ours under 4 MB, and one of the graphics chip under 16 when it can, because a friend waits for it at a give. ASHLANE has more. A bigger one is refused, not cut.
 - A title and an icon, if it wants them: see "Give a cart its pictures" in `README.md`. The title is the name of the folder, and may have spaces. A kept score belongs to the title.
 - For drawings: `pixels.scenery`, `pixels.sprite`, `pixels.light`, `pixels.say` and `pixels.say_number`. `Sound.busy(voice)` says if a voice still has something to play.
 - Its name goes in `carts/ready` before it may go to a handheld.

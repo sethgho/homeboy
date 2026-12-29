@@ -10,6 +10,9 @@ uniform mediump vec4 haze;
 uniform mediump vec4 glows;
 uniform mediump float stays;
 uniform highp vec2 ground;
+// Where the band of a gust is along the wind, 1 over how wide it is, and how strong.
+uniform highp vec3 blow;
+uniform highp vec4 sparks[6];
 uniform mediump sampler2D light9;
 uniform highp sampler2DShadow dark;
 uniform highp sampler2DShadow still;
@@ -54,12 +57,24 @@ mediump vec3 hazed(mediump vec3 c, mediump vec3 look, highp float far) {
   return (film(c * (1.0 - lost)) + haze.rgb * lost) * stays;
 #endif
 }
+// The two small lights.
+mediump vec3 near_by(highp vec3 w) {
+  mediump vec3 sum = vec3(0.0);
+  if (sparks[0].w > 999.0) return sum;
+  for (int i = 0; i < 2; i++) {
+    mediump float k = max(1.0 - length(sparks[i * 2].xyz - w) * sparks[i * 2].w, 0.0);
+    sum += sparks[i * 2 + 1].rgb * (k * k * 0.7);
+  }
+  return sum;
+}
 // Large soft spots, so that no field is one flat color.
 mediump float spots(highp vec2 p) {
   return 0.5 + 0.25 * sin(p.x * 0.83 + 1.7 * sin(p.y * 0.61)) + 0.25 * sin(p.y * 1.13 + 1.3 * sin(p.x * 0.47 + 2.0));
 }
-// The wind at a place: long waves that run over the field.
+// The wind at a place: long waves that run over the field. pkg/scene/day.blood has the same for the rules.
 mediump float gust(highp vec2 p, highp vec2 way, highp float time) {
   highp float a = dot(p, way), b = dot(p, vec2(-way.y, way.x));
-  return 0.55 + 0.45 * sin(a * 0.55 - time * 2.1 + 1.4 * sin(b * 0.31 + time * 0.4)) + 0.18 * sin(a * 2.3 - time * 5.3 + b);
+  highp float off = (a - blow.x) * blow.y;
+  off *= off;
+  return 0.55 + 0.45 * sin(a * 0.55 - time * 2.1 + 1.4 * sin(b * 0.31 + time * 0.4)) + 0.18 * sin(a * 2.3 - time * 5.3 + b) + blow.z / (1.0 + off * off);
 }

@@ -23,13 +23,13 @@ pub const STANDS: u32 = 512
 /// The picture as a print with three inks: what is dark goes into `dark`, what is light into `light`, and `much` says how far: 0 is off, and 0.4 keeps most of the own colors. `dots` is how much one sees the dots of the print where one ink goes into the next, up to 1.
 @repr(C) @derive(Copy) pub struct Inks { pub much: f32, pub dark: stage.Vec3, pub middle: stage.Vec3, pub light: stage.Vec3, pub dots: f32 }
 
-/// One of the 8 kinds of what grows. `root` is the color of the ground and of the foot of a blade, `tip` that of its end, both as light, so 0.2 is already bright. `blooms` is how many of 1 carry a flower or an ear of the color `bloom`.
-@repr(C) @derive(Copy) pub struct Kind { pub root: stage.Vec3, pub tip: stage.Vec3, pub bloom: stage.Vec3, pub blooms: f32 }
+/// One of the 8 kinds of what grows. `root` is the color of the ground and of the foot of a blade, `tip` that of its end, both as light, so 0.2 is already bright. `blooms` is how many of 1 carry a flower or an ear of the color `bloom`. `glows` is light of its own, in its own color, that flickers: 0 is none, and 6 is fire.
+@repr(C) @derive(Copy) pub struct Kind { pub root: stage.Vec3, pub tip: stage.Vec3, pub bloom: stage.Vec3, pub blooms: f32, pub glows: f32 }
 
 /// A flat field with real blades. It has `wide` by `deep` cells, `step` metres each, and its corner in the west and south is at `corner`, with `corner.y` as its ground. The field is its own ground: lay no floor there.
-/// With another `number` the host takes the whole map from `cart_field`. A cell of 255 is `tall` metres high. The wind goes along `wind`, and 1 is a storm. `time` is in seconds.
+/// With another `number` the host takes the whole map from `cart_field`. A cell of 255 is `tall` metres high. The wind goes along `wind`, and 1 is a storm. `time` is in seconds. A gust is a band across the wind: its middle is at `gust`, it is `gust_wide` metres wide to each side, and `gust_much` stronger: 0 is none. `wind_at` says what the picture has at a place, so that the rules can use the same wind.
 /// `thick` is how many blades there are, from 0.2 to 1, and `blade` how wide one is near by. `through` is how much the sun shines through them when one looks against it, up to 1.
-@repr(C) @derive(Copy) pub struct Field { pub number: u32, pub wide: u32, pub deep: u32, pub step: f32, pub corner: stage.Vec3, pub tall: f32, pub kinds: [Kind; 8], pub wind: stage.Vec3, pub time: f32, pub thick: f32, pub blade: f32, pub through: f32 }
+@repr(C) @derive(Copy) pub struct Field { pub number: u32, pub wide: u32, pub deep: u32, pub step: f32, pub corner: stage.Vec3, pub tall: f32, pub kinds: [Kind; 8], pub wind: stage.Vec3, pub time: f32, pub gust: stage.Vec3, pub gust_wide: f32, pub gust_much: f32, pub thick: f32, pub blade: f32, pub through: f32 }
 
 /// What a small thing looks like. A blade is a thin triangle, a petal a leaf with two sides, a seed a square that looks at the eye, and a glow the same but with light of its own.
 pub const BLADE: u32 = 0
@@ -43,8 +43,8 @@ pub const GLOW: u32 = 3
 pub const NO_SUN: Sun = Sun { on: false, to: NOWHERE, color: NOWHERE, near: NOWHERE, near_wide: 12.0, place: NOWHERE, place_wide: 0.0, still: 0, edge: 0.0 }
 pub const NO_SKY: Sky = Sky { on: false, low: NOWHERE, top: NOWHERE, glow: NOWHERE, glows: 0.0, disc: 0.0, bands: 0.0 }
 pub const NO_INKS: Inks = Inks { much: 0.0, dark: NOWHERE, middle: NOWHERE, light: NOWHERE, dots: 0.0 }
-const NO_KIND: Kind = Kind { root: NOWHERE, tip: NOWHERE, bloom: NOWHERE, blooms: 0.0 }
-pub const NO_FIELD: Field = Field { number: 0, wide: 0, deep: 0, step: 0.125, corner: NOWHERE, tall: 0.3, kinds: [NO_KIND; 8], wind: NOWHERE, time: 0.0, thick: 1.0, blade: 0.016, through: 0.5 }
+pub const NO_KIND: Kind = Kind { root: NOWHERE, tip: NOWHERE, bloom: NOWHERE, blooms: 0.0, glows: 0.0 }
+pub const NO_FIELD: Field = Field { number: 0, wide: 0, deep: 0, step: 0.125, corner: NOWHERE, tall: 0.3, kinds: [NO_KIND; 8], wind: NOWHERE, time: 0.0, gust: NOWHERE, gust_wide: 6.0, gust_much: 0.0, thick: 1.0, blade: 0.016, through: 0.5 }
 const NO_BIT: Bit = Bit { at: NOWHERE, way: NOWHERE, wide: 0.0, turn: 0.0, color: NOWHERE, shape: 0 }
 
 pub fn Scene.put_bit(mut s: Scene, bit: Bit) {
@@ -69,17 +69,29 @@ pub fn lean_to(x: f32, z: f32) -> u32 {
 @repr(C) @derive(Copy) pub struct Part { pub x: u32, pub z: u32, pub wide: u32, pub deep: u32 }
 
 /// What `cart_field` says about the map. With `all` the host has none of it yet, and the game writes every cell. Else it writes the cells that changed since the last time, and says where they are with `add`.
-@repr(C) @derive(Copy) pub struct Mown { pub all: bool, pub many: u32, pub parts: [Part; 8] }
+@repr(C) @derive(Copy) pub struct Mown { pub all: bool, pub many: u32, pub parts: [Part; 16] }
 
-pub fn Mown.new(all: bool) -> Mown { Mown { all, many: 0, parts: [Part { x: 0, z: 0, wide: 0, deep: 0 }; 8] } }
+pub fn Mown.new(all: bool) -> Mown { Mown { all, many: 0, parts: [Part { x: 0, z: 0, wide: 0, deep: 0 }; 16] } }
 
-/// These cells changed. After eight parts the last one grows, so keep them few and small: the chip gets each cell again.
+/// These cells changed. After 16 parts the last one grows, so keep them few and small: the chip gets each cell again.
 pub fn Mown.add(mut m: Mown, x: u32, z: u32, wide: u32, deep: u32) {
     if wide == 0 || deep == 0 { return }
-    if m.many < 8 { m.parts[m.many.to_u64()] = Part { x, z, wide, deep }; m.many = m.many + 1; return }
-    let p = m.parts[7]
+    if m.many < 16 { m.parts[m.many.to_u64()] = Part { x, z, wide, deep }; m.many = m.many + 1; return }
+    let p = m.parts[15]
     let (left, low) = (std.num.min(p.x, x), std.num.min(p.z, z))
-    m.parts[7] = Part { x: left, z: low, wide: std.num.max(p.x + p.wide, x + wide) - left, deep: std.num.max(p.z + p.deep, z + deep) - low }
+    m.parts[15] = Part { x: left, z: low, wide: std.num.max(p.x + p.wide, x + wide) - left, deep: std.num.max(p.z + p.deep, z + deep) - low }
+}
+
+/// How strong the wind blows at a place, as the picture has it: about from 0 to 1 for a wind of 1, and more in a gust. It goes along `wind`.
+pub fn Field.wind_at(f: Field, x: f32, z: f32) -> f32 {
+    let storm = std.f32.sqrt(f.wind.x * f.wind.x + f.wind.z * f.wind.z)
+    if storm < 0.001 { return 0.0 }
+    let (wx, wz) = (f.wind.x / storm, f.wind.z / storm)
+    // glsl/day.glsl has the same.
+    let (a, b) = (x * wx + z * wz, x * wz - z * wx)
+    let off = (a - f.gust.x * wx - f.gust.z * wz) / std.f32.max(f.gust_wide, 0.1)
+    let waves = 0.55 + 0.45 * std.f32.sin(a * 0.55 - f.time * 2.1 + 1.4 * std.f32.sin(b * 0.31 + f.time * 0.4)) + 0.18 * std.f32.sin(a * 2.3 - f.time * 5.3 + b)
+    storm * (waves + f.gust_much / (1.0 + off * off * off * off))
 }
 
 fn share(x: f32) -> f32 { if x > 0.0 { std.f32.min(x, 1.0) } else { 0.0 } }

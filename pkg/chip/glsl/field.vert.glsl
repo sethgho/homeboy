@@ -57,7 +57,7 @@ void main() {
   mediump vec3 c = blooms ? bloom.rgb * (0.7 + 0.5 * own.x) : mix(root.rgb, tip.rgb, end) * tint;
   // Blades that lie away from the eye show their long side, and are light. So a mower leaves stripes.
   mediump float lie = dot(lies, vec2(flat_)), against = max(dot(l, -to), 0.0);
-  mediump vec3 sum = c * (sky.rgb * (0.8 * sky.a) + lampcolor * (s * (0.42 + (0.32 - 0.14 * deep) * lie + 0.14 * storm * g)));
+  mediump vec3 sum = c * (sky.rgb * (0.8 * sky.a) + near_by(w) + bloom.w * (0.7 + 0.5 * sin(wind.z * 9.0 + own.y * 40.0)) + lampcolor * (s * (0.42 + (0.32 - 0.14 * deep) * lie + 0.14 * storm * g)));
   sum += c * lampcolor * (s * tip.w * against * against * against * (0.4 + 1.6 * up));
   color_ = hazed(sum * mix(1.0 - 0.72 * deep, 1.0, up), l, far);
 }
