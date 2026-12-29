@@ -22,6 +22,8 @@ uniform sampler2D light9;
 uniform vec4 sight;
 uniform float glow;
 uniform float stays;
+// The color that far things go into, and how much of it one metre has.
+uniform vec4 haze;
 uniform vec3 lampcolor;
 uniform vec2 cone;
 uniform vec3 lampto;
@@ -50,7 +52,7 @@ void main() {
   vec4 a = texture(color, picture);
   float long2 = dot(look.xyz, look.xyz), near = inversesqrt(long2), far = long2 * near;
 #ifdef SHOWS
-  dot_ = vec4(film(a.rgb * (glow * small.w * (1.0 - far * 0.02))) * stays, 1.0);
+  dot_ = vec4(film(a.rgb * (glow * small.w * max(1.0 - far * haze.w * 0.667, 0.0))) * stays, 1.0);
 #else
   vec4 b = texture(relief, picture);
   vec2 r = b.xy * 2.0 - 1.0;
@@ -97,9 +99,10 @@ void main() {
   sum += lampcolor * (s * base);
 #endif
 #endif
-  sum = sum * (1.0 - min(far * 0.03, 0.9));
+  float lost = min(far * haze.w, 0.9);
+  sum *= 1.0 - lost;
   highp float grain = fract(dot(gl_FragCoord.xy, vec2(0.75487766, 0.56984029)));
-  vec3 seen = film(sum) * stays + (grain - 0.5) * 0.008;
+  vec3 seen = (film(sum) + haze.rgb * lost) * stays + (grain - 0.5) * 0.008;
 #ifdef COVER
   dot_ = vec4(seen * a.a, a.a);
 #else

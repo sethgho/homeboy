@@ -5,8 +5,8 @@ test "a full scene says what it lost" {
     let at = stage.Place.at(1.0, 0.0, 2.0)
     for i in 0u32..130 { s.put(i, at) }
     assert s.many_sets == 128 && s.lost == 2
-    for i in 0u32..9 { s.put_body(Body.two(i, at, STILL, STILL)) }
-    assert s.many_bodies == 8 && s.lost == 3
+    for i in 0u32..17 { s.put_body(Body.two(i, at, STILL, STILL)) }
+    assert s.many_bodies == 16 && s.lost == 3
 }
 
 test "a new picture is empty and keeps the pace" {
@@ -40,7 +40,7 @@ test "a scene is one that the chip can draw, whatever a game wrote" {
     assert s.bodies[1].moves[0].much == 1.0
     s.many_bodies = 4000
     s.close()
-    assert s.many_bodies == 8
+    assert s.many_bodies == 16
 }
 
 test "a cell that one sees is a bit, and a number that is too large is none" {
@@ -79,4 +79,13 @@ test "hard dots and impact frames keep to what the chip can do" {
     s.stark = 7
     s.close()
     assert s.chunk == 8 && s.stark == 0
+}
+
+test "one sees neither nothing nor more than the chip can count" {
+    let s = Scene.new()
+    assert s.far == 30.0 && s.haze.x == 0.0
+    s.far = 9000.0
+    s.haze = stage.vec(3.0, 0.5, -1.0)
+    s.close()
+    assert s.far == 200.0 && s.haze.x == 1.0 && s.haze.y == 0.5 && s.haze.z == 0.0
 }
