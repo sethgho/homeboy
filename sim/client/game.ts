@@ -6,6 +6,8 @@ import { CartCalls, pairOf, Program } from "./program";
 
 const SMALL = 256 * 192;
 export const KEPT = 64;
+/** The largest store of a game: MOST_STORE in host/deep/store.blood. */
+const MOST_STORE = 0x100000;
 /** On the handheld this number moves a little around 400, because the sound has its own clock. */
 export const SAMPLES = 400;
 /** The same time in frames of the new sound. */
@@ -26,7 +28,7 @@ export type Seats = { people: 1 | 2; side: 0 | 1 };
 const ALONE: Seats = { people: 1, side: 0 };
 
 type Places = {
-  state: number; samples: number; kept: number;
+  state: number; samples: number; kept: number; store: number;
   /** The stage of a cart that has one, and the small picture of the others. */
   stage: number; dots: number;
   /** The voices of a game for two. */
@@ -39,12 +41,17 @@ export class Game {
   private lens: Lens | undefined;
   /** What happened in the last step, for the sound. */
   private news = 0;
+  /** The last answer of `cart_store_now`, and the size of the store: 0 when the game has none. */
+  private stored = 0;
+  private storeSize = 0;
+  /** The game did not take the store that it got. The page keeps that one under another name. */
+  declined = false;
 
   private constructor(private readonly program: Program<z.infer<typeof CartCalls>>, readonly glass: Glass, readonly size: number, private readonly at: Places, private readonly art: Uint8Array, private readonly seats: Seats) {
     this.pair = pairOf(program.calls);
   }
 
-  static async load(code: BufferSource, dice: number, kept: Uint8Array, glass: Glass, seats = ALONE): Promise<Game> {
+  static async load(code: BufferSource, dice: number, kept: Uint8Array, glass: Glass, seats = ALONE, store: Uint8Array = new Uint8Array()): Promise<Game> {
     const program = await Program.load(code, CartCalls);
     const { calls } = program;
     const pair = pairOf(calls);
@@ -54,12 +61,19 @@ export class Game {
     calls.cart_art?.(artAt, artSize);
     const art = program.bytes(artAt, artSize).slice();
     const staged = calls.cart_show !== undefined || pair !== undefined || isForChip(calls);
-    const at: Places = { state: program.room(size), samples: program.room(SAMPLES * 2), kept: program.room(KEPT), stage: staged ? glass.room(program) : 0, dots: staged ? 0 : program.room(SMALL * 4), voices: pair === undefined ? 0 : glass.roomForVoices(program) };
+    const at: Places = { state: program.room(size), samples: program.room(SAMPLES * 2), kept: program.room(KEPT), store: 0, stage: staged ? glass.room(program) : 0, dots: staged ? 0 : program.room(SMALL * 4), voices: pair === undefined ? 0 : glass.roomForVoices(program) };
     const game = new Game(program, glass, size, at, art, seats);
     calls.cart_start(at.state, dice);
     pair?.cart_seats(at.state, seats.people);
     if (pair === undefined || seats.people === 1) {
       program.bytes(at.kept, KEPT).set(kept.subarray(0, KEPT));
+      calls.cart_load?.(at.state, at.kept, KEPT);
+    }
+    try { game.openStore(store); } catch {
+      // As on the handheld: the game begins again without its store, and what is kept stays for a version that can read it.
+      game.storeSize = 0;
+      program.bytes(at.state, size).fill(0);
+      calls.cart_start(at.state, dice);
       calls.cart_load?.(at.state, at.kept, KEPT);
     }
     if (staged) calls.cart_begin?.(at.state, at.stage);
@@ -148,6 +162,38 @@ export class Game {
     this.program.bytes(this.at.kept, KEPT).fill(0);
     cart_keep(this.at.state, this.at.kept, KEPT);
     return this.program.bytes(this.at.kept, KEPT).slice();
+  }
+
+  /** Only a game of the graphics chip for one player has a store, as on the handheld. */
+  private openStore(store: Uint8Array): void {
+    const { calls } = this.program;
+    const size = (calls.cart_store_size?.() ?? 0) >>> 0;
+    if (size === 0 || size > MOST_STORE || !this.forChip || this.pair !== undefined) return;
+    this.storeSize = size;
+    // An older or a newer version of the game kept another size.
+    this.at.store = this.program.room(Math.max(size, store.length));
+    if (store.length > 0) {
+      this.program.bytes(this.at.store, store.length).set(store);
+      if (calls.cart_store_load?.(this.at.state, this.at.store, store.length) === 0) this.declined = true;
+    }
+    this.stored = calls.cart_store_now?.(this.at.state) ?? 0;
+  }
+
+  /** True one time after the game asked for its store to be kept. */
+  wantsToStore(): boolean {
+    if (this.storeSize === 0) return false;
+    const now = this.program.calls.cart_store_now?.(this.at.state) ?? 0;
+    const asked = now !== this.stored;
+    this.stored = now;
+    return asked;
+  }
+
+  /** What the game keeps beside its 64 bytes. */
+  store(): Uint8Array<ArrayBuffer> | undefined {
+    if (this.storeSize === 0) return undefined;
+    this.program.bytes(this.at.store, this.storeSize).fill(0);
+    this.program.calls.cart_store_keep?.(this.at.state, this.at.store, this.storeSize);
+    return this.program.bytes(this.at.store, this.storeSize).slice();
   }
 
   /** Goes on where an older build of the same cart was, when the state still has the same size. */

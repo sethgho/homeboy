@@ -47,6 +47,29 @@ test "a day is off until the game says it, and becomes one that the chip can dra
     assert s.many_bits == 512 && s.lost == 2
 }
 
+test "a place in the world has a spot on the panel" {
+    let s = Scene.new()
+    s.zoom = 0.5
+    s.eye = stage.Place.at(10.0, -2.0, 5.0)
+    let (x, y, size) = s.spot(stage.vec(11.0, -1.0, 7.0))
+    assert size == 384.0 && x == 896.0 && y == 768.0
+    assert s.spot(stage.vec(10.0, -2.0, 4.0)).2 == 0.0
+    // What is as high as the picture, one metre away, is twice the zoom.
+    s.eye = stage.Place.at(0.0, 0.0, 0.0)
+    assert s.spot(stage.vec(0.0, -0.5, 1.0)).1 == 0.0
+}
+
+test "a fleck that does not fit is lost, and the next picture has none" {
+    let s = Scene.new()
+    for _ in 0..66 { s.put_fleck(NO_FLECK) }
+    assert s.many_flecks == 64 && s.lost == 2
+    s.many_flecks = 900
+    s.close()
+    assert s.many_flecks == 64
+    s.clear()
+    assert s.many_flecks == 0
+}
+
 test "a gust is where the game put it, across the wind" {
     let f = Field { wind: stage.vec(0.0, 0.0, 0.5), gust: stage.vec(3.0, 0.0, 40.0), gust_wide: 4.0, gust_much: 2.0, ..NO_FIELD }
     let calm = Field { gust_much: 0.0, ..f }

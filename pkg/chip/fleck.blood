@@ -1,0 +1,44 @@
+/// Small things in front of the flat things: cut grass that flies into a counter, a spark at a number. The sheet paints again each band that something crosses, so what flies over it does not belong there. The chip draws these in one draw, and nothing is painted again.
+namespace chip
+
+struct Flecks { program: u32, tried: bool, list: u32, buffers: [u32; 3], turn: u64, out: Vec<f32> }
+fn no_flecks() -> Flecks { Flecks { program: 0, tried: false, list: 0, buffers: [0; 3], turn: 0, out: [] } }
+
+fn Chip.make_flecks(mut c: Chip) needs { Gl, Memory, std.sys.Stdio } {
+    if c.flecks.tried { return }
+    c.flecks.tried = true
+    c.flecks.program = c.made.program("", FLECK_VERT, FLECK_FRAG)
+    let one = [0u32]
+    Gl.lists(1, mut one)
+    c.flecks.list = one[0]
+    Gl.buffers(3, mut c.flecks.buffers)
+    Gl.bind_list(one[0])
+    for i in 0u32..3 { Gl.field_on(i); Gl.field_each(i, 1) }
+    Gl.bind_list(0)
+}
+
+/// The sign of the system for a game that stands still has nothing in front of it.
+fn Chip.draw_flecks(mut c: Chip, s: scene.Scene, st: stage.Stage) needs { Gl, Memory, std.sys.Stdio } {
+    if s.many_flecks == 0 || s.stands > 0.0 && !st.own_sign { return }
+    c.make_flecks()
+    if c.flecks.program == 0 { return }
+    c.flecks.out.clear()
+    for i in 0..s.many_flecks.to_u64() {
+        let f = s.flecks[i]
+        for x in [f.x, f.y, f.way_x, f.way_y, std.f32.max(f.wide, 0.3), std.num.min(f.shape, 3).to_f32(), 0.0, 0.0, f.color.x, f.color.y, f.color.z, std.f32.clamp(f.cover, 0.0, 1.0)] { c.flecks.out.push(x) }
+    }
+    c.flecks.turn = (c.flecks.turn + 1) % 3
+    Gl.off(0x0b71)
+    Gl.off(0x0b44)
+    Gl.on(0x0be2)
+    Gl.mix(1, 0x0303)
+    Gl.use_program(c.flecks.program)
+    Gl.bind_list(c.flecks.list)
+    send_floats(c.flecks.buffers[c.flecks.turn], c.flecks.out)
+    for i in 0u32..3 { Gl.field(i, 4, 0x1406, 0, 48, i.to_u64() * 16) }
+    Gl.draw_many(5, 0, 4, s.many_flecks.to_i32())
+    Gl.bind_list(0)
+    Gl.off(0x0be2)
+    Gl.on(0x0b44)
+    Gl.on(0x0b71)
+}

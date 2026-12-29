@@ -1,0 +1,92 @@
+/// The store: what a game keeps beside its 64 bytes when it needs more room, as the whole map of a field. It has a file of its own, and the card gets it only now and then.
+namespace deep
+
+/// No larger one. The whole map of a field has 512 KB.
+pub const MOST_STORE: u32 = 0x100000
+/// So many milliseconds lie between two writes at least, or the card wears out.
+const STORE_RESTS: u32 = 5000
+/// The same after a write that failed: the card may be full.
+const STORE_RESTS_LONG: u32 = 60000
+/// Behind the bytes of the game: their sum and how many they are. So a file that is not whole counts as none.
+const STORE_END: u64 = 16
+
+/// `sum` is that of what the card has, `number` the last answer of `cart_store_now`, and `due` says that the card shall get it.
+/// With `aside` the card has a store that this version of the game did not take. The first write gives it another name, so that nothing is lost.
+struct Store { file: brick.Name, writer: brick.Writer, size: u64, sum: u64, number: u32, last: u32, written: bool, still: bool, due: bool, aside: bool, loaded: bool }
+
+/// `kept` is the file of the 64 bytes. A game that keeps nothing has no store, and so has one that wants too much.
+fn Store.new(kept: brick.Name, size: u32) -> Store {
+    let file = brick.Name.new()
+    if !kept.is_empty() && size > 0 && size <= MOST_STORE { file = kept; file.text(".store") }
+    Store { file, writer: brick.Writer.new(), size: size.to_u64(), sum: 0, number: 0, last: 0, written: false, still: false, due: false, aside: false, loaded: false }
+}
+/// The store of another version that the game did not take, and the sign that the game broke soon after it had its store.
+fn Store.beside(s: Store, end: str) -> brick.Name { let name = s.file; name.text(end); name }
+fn Store.old(s: Store) -> brick.Name { s.beside(".old") }
+fn Store.sign(s: Store) -> brick.Name { s.beside(".broke") }
+fn Store.is_there(s: Store) -> bool { !s.file.is_empty() }
+
+fn sum_of_store(b: [u8], many: u64) -> u64 {
+    let sum: u64 = 14695981039346656037 ^ many
+    let i: u64 = 0
+    while i + 4 <= many {
+        sum = (sum ^ (b[i].to_u64() | (b[i + 1].to_u64() << 8) | (b[i + 2].to_u64() << 16) | (b[i + 3].to_u64() << 24))).wrapping_mul(1099511628211)
+        i = i + 4
+    }
+    while i < many { sum = (sum ^ b[i].to_u64()).wrapping_mul(1099511628211); i = i + 1 }
+    sum
+}
+fn put_u64(mut b: Vec<u8>, at: u64, x: u64) { for k in 0u64..8 { b[at + k] = ((x >> (k * 8)) & 255).to_u8() } }
+fn get_u64(b: Vec<u8>, at: u64) -> u64 { let x: u64 = 0; for k in 0u64..8 { x = (x << 8) | b[at + 7 - k].to_u64() }; x }
+
+/// The whole file, or nothing.
+fn whole_store(name: brick.Name) -> Vec<u8> needs { brick.Kernel } {
+    let size = brick.size_at(name)
+    if size <= STORE_END.to_i64() || size > MOST_STORE.to_i64() + STORE_END.to_i64() { return [] }
+    let out = std.Vec.filled<u8>(size.to_u64(), 0)
+    let many = size.to_u64() - STORE_END
+    if brick.read_file(name, mut out) != size.to_u64() || get_u64(out, many + 8) != many || get_u64(out, many) != sum_of_store(out, many) { return [] }
+    out
+}
+
+/// What the card has: the bytes of the game, and then STORE_END more. Empty when there is nothing. When the power went at the wrong moment, the new file is whole and does not have its name yet.
+fn Store.read(mut s: Store) -> Vec<u8> needs { brick.Kernel } {
+    if !s.is_there() { return [] }
+    let out = whole_store(s.file)
+    if out.is_empty() { out = whole_store(s.beside(".part")) }
+    if !out.is_empty() { s.sum = get_u64(out, out.len() - STORE_END) }
+    out
+}
+
+/// One time for each picture: true when the game must give its store now. It is so when the player pauses, and when the game says another number.
+fn Store.wants(mut s: Store, number: u32, still: bool, now: u32) -> bool needs { brick.Kernel } {
+    if !s.is_there() { return false }
+    if number != s.number || still && !s.still { s.due = true }
+    let ready = s.writer.ready(false)
+    let failed = ready && s.writer.failed
+    if failed { s.due = true }
+    s.number = number
+    s.still = still
+    s.due && (!s.written || brick.since(now, s.last) >= if failed { STORE_RESTS_LONG } else { STORE_RESTS }) && ready
+}
+
+/// Room for what the game gives.
+fn Store.room(s: Store) -> Vec<u8> { std.Vec.filled<u8>(s.size + STORE_END, 0) }
+
+/// Writes it when it is new. Another process does it, so no picture waits for the card. At the end of a game it waits until the card has it.
+fn Store.keep(mut s: Store, move bytes: Vec<u8>, now: u32, ends: bool) needs { brick.Kernel } {
+    let _ = s.writer.ready(true)
+    // What did not reach the card comes again.
+    if s.writer.failed { s.sum = 0 } else if s.written { s.aside = false }
+    let sum = sum_of_store(bytes, s.size)
+    if sum != s.sum || s.aside {
+        put_u64(mut bytes, s.size, sum)
+        put_u64(mut bytes, s.size + 8, s.size)
+        s.writer.write_over(s.file, bytes, 0o644, if s.aside { s.old() } else { brick.Name.new() })
+        s.sum = sum
+        s.written = true
+        s.last = now
+    }
+    s.due = false
+    if ends { let _ = s.writer.ready(true) }
+}

@@ -1,6 +1,6 @@
 /// A test for a day in the open (`pkg/scene/day.blood`): a field of grass, a mower that cuts it by itself, some ruins, a low sun, and cut grass in the air. It is no game: bin/deep meadow here, and docs/three-d-on-the-chip.md.
 ///     film try:0,A,B,C     the eye: A is its turn in degrees, B how high in centimetres, C how far behind the mower
-///     film try:1,A,0,0     leaves out: 1 the field, 2 the sun, 4 the sky, 8 the bits, 16 the inks, 32 the ruins. 64 puts a lamp on the mower
+///     film try:1,A,0,0     leaves out: 1 the field, 2 the sun, 4 the sky, 8 the bits, 16 the inks, 32 the ruins. 64 puts a lamp on the mower, and 128 leaves out the counter
 ///     film try:2,A,B,0     the sun: A its turn in degrees, B how high in degrees
 namespace meadow
 
@@ -12,7 +12,7 @@ const SIDE: f32 = 64.0
 @repr(C) @derive(Copy)
 struct Game {
     cells: [u16; 262144], time: f32, x: f32, z: f32, way: f32, row: u32, told: scene.Mown,
-    turn: f32, high: f32, back: f32, leaves: u32, sun_turn: f32, sun_high: f32, stick: [f32; 2], next: u64, chaff: [Chaff; 480], dice: u32,
+    turn: f32, high: f32, back: f32, leaves: u32, sun_turn: f32, sun_high: f32, stick: [f32; 2], next: u64, chaff: [Chaff; 480], dice: u32, eaten: u32, steps: u32,
 }
 
 fn v(x: f32, y: f32, z: f32) -> stage.Vec3 { stage.vec(x, y, z) }
@@ -50,6 +50,8 @@ fn cut(mut g: Game, x: f32, z: f32, way: f32) {
 @export("cart_sticks") pub fn cart_sticks(mut g: Game, x: i32, y: i32, _x2: i32, _y2: i32) { g.stick = [x.to_f32() / 100.0, y.to_f32() / 100.0] }
 @export("cart_step") pub fn cart_step(mut g: Game, _pad: u32) {
     g.time += 1.0 / 60.0
+    g.steps += 1
+    if g.steps % 3 == 0 && g.steps > FLIGHT { g.eaten += 1 }
     g.turn += g.stick[0] * 0.03
     g.high = std.f32.clamp(g.high + g.stick[1] * 0.05, 0.4, 30.0)
     let before = g.x
@@ -93,6 +95,37 @@ fn cut(mut g: Game, x: f32, z: f32, way: f32) {
     }
 }
 
+/// The map stays as it was cut, also when the handheld was off: a byte for the version, and then 6 bits for each cell: if it is cut, and which way it lies. What stands comes from `cart_start`, which must make the same meadow each time.
+const STORE: u64 = 1 + 196608
+@export("cart_store_size") pub fn cart_store_size() -> u32 { STORE.to_u32() }
+/// Another row of the mower.
+@export("cart_store_now") pub fn cart_store_now(g: Game) -> u32 { (g.z + 0.5).to_u32() }
+@export("cart_store_keep") pub fn cart_store_keep(g: Game, mut store: [u8]) {
+    store[0] = 1
+    let (at, i) = (1u64, 0u64)
+    while i < WIDE * WIDE {
+        let four = small(g.cells[i]) | (small(g.cells[i + 1]) << 6) | (small(g.cells[i + 2]) << 12) | (small(g.cells[i + 3]) << 18)
+        store[at] = (four & 255).to_u8(); store[at + 1] = ((four >> 8) & 255).to_u8(); store[at + 2] = (four >> 16).to_u8()
+        at = at + 3
+        i = i + 4
+    }
+}
+/// `store` is what some version kept, so look at its size and its version first. 0 says that it is not for us.
+@export("cart_store_load") pub fn cart_store_load(mut g: Game, store: [u8]) -> u32 {
+    if store.len() != STORE || store[0] != 1 { return 0 }
+    let (at, i) = (1u64, 0u64)
+    while i < WIDE * WIDE {
+        let four = store[at].to_u32() | (store[at + 1].to_u32() << 8) | (store[at + 2].to_u32() << 16)
+        for k in 0u64..4 { g.cells[i + k] = large(g.cells[i + k], (four >> (k.to_u32() * 6)) & 63) }
+        at = at + 3
+        i = i + 4
+    }
+    1
+}
+/// Cut or not, and the lean from 0 to 16.
+fn small(cell: u16) -> u32 { if scene.height_of(cell) == 34 && scene.lean_of(cell) > 0 { 32 | (scene.lean_of(cell) - 1) } else { 0 } }
+fn large(cell: u16, six: u32) -> u16 { if six & 32 == 0 { cell } else { scene.cell(34, if scene.kind_of(cell) == 3 { 3 } else { 0 }, (six & 15) + 1) } }
+
 @export("cart_build") pub fn cart_build(g: Game, mut plan: scene.Plan, mut _faces: [scene.Face], mut points: [scene.Point]) {
     plan = scene.Plan { faces: 0, wide: 4, deep: 4, step: 16.0, across: 64 }
     for i in 0u64..16 { points[i] = scene.Point { color: if g.leaves & 64 != 0 { v(0.02, 0.03, 0.05) } else { v(0.34, 0.42, 0.52) }, x: 0.0, y: 0.0, high: 3.2, open: 1.0 } }
@@ -100,9 +133,42 @@ fn cut(mut g: Game, x: f32, z: f32, way: f32) {
 
 fn soft(x: f32) -> f32 { let k = std.f32.clamp(x, 0.0, 1.0); k * k * (3.0 - 2.0 * k) }
 
-/// Only the sign of the pause. The words come in from the side and then stand still: large things that move cost the processor much.
-@export("cart_show") pub fn cart_show(_g: Game, mut st: stage.Stage) {
-    if st.stands <= 0.0 { return }
+/// So many steps a blade flies from the mower to the counter. One leaves at each third step.
+const FLIGHT: u32 = 48
+const COUNTER_X: f32 = 880.0
+const COUNTER_Y: f32 = 70.0
+
+/// Cut grass flies from the mower into the counter, in front of all flat things. It begins as large as it is in the world. All of it comes from the number of the step, so the game keeps nothing for it.
+fn fly(g: Game, mut s: scene.Scene) {
+    let (x, y, size) = s.spot(v(g.x, -0.3, g.z))
+    if size == 0.0 { return }
+    for k in 0..FLIGHT / 3 {
+        let age = g.steps % 3 + k * 3
+        if age >= g.steps { continue }
+        let (n, t) = ((g.steps - age) / 3, age.to_f32() / FLIGHT.to_f32())
+        let (own, go) = (std.f32.sin(n.to_f32() * 12.9898), t * t * (3.0 - 2.0 * t))
+        // A bow: it goes up first, and to one side.
+        let up = 4.0 * t * (1.0 - t)
+        let (px, py) = (x + (COUNTER_X - x) * go + own * 110.0 * up, y + (COUNTER_Y - y) * go - (60.0 + 40.0 * own) * up)
+        let long = std.f32.clamp(size * 0.06, 5.0, 40.0) * (1.0 - t) + 7.0 * t
+        let (sin, cos) = std.f32.sin_cos(own * 9.0 + g.time * (7.0 + 4.0 * own))
+        s.put_fleck(scene.Fleck { x: px, y: py, way_x: cos * long, way_y: sin * long, wide: 1.5 + long * 0.16, color: v(0.50 + own * 0.1, 0.66, 0.16), cover: (1.0 - t) * 6.0, shape: n % 5 / 4 * scene.PETAL })
+    }
+    // A soft light when one arrives.
+    let since = (g.steps % 3).to_f32() / 3.0
+    s.put_fleck(scene.Fleck { x: COUNTER_X, y: COUNTER_Y, way_x: 90.0, way_y: 0.0, wide: 60.0, color: v(0.9, 0.8, 0.3), cover: 0.35 * (1.0 - since), shape: scene.GLOW })
+}
+
+/// The counter, and the sign of the pause. The words come in from the side and then stand still: large things that move cost the processor much.
+@export("cart_show") pub fn cart_show(g: Game, mut st: stage.Stage) {
+    if st.stands <= 0.0 {
+        if g.leaves & 128 != 0 { return }
+        st.flat_ink(1, 0xffb3e6fa)
+        st.flat_ink(2, 0xff1c2a1e)
+        st.block(COUNTER_X - 120.0, COUNTER_Y - 42.0, 240.0, 84.0, stage.with(2).round(20.0))
+        st.number(stage.Type.Sign, COUNTER_X + 14.0, COUNTER_Y + 24.0, 72.0, g.eaten, stage.with(1))
+        return
+    }
     st.own_sign = true
     st.flat_ink(1, 0xffb3e6fa)
     let come = soft(st.stands * 4.0 - 0.4)
@@ -147,6 +213,7 @@ const GREEN: scene.Kind = scene.Kind { root: stage.Vec3 { x: 0.045, y: 0.05, z: 
         f.gust_much = 1.6
         s.field = f
     }
+    if g.leaves & 128 == 0 && s.stands <= 0.0 { fly(g, mut s) }
     s.put(MOWER, stage.Place.at(g.x, 0.0, g.z).turn(g.way * 1.5708))
     if g.leaves & 64 != 0 { s.put_spark(scene.Spark { at: v(41.0, -0.6, 26.0), far: 7.0, color: v(3.0, 1.1, 0.3) }) }
     if g.leaves & 32 == 0 {

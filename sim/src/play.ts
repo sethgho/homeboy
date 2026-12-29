@@ -118,7 +118,7 @@ async function play(last: boolean): Promise<void> {
         say(kept === undefined ? "keeps nothing" : `kept ${[...new Uint32Array(kept.buffer)].join(" ").replace(/( 0)+$/, "")}`);
         break;
       }
-      case "again": game = await Game.load(code, number(step, 12345), game.keep() ?? new Uint8Array(KEPT), glass, seats); break;
+      case "again": game = await Game.load(code, number(step, 12345), game.keep() ?? new Uint8Array(KEPT), glass, seats, game.store()); break;
       case "cost": {
         const sorted = fastest.slice(from, picture).toSorted((a, b) => a - b);
         const at = (part: number): string => (sorted[Math.floor((sorted.length - 1) * part)] ?? 0).toFixed(2);
