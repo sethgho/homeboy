@@ -199,7 +199,8 @@ export class Handheld implements Ear {
     if (!shell.begun) { calls.shell_begin(shell.state, now, shell.stage); shell.begun = true; }
     this.phones(shell, now);
     calls.shell_feel(shell.state, this.pad);
-    const todo = calls.shell_step(shell.state, now, this.pad & (FOR_GAMES | MENU)) >>> 0;
+    // While a game loads the menu hears nothing: another A would open a page of the menu, which then stays in front of the game.
+    const todo = calls.shell_step(shell.state, now, this.loading ? 0 : this.pad & (FOR_GAMES | MENU)) >>> 0;
     calls.shell_sound(shell.state, shell.samples, SAMPLES);
     if (!this.quiet) this.speaker.play(this.number, new Int16Array(shell.program.bytes(shell.samples, SAMPLES * 2).slice().buffer));
     glass.clear(shell.program, shell.stage);
