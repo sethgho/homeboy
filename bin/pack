@@ -40,7 +40,7 @@
 Without a pin each frame goes to the middle of its box, so a figure with more poses jumps. With pin = "feet" the file is a row where all poses stand on one line, with the feet in the middle of the frame. An image model can make such a row, and its first frame is the standing pose. Then art.blood has one more number, OWL_FEET: how many dots the line is below the middle of the box, the same for each frame. So a figure stands at x and y with st.drawing(OWL, frame, x, y - OWL_FEET * size, size, ...).
 OWL_SCALE says how many dots of the file one dot of the frame has. A figure in two rows keeps its height when each row is drawn at a size that goes with this number: size * WALK_SCALE / OWL_SCALE for the second one.
 
-All art of one cart has 4194304 dots at most, and one of the scenery, shapes or sprites has 262144.
+All art of one cart has 8388608 dots at most, and one of the scenery, shapes or sprites has 262144.
 
 With drawings, art.blood has two functions for the game to call: `art_dots(mut out)` in cart_art, with `ART_SIZE` in cart_art_size, and `art_inks(mut st)` in cart_begin after house.dress. All drawings together have 152 colors at most: they get the inks from 100 to 251.
 
@@ -164,8 +164,8 @@ def sprites(it: dict) -> tuple[list[int], list[int], Image.Image]:
 FIRST_INK, LAST_INK = 100, 251
 # The compiler of Blood stops at a constant of about 450000 numbers, and does not say why. Many small ones are no problem.
 PIECE = 1 << 18
-# So much was tried.
-MOST_DOTS = 1 << 22
+# A game with 7.6 million was tried: the simulator, the two that must stay the same, and the build for the handheld.
+MOST_DOTS = 1 << 23
 
 
 def whole(it: dict) -> tuple[list[int], list[int], Image.Image]:
