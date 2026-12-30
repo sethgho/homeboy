@@ -1,0 +1,390 @@
+/// The map of a field on the chip: which grass is where. A field of up to `scene.PANE` cells on a side is there as a whole.
+/// Of a larger one the chip has a pane: PANE by PANE cells round the eye, each at its place in the field counted round PANE, so that only the strips come new when the eye moves. Beyond the pane a second picture has the whole field, with one dot for 4 by 4 cells.
+/// The driver waits when one writes into a picture that the chip still reads. So each of the two is there more than one time.
+namespace chip
+
+const LEVELS: u64 = 6
+const PANE: u64 = scene.PANE
+/// The pane goes by so many cells, because the smallest of its levels has one dot for them.
+const PACE: i32 = 32
+/// It moves when the eye is so far from its middle.
+const LATE: f32 = 24.0
+/// So many cells round the eye are in the pane in any case, and from so many on the ground goes over into the other picture.
+const SURE: f32 = 232.0
+const LEAVES: f32 = 196.0
+/// The whole field goes to the chip in blocks of so many cells.
+const BLOCK: u64 = 64
+/// So many of them in a row are one call to the driver, and so many calls has one picture at most: each costs a handheld some 15 millionths of a second.
+const CALLS: u32 = 24
+/// So many pictures after it was shown the last time, the chip does not read a picture any more.
+const RESTS: u32 = 3
+
+struct Map {
+    number: u32, wide: u64, deep: u64,
+    /// The field, or the pane of a large one: three times, and what each one does not have yet. Our own copy has all of it. Each level has half of the one before it.
+    maps: [u32; 3], now: u64, owed: Vec<Vec<scene.Part>>, levels: Vec<Vec<u32>>,
+    /// The highest grass of each tile.
+    high: Vec<u8>,
+    /// The first cell of the pane, which may lie outside of the field.
+    x: i32, z: i32, there: bool,
+    /// The whole of a large field, two times. The one that is not shown gets its blocks over some pictures, and then it is shown.
+    whole: [u32; 2], shown: u64, since: u32, blocks: Vec<Vec<bool>>, todo: Vec<bool>, fills: bool, far: Vec<Vec<u32>>,
+    /// The two numbers for the way that the blades lie, as `dot_of` has them, for each lean.
+    ways: [u32; 32],
+}
+
+fn no_map() -> Map {
+    let ways = [0u32; 32]
+    for i in 0u32..32 { ways[i.to_u64()] = dot_of((i << 11).to_u16()) }
+    Map { number: 0, wide: 0, deep: 0, maps: [0; 3], now: 0, owed: [[], [], []], levels: [], high: [], x: 0, z: 0, there: false, whole: [0; 2], shown: 0, since: 0, blocks: [[], []], todo: [], fills: false, far: [], ways }
+}
+
+/// One cell as a dot of the map: how high, two numbers for the way that the blades lie, and the kind.
+fn dot_of(cell: u16) -> u32 {
+    let lean = scene.lean_of(cell)
+    let (x, z) = (128u32, 128u32)
+    if lean > 0 {
+        let (sin, cos) = std.f32.sin_cos((lean - 1).to_f32() * 0.39269908)
+        x = (127.5 + 127.0 * cos).to_u32()
+        z = (127.5 + 127.0 * sin).to_u32()
+    }
+    scene.height_of(cell) | (x << 8) | (z << 16) | (scene.kind_of(cell) << 24)
+}
+/// Four dots of the map as one. A kind has no middle, so it is that of one of them.
+fn mean(d: [u32; 4], pick: u64) -> u32 {
+    let (low, high) = (0u32, 0u32)
+    for x in d { low = low + (x & 0x00ff00ff); high = high + ((x >> 8) & 0xff) }
+    ((low >> 2) & 0x00ff00ff) | (((high >> 2) & 0xff) << 8) | (d[pick] & 0xff000000)
+}
+
+fn Map.has(d: Map, f: scene.Field) -> bool { f.number == d.number && f.wide.to_u64() == d.wide && f.deep.to_u64() == d.deep }
+/// If the chip has only a pane of it.
+fn Map.is_large(d: Map) -> bool { d.wide > PANE || d.deep > PANE }
+/// The size of a level of what `maps` has.
+fn Map.across(d: Map, level: u64) -> u64 { if d.is_large() { PANE >> level } else { std.num.max(d.wide >> level, 1) } }
+fn Map.along(d: Map, level: u64) -> u64 { if d.is_large() { PANE >> level } else { std.num.max(d.deep >> level, 1) } }
+/// The size of a level of the whole field, which begins with 4 cells for one dot.
+fn Map.far_across(d: Map, level: u64) -> u64 { std.num.max(d.wide >> (level + 2), 1) }
+fn Map.far_along(d: Map, level: u64) -> u64 { std.num.max(d.deep >> (level + 2), 1) }
+fn Map.blocks_across(d: Map) -> u64 { (d.wide + BLOCK - 1) / BLOCK }
+fn Map.blocks_along(d: Map) -> u64 { (d.deep + BLOCK - 1) / BLOCK }
+
+/// Takes what changed in the field, or all of it, and gives it to the next one of the maps. `x` and `z` are the place of the eye in cells.
+/// It works in its place: a copy of the map would cost more than all the rest.
+fn Map.mow(mut d: Map, f: scene.Field, x: f32, z: f32, m: scene.Mown, cells: [u16]) needs { Gl } {
+    let (wide, deep) = (f.wide.to_u64(), f.deep.to_u64())
+    if cells.len() < wide * deep || f.number == 0 { return }
+    let new = d.wide != wide || d.deep != deep
+    if new && !m.all { return }
+    if m.all { d.number = f.number }
+    if new { d.make(wide, deep); d.make_pictures() }
+    d.change(x, z, m, cells)
+    if m.all {
+        for i in 0u64..3 { d.tell(i) }
+        if d.is_large() { d.tell_all() }
+        return
+    }
+    d.now = (d.now + 1) % 3
+    d.tell(d.now)
+    if d.is_large() { d.tell_far() }
+}
+
+/// Our own copy of a field of this size, still empty.
+fn Map.make(mut d: Map, wide: u64, deep: u64) {
+    d.wide = wide
+    d.deep = deep
+    d.levels = []
+    for level in 0u64..LEVELS { d.levels.push(std.Vec.filled<u32>(d.across(level) * d.along(level), 0)) }
+    d.high = std.Vec.filled<u8>(wide / scene.TILE * (deep / scene.TILE), 0)
+    d.far = []
+    d.there = false
+    for i in 0u64..3 { d.owed[i].clear() }
+    if !d.is_large() { return }
+    for level in 0u64..LEVELS { d.far.push(std.Vec.filled<u32>(d.far_across(level) * d.far_along(level), 0)) }
+    let many = d.blocks_across() * d.blocks_along()
+    d.todo = std.Vec.filled<bool>(many, false)
+    for i in 0u64..2 { d.blocks[i] = std.Vec.filled<bool>(many, false) }
+}
+fn Map.make_pictures(mut d: Map) needs { Gl } {
+    if d.maps[0] != 0 { Gl.drop_pictures(3, d.maps) }
+    if d.whole[0] != 0 { Gl.drop_pictures(2, d.whole); d.whole = [0; 2] }
+    Gl.unit(0x84c0 + 7)
+    for i in 0u64..3 {
+        d.maps[i] = map_picture(d.is_large())
+        for level in 0u64..LEVELS { Gl.picture(0x0de1, level.to_i32(), 0x8058, d.across(level).to_i32(), d.along(level).to_i32(), 0, 0x1908, 0x1401, .None) }
+    }
+    if !d.is_large() { return }
+    for i in 0u64..2 {
+        d.whole[i] = map_picture(false)
+        for level in 0u64..LEVELS { Gl.picture(0x0de1, level.to_i32(), 0x8058, d.far_across(level).to_i32(), d.far_along(level).to_i32(), 0, 0x1908, 0x1401, .None) }
+    }
+}
+fn map_picture(round: bool) -> u32 needs { Gl } {
+    let id = picture(0x0de1, true, true, round)
+    Gl.how(0x0de1, 0x2801, 0x2700)
+    Gl.how(0x0de1, 0x813d, LEVELS.to_i32() - 1)
+    id
+}
+
+/// What of a part lies in the field.
+fn Map.inside(d: Map, p: scene.Part) -> Option<scene.Part> {
+    let (wide, deep) = (d.wide.to_u32(), d.deep.to_u32())
+    if p.x >= wide || p.z >= deep || p.wide == 0 || p.deep == 0 { return .None }
+    .Some(scene.Part { x: p.x, z: p.z, wide: std.num.min(p.wide, wide - p.x), deep: std.num.min(p.deep, deep - p.z) })
+}
+/// What of a part of the field lies in the pane.
+fn Map.in_pane(d: Map, p: scene.Part) -> Option<scene.Part> {
+    let (x0, z0) = (std.num.max(p.x.to_i32(), d.x), std.num.max(p.z.to_i32(), d.z))
+    let (x1, z1) = (std.num.min((p.x + p.wide).to_i32(), d.x + PANE.to_i32()), std.num.min((p.z + p.deep).to_i32(), d.z + PANE.to_i32()))
+    if x0 >= x1 || z0 >= z1 { .None } else { .Some(scene.Part { x: x0.to_u32(), z: z0.to_u32(), wide: (x1 - x0).to_u32(), deep: (z1 - z0).to_u32() }) }
+}
+
+/// Our own copy of the field gets what changed, and what comes new when the eye moved. It notes what each picture of the chip does not have now.
+fn Map.change(mut d: Map, x: f32, z: f32, m: scene.Mown, cells: [u16]) {
+    let parts: Vec<scene.Part> = []
+    if m.all { parts.push(scene.Part { x: 0, z: 0, wide: d.wide.to_u32(), deep: d.deep.to_u32() }) }
+    else { for k in 0..std.num.min(m.many.to_u64(), scene.PARTS) { if d.inside(m.parts[k]) is .Some(p) { parts.push(p) } } }
+    if !d.is_large() {
+        for p in parts { d.take(p, cells); d.owe(p) }
+        return
+    }
+    for p in parts { d.take_far(p, cells) }
+    if m.all { d.there = false }
+    for p in d.follow(x, z) { d.take_near(p, cells); d.owe(p) }
+    // Then the whole pane came new.
+    if m.all { return }
+    for p in parts { if d.in_pane(p) is .Some(q) { d.take_near(q, cells); d.owe(q) } }
+}
+
+/// Each of the three maps must get this part. What lies on or beside another part joins it: the last three pictures of a machine are one part.
+fn Map.owe(mut d: Map, p: scene.Part) {
+    for i in 0u64..3 {
+        let joined = false
+        for k in 0..d.owed[i].len() {
+            let both = d.owed[i][k].with(p)
+            if both.cells() <= d.owed[i][k].cells() + p.cells() { d.owed[i][k] = both; joined = true; break }
+        }
+        if !joined { d.owed[i].push(p) }
+    }
+}
+
+/// The first cell of the pane for an eye at this cell. It stays where it is while the eye is near its middle, so an eye that shakes costs nothing.
+fn pane_at(x: f32, was: i32, there: bool) -> i32 {
+    // Also for a number that is none.
+    let x = if x > -4096.0 { std.f32.min(x, 8192.0) } else { -4096.0 }
+    let half = PANE.to_i32() / 2
+    if there && std.f32.abs(x - (was + half).to_f32()) <= LATE { return was }
+    std.f32.floor(x / PACE.to_f32() + 0.5).to_i32() * PACE - half
+}
+
+/// Moves the pane to the eye, and says which parts of the field come new into it: at most a strip for each way, or all of it.
+fn Map.follow(mut d: Map, x: f32, z: f32) -> Vec<scene.Part> {
+    let (was_x, was_z, size) = (d.x, d.z, PANE.to_i32())
+    d.x = pane_at(x, was_x, d.there)
+    d.z = pane_at(z, was_z, d.there)
+    let (go_x, go_z) = (d.x - was_x, d.z - was_z)
+    let out: Vec<scene.Part> = []
+    if d.there && go_x == 0 && go_z == 0 { return out }
+    // Each strip as the first cell and the one after the last.
+    let strips: Vec<[i32; 4]> = []
+    if !d.there || std.num.max(go_x, -go_x) >= size || std.num.max(go_z, -go_z) >= size {
+        strips.push([d.x, d.z, d.x + size, d.z + size])
+        for i in 0u64..3 { d.owed[i].clear() }
+    } else {
+        if go_x > 0 { strips.push([was_x + size, d.z, d.x + size, d.z + size]) }
+        if go_x < 0 { strips.push([d.x, d.z, was_x, d.z + size]) }
+        let (x0, x1) = (std.num.max(was_x, d.x), std.num.min(was_x, d.x) + size)
+        if go_z > 0 { strips.push([x0, was_z + size, x1, d.z + size]) }
+        if go_z < 0 { strips.push([x0, d.z, x1, was_z]) }
+    }
+    d.there = true
+    for s in strips {
+        let (x0, z0, x1, z1) = (std.num.max(s[0], 0), std.num.max(s[1], 0), std.num.min(s[2], d.wide.to_i32()), std.num.min(s[3], d.deep.to_i32()))
+        if x0 < x1 && z0 < z1 { out.push(scene.Part { x: x0.to_u32(), z: z0.to_u32(), wide: (x1 - x0).to_u32(), deep: (z1 - z0).to_u32() }) }
+    }
+    out
+}
+
+/// The same part in one level, as from and to. A level has half of the one before it, so a part gets a dot more at most.
+fn level_of(p: scene.Part, level: u64, across: u64, along: u64) -> (u64, u64, u64, u64) {
+    let (x, z, more) = (p.x.to_u64(), p.z.to_u64(), (1u64 << level) - 1)
+    (x >> level, z >> level, std.num.min((x + p.wide.to_u64() + more) >> level, across), std.num.min((z + p.deep.to_u64() + more) >> level, along))
+}
+fn Map.part_in(d: Map, p: scene.Part, level: u64) -> (u64, u64, u64, u64) { level_of(p, level, d.across(level), d.along(level)) }
+
+fn Map.dot(d: Map, cell: u16) -> u32 { d.ways[(cell >> 11).to_u64()] | scene.height_of(cell) | (scene.kind_of(cell) << 24) }
+
+/// How high the grass is in the tiles of a part.
+fn Map.rise(mut d: Map, p: scene.Part, cells: [u16]) {
+    let (x0, z0, x1, z1) = (p.x.to_u64(), p.z.to_u64(), (p.x + p.wide).to_u64(), (p.z + p.deep).to_u64())
+    for tz in z0 / scene.TILE..(z1 - 1) / scene.TILE + 1 { for tx in x0 / scene.TILE..(x1 - 1) / scene.TILE + 1 {
+        let most: u32 = 0
+        for z in 0..scene.TILE { for x in 0..scene.TILE { most = std.num.max(most, scene.height_of(cells[(tz * scene.TILE + z) * d.wide + tx * scene.TILE + x])) } }
+        d.high[tz * (d.wide / scene.TILE) + tx] = most.to_u8()
+    } }
+}
+
+/// Changes a part in our own copy of a small field: its dots, those of the levels above it, and how high the grass of its tiles is.
+fn Map.take(mut d: Map, p: scene.Part, cells: [u16]) {
+    let (x0, z0, x1, z1) = d.part_in(p, 0)
+    for z in z0..z1 { for x in x0..x1 { d.levels[0][z * d.wide + x] = d.dot(cells[z * d.wide + x]) } }
+    d.rise(p, cells)
+    for level in 1u64..LEVELS {
+        let (a, b, a2, b2) = d.part_in(p, level)
+        next_level(mut d.levels, level, d.across(level), d.across(level - 1), d.along(level - 1), (a, b, a2, b2))
+    }
+}
+/// Makes a part of one level from the one below it.
+fn next_level(mut levels: Vec<Vec<u32>>, level: u64, wide: u64, below: u64, rows: u64, part: (u64, u64, u64, u64)) {
+    let (a, b, a2, b2) = part
+    // A map of one row has nothing beside it.
+    let (right, down) = (if below > 1 { 1u64 } else { 0 }, if rows > 1 { below } else { 0 })
+    for z in b..b2 { for x in a..a2 {
+        let at = z * 2 * below + x * 2
+        let four = [levels[level - 1][at], levels[level - 1][at + right], levels[level - 1][at + down], levels[level - 1][at + down + right]]
+        levels[level][z * wide + x] = mean(four, (x + z) & 3)
+    } }
+}
+
+/// Changes a part in our own copy of a whole large field, which has one dot for 4 by 4 cells and has the same dots as the levels of a small one.
+fn Map.take_far(mut d: Map, p: scene.Part, cells: [u16]) {
+    let wide = d.wide
+    let (a, b, a2, b2) = level_of(p, 2, d.far_across(0), d.far_along(0))
+    let across = d.far_across(0)
+    for z in b..b2 { for x in a..a2 {
+        let four = [0u32; 4]
+        for j in 0u64..4 {
+            let (hx, hz) = (x * 2 + (j & 1), z * 2 + (j >> 1))
+            let at = hz * 2 * wide + hx * 2
+            four[j] = mean([d.dot(cells[at]), d.dot(cells[at + 1]), d.dot(cells[at + wide]), d.dot(cells[at + wide + 1])], (hx + hz) & 3)
+        }
+        d.far[0][z * across + x] = mean(four, (x + z) & 3)
+    } }
+    d.rise(p, cells)
+    for level in 1u64..LEVELS {
+        let part = level_of(p, level + 2, d.far_across(level), d.far_along(level))
+        next_level(mut d.far, level, d.far_across(level), d.far_across(level - 1), d.far_along(level - 1), part)
+    }
+    for z in p.z.to_u64() / BLOCK..((p.z + p.deep).to_u64() - 1) / BLOCK + 1 { for x in p.x.to_u64() / BLOCK..((p.x + p.wide).to_u64() - 1) / BLOCK + 1 {
+        for i in 0u64..2 { d.blocks[i][z * d.blocks_across() + x] = true }
+    } }
+}
+
+/// Changes a part of the pane, after `take_far`: the first two levels come from the cells, and the others are those of the whole field.
+fn Map.take_near(mut d: Map, p: scene.Part, cells: [u16]) {
+    let (x0, z0, x1, z1) = level_of(p, 0, d.wide, d.deep)
+    for z in z0..z1 {
+        let (from, to) = (z * d.wide, (z & (PANE - 1)) * PANE)
+        for x in x0..x1 { d.levels[0][to + (x & (PANE - 1))] = d.dot(cells[from + x]) }
+    }
+    let (a, b, a2, b2) = level_of(p, 1, d.wide >> 1, d.deep >> 1)
+    for z in b..b2 { for x in a..a2 {
+        let at = ((z * 2) & (PANE - 1)) * PANE + ((x * 2) & (PANE - 1))
+        let four = [d.levels[0][at], d.levels[0][at + 1], d.levels[0][at + PANE], d.levels[0][at + PANE + 1]]
+        d.levels[1][(z & (PANE / 2 - 1)) * (PANE / 2) + (x & (PANE / 2 - 1))] = mean(four, (x + z) & 3)
+    } }
+    for level in 2u64..LEVELS {
+        let (size, across) = (PANE >> level, d.far_across(level - 2))
+        let (a, b, a2, b2) = level_of(p, level, across, d.far_along(level - 2))
+        for z in b..b2 { for x in a..a2 { d.levels[level][(z & (size - 1)) * size + (x & (size - 1))] = d.far[level - 2][z * across + x] } }
+    }
+}
+
+/// Gives a part of one level to the picture that is bound. The level goes round, so one part may be four.
+fn send_part(level: u64, all: Vec<u32>, wide: u64, high: u64, part: (u64, u64, u64, u64)) needs { Gl } {
+    let (a, b, a2, b2) = part
+    let z = b
+    while z < b2 {
+        let (at_z, x) = (z % high, a)
+        let deep = std.num.min(b2 - z, high - at_z)
+        while x < a2 {
+            let at_x = x % wide
+            let many = std.num.min(a2 - x, wide - at_x)
+            Gl.part_of(0x0de1, level.to_i32(), at_x.to_i32(), at_z.to_i32(), many.to_i32(), deep.to_i32(), 0x1908, 0x1401, all.view_of()[at_z * wide + at_x..(at_z + deep - 1) * wide + at_x + many])
+            x = x + many
+        }
+        z = z + deep
+    }
+}
+
+/// Gives one of the three maps all that it does not have.
+fn Map.tell(mut d: Map, which: u64) needs { Gl } {
+    // A strip that the eye left behind is not in the pane any more.
+    let parts: Vec<scene.Part> = []
+    for p in d.owed[which] { if !d.is_large() { parts.push(p) } else if d.in_pane(p) is .Some(q) { parts.push(q) } }
+    d.owed[which].clear()
+    if parts.is_empty() { return }
+    Gl.unit(0x84c0 + 7)
+    Gl.bind_picture(0x0de1, d.maps[which])
+    for level in 0u64..LEVELS {
+        let (wide, high) = (d.across(level), d.along(level))
+        Gl.store_how(0x0cf2, wide.to_i32())
+        // The last levels are small: with many parts one call for all of a level is quicker.
+        if level > 2 && parts.len() > 2 { send_part(level, d.levels[level], wide, high, (0, 0, wide, high)); continue }
+        for p in parts { send_part(level, d.levels[level], wide, high, if d.is_large() { level_of(p, level, d.wide >> level, d.deep >> level) } else { d.part_in(p, level) }) }
+    }
+    Gl.store_how(0x0cf2, 0)
+}
+
+/// Gives the whole of a large field to both of its pictures.
+fn Map.tell_all(mut d: Map) needs { Gl } {
+    Gl.unit(0x84c0 + 7)
+    for i in 0u64..2 {
+        Gl.bind_picture(0x0de1, d.whole[i])
+        for level in 0u64..LEVELS { send_part(level, d.far[level], d.far_across(level), d.far_along(level), (0, 0, d.far_across(level), d.far_along(level))) }
+        for k in 0..d.todo.len() { d.blocks[i][k] = false; d.todo[k] = false }
+    }
+    d.fills = false
+    d.since = 0
+}
+
+/// The next run of blocks that the hidden picture still needs: its first block, and how many there are in this row.
+fn Map.next_run(mut d: Map) -> Option<(u64, u64, u64)> {
+    let across = d.blocks_across()
+    for z in 0..d.blocks_along() { for x in 0..across {
+        if !d.todo[z * across + x] { continue }
+        let end = x
+        while end < across && d.todo[z * across + end] { d.todo[z * across + end] = false; end = end + 1 }
+        return .Some((x, z, end - x))
+    } }
+    .None
+}
+
+/// Gives the hidden picture of the whole field a part of what it needs, and shows it when it has all. So 60 machines far from the eye cost no more than CALLS in one picture, and what they do comes some pictures later.
+fn Map.tell_far(mut d: Map) needs { Gl } {
+    d.since = d.since + 1
+    if d.since < RESTS { return }
+    let hidden = 1 - d.shown
+    if !d.fills {
+        for k in 0..d.todo.len() { if d.blocks[hidden][k] { d.todo[k] = true; d.blocks[hidden][k] = false; d.fills = true } }
+        if !d.fills { return }
+    }
+    Gl.unit(0x84c0 + 7)
+    Gl.bind_picture(0x0de1, d.whole[hidden])
+    let calls: u32 = 0
+    while calls < CALLS {
+        if d.next_run() is .Some((x, z, many)) {
+            let p = scene.Part { x: (x * BLOCK).to_u32(), z: (z * BLOCK).to_u32(), wide: (many * BLOCK).to_u32(), deep: BLOCK.to_u32() }
+            for level in 0u64..2 {
+                Gl.store_how(0x0cf2, d.far_across(level).to_i32())
+                send_part(level, d.far[level], d.far_across(level), d.far_along(level), level_of(p, level + 2, d.far_across(level), d.far_along(level)))
+                calls = calls + 1
+            }
+            continue
+        }
+        Gl.store_how(0x0cf2, 0)
+        for level in 2u64..LEVELS { send_part(level, d.far[level], d.far_across(level), d.far_along(level), (0, 0, d.far_across(level), d.far_along(level))) }
+        d.fills = false
+        d.shown = hidden
+        d.since = 0
+        return
+    }
+    Gl.store_how(0x0cf2, 0)
+}
+
+/// What the shader of the ground wants to know of a pane: the place of the eye in it in cells, and from where on, and how quickly, the ground goes over into the other picture.
+fn Map.pane(d: Map, x: f32, z: f32) -> [f32; 4] {
+    let (half, off) = (PANE.to_f32() * 0.5, PANE.to_f32() * 0.5 - SURE)
+    let (mid_x, mid_z) = (d.x.to_f32() + half, d.z.to_f32() + half)
+    [std.f32.clamp(x, mid_x - off, mid_x + off), std.f32.clamp(z, mid_z - off, mid_z + off), LEAVES, 1.0 / (SURE - 2.0 - LEAVES)]
+}

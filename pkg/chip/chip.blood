@@ -124,7 +124,7 @@ fn skill(mut made: Made, steps: str, points: str, dots: str) -> Skill needs { Gl
     let p = made.program(steps, points, dots)
     if p == 0 { return NO_SKILL }
     Gl.use_program(p)
-    for (name, unit) in [(c"color", 0i32), (c"relief", 1), (c"light9", 2), (c"side", 3), (c"dark", 4), (c"world", 5), (c"still", 6), (c"map", 7), (c"grain", 8), (c"air", 9)] { Gl.set_int(Gl.place(p, name), unit) }
+    for (name, unit) in [(c"color", 0i32), (c"relief", 1), (c"light9", 2), (c"side", 3), (c"dark", 4), (c"world", 5), (c"still", 6), (c"map", 7), (c"grain", 8), (c"air", 9), (c"whole", 10)] { Gl.set_int(Gl.place(p, name), unit) }
     Skill { program: p, see: Gl.place(p, c"see"), stand: Gl.place(p, c"stand"), shade: Gl.place(p, c"shade"), eye: Gl.place(p, c"eye"), lamp: Gl.place(p, c"lamp"), lampto: Gl.place(p, c"lampto"), color: Gl.place(p, c"lampcolor"), cone: Gl.place(p, c"cone"), dust: Gl.place(p, c"dust"), glow: Gl.place(p, c"glow"), bones: Gl.place(p, c"bones"), six: Gl.place(p, c"six"), ground: Gl.place(p, c"ground"), sight: Gl.place(p, c"sight"), sparks: Gl.place(p, c"sparks"), stays: Gl.place(p, c"stays"), haze: Gl.place(p, c"haze"), rest: Gl.place(p, c"rest"), glows: Gl.place(p, c"glows") }
 }
 
@@ -384,7 +384,6 @@ fn Chip.moment(c: Chip, s: scene.Scene) -> Moment {
         m.to = flipped(s.sun.to)
         m.lamp = flipped(s.sun.near)
         m.shade = sunny(m.to, m.lamp, s.sun.near_wide, SHADE)
-        m.rest = rest_of(s)
     }
     if c.map_works() { for i in 0..s.many_bodies.to_u64() { m.six.push(c.six(flipped(s.bodies[i].at.out(v(0.0, -1.05, 0.0))))) } }
     m
@@ -506,7 +505,7 @@ pub fn Chip.draw(mut c: Chip, mut s: scene.Scene, st: stage.Stage, art: [u8]) ne
     Gl.on(0x0b44)
     // A field has a day and a night, and neither may stop the game when it comes. So both are made with the first picture.
     if own && !c.day.bright && (s.sun.on || s.field.number != 0) { c.make_sun(); c.make_flecks() }
-    if own && s.sun.on { c.rest(s, m.rest) }
+    if own && s.sun.on { m.rest = c.rest(s) }
     if own && s.field.number != 0 { c.draw_wind(s.field, m) }
     c.shadow(s, m)
     let small = own && c.small != 0

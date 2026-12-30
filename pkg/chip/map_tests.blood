@@ -1,0 +1,150 @@
+namespace chip
+
+test "a cell becomes a dot, and four dots one" {
+    assert dot_of(scene.cell(200, 3, 0)) == (200 | (128 << 8) | (128 << 16) | (3 << 24))
+    let east = dot_of(scene.cell(0, 0, 1))
+    assert (east >> 8) & 255 == 254 && (east >> 16) & 255 == 127
+    let four = [dot_of(scene.cell(0, 1, 0)), dot_of(scene.cell(100, 2, 0)), dot_of(scene.cell(200, 5, 0)), dot_of(scene.cell(100, 7, 0))]
+    let one = mean(four, 2)
+    assert one & 255 == 100 && one >> 24 == 5 && (one >> 8) & 255 == 128
+}
+
+/// A map with cells that look like chance.
+fn a_map(wide: u64, deep: u64) -> (Map, Vec<u16>) {
+    let cells = std.Vec.filled<u16>(wide * deep, 0)
+    for i in 0..wide * deep { let k = chance(i.to_u32()); cells[i] = scene.cell(k, k & 7, (k >> 3) % 17) }
+    let d = no_map()
+    d.make(wide, deep)
+    (d, cells)
+}
+fn all() -> scene.Mown { scene.Mown.new(true) }
+fn none() -> scene.Mown { scene.Mown.new(false) }
+fn one(x: u32, z: u32, wide: u32, deep: u32) -> scene.Mown { let m = none(); m.add(x, z, wide, deep); m }
+fn cells_of(parts: Vec<scene.Part>) -> u64 { let sum: u64 = 0; for p in parts { sum = sum + p.cells() }; sum }
+
+test "a small change in the map changes the levels above it as a whole new map does" {
+    let (wide, deep) = (64u64, 24u64)
+    let (d, cells) = a_map(wide, deep)
+    let (e, _) = a_map(wide, deep)
+    d.change(0.0, 0.0, all(), cells)
+    let part = scene.Part { x: 61, z: 13, wide: 9, deep: 5 }
+    assert d.inside(part) is .Some(p) && p.wide == 3 && p.deep == 5
+    assert d.inside(scene.Part { x: 64, z: 0, wide: 1, deep: 1 }) is .None
+    for z in 13u64..18 { for x in 61u64..64 { cells[z * wide + x] = scene.cell(255, 6, 3) } }
+    d.change(0.0, 0.0, one(61, 13, 9, 5), cells)
+    e.change(0.0, 0.0, all(), cells)
+    for level in 0u64..LEVELS { for i in 0..d.levels[level].len() { assert d.levels[level][i] == e.levels[level][i] } }
+    for i in 0..d.high.len() { assert d.high[i] == e.high[i] }
+    assert d.high[1 * 8 + 7] == 255
+}
+
+/// How many dots of the pane are not what the field has there. `small` is the same field as a small one has it, or as a large one that began new.
+fn wrong(d: Map, cells: Vec<u16>) -> u64 {
+    let (e, bad) = (no_map(), 0u64)
+    e.make(d.wide, d.deep)
+    e.change(d.x.to_f32() + 256.0, d.z.to_f32() + 256.0, all(), cells)
+    for level in 0u64..LEVELS {
+        let size = PANE >> level
+        for z in 0..size { for x in 0..size {
+            let (fx, fz) = (d.x + (x << level).to_i32(), d.z + (z << level).to_i32())
+            if fx < 0 || fz < 0 || fx >= d.wide.to_i32() || fz >= d.deep.to_i32() { continue }
+            let (cx, cz) = ((fx.to_u64() >> level) & (size - 1), (fz.to_u64() >> level) & (size - 1))
+            if d.levels[level][cz * size + cx] != e.levels[level][cz * size + cx] { bad = bad + 1 }
+            if level == 0 && d.levels[0][cz * size + cx] != dot_of(cells[fz.to_u64() * d.wide + fx.to_u64()]) { bad = bad + 1 }
+        } }
+        for i in 0..d.far[level].len() { if d.far[level][i] != e.far[level][i] { bad = bad + 1 } }
+    }
+    for i in 0..d.high.len() { if d.high[i] != e.high[i] { bad = bad + 1 } }
+    bad
+}
+
+test "a large field has its pane round the eye, and only the strips come new" {
+    let (d, cells) = a_map(1024, 768)
+    d.change(500.0, 300.0, all(), cells)
+    assert d.x == 256 && d.z == 32
+    assert cells_of(d.owed[0]) == 512 * 512 && wrong(d, cells) == 0
+    for i in 0u64..3 { d.owed[i].clear() }
+    // An eye that shakes moves nothing.
+    d.change(520.0, 290.0, none(), cells)
+    assert d.x == 256 && d.owed[0].is_empty()
+    // It goes on: one strip of 32 cells for each way.
+    d.change(537.0, 263.0, none(), cells)
+    assert d.x == 288 && d.z == 0
+    assert cells_of(d.owed[0]) == 32 * 512 + 32 * 480 && wrong(d, cells) == 0
+    // One map has it, and the others do not.
+    d.owed[1].clear()
+    d.change(570.0, 263.0, none(), cells)
+    assert cells_of(d.owed[1]) == 32 * 512 && cells_of(d.owed[2]) > 32 * 1000 && wrong(d, cells) == 0
+}
+
+test "an eye that walks over all of the field always has the right pane, also over the edge" {
+    let (d, cells) = a_map(1024, 768)
+    d.change(-90.0, -300.0, all(), cells)
+    assert wrong(d, cells) == 0
+    for i in 0u32..30 {
+        let t = i.to_f32()
+        d.change(-90.0 + t * 43.0, -300.0 + t * 51.0, none(), cells)
+        if i % 5 == 0 { assert wrong(d, cells) == 0 }
+    }
+    // And back in larger steps.
+    for i in 0u32..6 { d.change(1100.0 - i.to_f32() * 190.0, 1200.0 - i.to_f32() * 210.0, none(), cells); assert wrong(d, cells) == 0 }
+}
+
+test "an eye that jumps over the world gets all of its pane, and so does one with a number that is none" {
+    let (d, cells) = a_map(2048, 640)
+    d.change(200.0, 300.0, all(), cells)
+    for i in 0u64..3 { d.owed[i].clear() }
+    d.change(1700.0, 300.0, none(), cells)
+    assert d.x == 1440 && d.owed[0].len() == 1 && cells_of(d.owed[0]) == 512 * 512 && wrong(d, cells) == 0
+    let bad = 0.0f32 / 0.0
+    d.change(bad, bad, none(), cells)
+    d.change(90000.0, -90000.0, none(), cells)
+    d.change(1700.0, 300.0, none(), cells)
+    assert d.x == 1440 && wrong(d, cells) == 0
+}
+
+fn mown(mut cells: Vec<u16>, x0: u64, z0: u64, wide: u64, deep: u64) { for z in z0..z0 + deep { for x in x0..x0 + wide { cells[z * 1024 + x] = scene.cell(34, 5, 9) } } }
+
+test "what changes near the eye goes into the pane, also over its seam, and what changes far away only into the whole field" {
+    let (d, cells) = a_map(1024, 1024)
+    d.change(700.0, 700.0, all(), cells)
+    for i in 0u64..3 { d.owed[i].clear() }
+    for i in 0u64..2 { for k in 0..d.blocks[i].len() { d.blocks[i][k] = false } }
+    // The cells 510 to 515 lie at both ends of the picture.
+    mown(mut cells, 510, 509, 6, 7)
+    d.change(700.0, 700.0, one(510, 509, 6, 7), cells)
+    assert d.owed[2].len() == 1 && wrong(d, cells) == 0
+    assert d.levels[0][511 * 512 + 511] == d.levels[0][0] && d.levels[0][0] == dot_of(scene.cell(34, 5, 9))
+    // It lies in four blocks of the whole field.
+    let many: u32 = 0
+    for one in d.blocks[0] { if one { many = many + 1 } }
+    assert many == 4 && d.blocks[1][7 * 16 + 7] && d.blocks[1][8 * 16 + 8]
+    mown(mut cells, 40, 60, 8, 8)
+    d.change(700.0, 700.0, one(40, 60, 8, 8), cells)
+    assert d.owed[2].len() == 1 && d.blocks[0][0] && d.blocks[0][16] && !d.blocks[0][1] && wrong(d, cells) == 0
+    // When the eye comes there, it is there.
+    d.change(50.0, 50.0, none(), cells)
+    assert wrong(d, cells) == 0
+}
+
+test "blocks beside each other are one run, and each comes one time" {
+    let (d, _) = a_map(2048, 1024)
+    for k in [3u64, 4, 5, 9, 32, 511] { d.todo[k] = true }
+    let runs: Vec<(u64, u64, u64)> = []
+    loop { if d.next_run() is .Some(r) { runs.push(r) } else { break } }
+    assert runs.len() == 4
+    assert runs[0] == (3, 0, 3) && runs[1] == (9, 0, 1) && runs[2] == (0, 1, 1) && runs[3] == (31, 15, 1)
+}
+
+test "the ground goes over into the whole field before the pane ends" {
+    let (d, _) = a_map(1024, 1024)
+    for i in 0u32..200 {
+        let x = 300.0 + i.to_f32() * 3.7
+        d.follow(x, 500.0)
+        let p = d.pane(x, 500.0)
+        // The last dot that comes from the pane, to both sides.
+        let end = p[2] + 1.0 / p[3]
+        assert p[0] - end >= d.x.to_f32() + 1.0 && p[0] + end <= d.x.to_f32() + 511.0
+        assert std.f32.abs(p[0] - x) < 0.01
+    }
+}

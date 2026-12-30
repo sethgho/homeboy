@@ -13,14 +13,38 @@ test "blades lie the way that the mower went" {
     assert lean_to(1.0, -0.01) == 1 && lean_to(0.0, 0.0) == 0
 }
 
-test "after 16 parts of a map the last one grows" {
+test "parts of a map that do not fit join, and none is lost" {
     let m = Mown.new(false)
-    for i in 0u32..16 { m.add(i * 10, 0, 4, 4) }
+    for i in 0u32..64 { m.add(i * 30, 0, 4, 4) }
     m.add(5, 5, 0, 4)
-    m.add(200, 30, 10, 2)
-    assert m.many == 16
-    let p = m.parts[15]
-    assert p.x == 150 && p.z == 0 && p.wide == 60 && p.deep == 32
+    assert m.many == 64
+    // One more joins the one beside it, and not one far away.
+    m.add(301, 20, 10, 2)
+    assert m.many == 64
+    let p = m.parts[10]
+    assert p.x == 300 && p.z == 0 && p.wide == 11 && p.deep == 22
+    // Whatever comes, each cell of it is in some part.
+    let (dice, all): (u32, Vec<Part>) = (5, [])
+    for _ in 0..400 {
+        dice = dice.wrapping_mul(1664525).wrapping_add(1013904223)
+        let p = Part { x: (dice >> 5) % 2000, z: (dice >> 16) % 2000, wide: 1 + (dice >> 8) % 40, deep: 1 + (dice >> 12) % 8 }
+        all.push(p)
+        m.add(p.x, p.z, p.wide, p.deep)
+    }
+    assert m.many == 64
+    for p in all {
+        let there = false
+        for q in m.parts { if q.x <= p.x && q.z <= p.z && q.x + q.wide >= p.x + p.wide && q.z + q.deep >= p.z + p.deep { there = true } }
+        assert there
+    }
+}
+
+test "a machine that goes on is one part, and two of them are two" {
+    let m = Mown.new(false)
+    for i in 0u32..20 { m.add(100 + i, 40, 5, 8); m.add(900, 700 - i, 8, 4) }
+    assert m.many == 2
+    assert m.parts[0].x == 100 && m.parts[0].wide == 24 && m.parts[0].deep == 8
+    assert m.parts[1].z == 681 && m.parts[1].deep == 23 && m.parts[1].wide == 8
 }
 
 test "a day is off until the game says it, and becomes one that the chip can draw" {
@@ -31,13 +55,20 @@ test "a day is off until the game says it, and becomes one that the chip can dra
     s.many_bits = 9000
     s.close()
     assert s.sun.to.y == 1.0 && s.sun.near_wide == 1.0 && !s.lamp.on
-    assert s.field.number == 3 && s.field.wide == 512 && s.field.deep == 72 && s.field.thick == 1.0
+    assert s.field.number == 3 && s.field.wide == 992 && s.field.deep == 64 && s.field.thick == 1.0
     assert s.many_bits == 512
     let none = 0.0f32 / 0.0
     s.field = Field { step: none, tall: none, thick: none, blade: none, ..s.field }
     s.sun.near_wide = none
     s.close()
     assert s.field.step == 0.02 && s.field.tall == 0.01 && s.field.thick == 0.2 && s.field.blade == 0.002 && s.sun.near_wide == 1.0
+    // A side that is too long is cut, and a small field goes by 8.
+    s.field = Field { wide: 90000, deep: 2047, ..s.field }
+    s.close()
+    assert s.field.wide == 2048 && s.field.deep == 2016
+    s.field = Field { wide: 510, deep: 77, ..s.field }
+    s.close()
+    assert s.field.wide == 504 && s.field.deep == 72
     s.field.deep = 7
     s.close()
     assert s.field.number == 0
@@ -76,4 +107,14 @@ test "a gust is where the game put it, across the wind" {
     assert std.f32.abs(f.wind_at(20.0, 40.0) - calm.wind_at(20.0, 40.0) - 1.0) < 0.001
     assert f.wind_at(3.0, 80.0) - calm.wind_at(3.0, 80.0) < 0.01
     assert NO_FIELD.wind_at(1.0, 1.0) == 0.0
+}
+
+test "a part outside of any map is dropped, and one over the edge is cut" {
+    let m = Mown.new(false)
+    m.add(10, 10, 4, 4)
+    m.add((-1i32).to_u32(), 10, 4, 4)
+    m.add(10, (-3i32).to_u32(), 4, 4)
+    m.add(2046, 2040, 0xffffffff, 0xffffffff)
+    assert m.many == 2 && m.parts[0].x == 10 && m.parts[0].cells() == 16
+    assert m.parts[1].wide == 2 && m.parts[1].deep == 8
 }

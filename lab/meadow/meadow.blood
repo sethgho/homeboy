@@ -2,17 +2,23 @@
 ///     film try:0,A,B,C     the eye: A is its turn in degrees, B how high in centimetres, C how far behind the mower
 ///     film try:1,A,0,0     leaves out: 1 the field, 2 the sun, 4 the sky, 8 the bits, 16 the inks, 32 the ruins. 64 puts a lamp on the mower, and 128 leaves out the counter
 ///     film try:2,A,B,0     the sun: A its turn in degrees, B how high in degrees
+///     film try:4,A,B,C     the wide world: 256 metres on a side in the place of 64, and the mower at B and C in metres. A is 1 for the world alone, and 2 for the load of a large game too: 60 robots that cut everywhere, and grass that grows again, one strip of 256 by 8 cells in each step
+///     film try:5,A,B,0     how far the eye looks down, in degrees: 0 is as the meadow has it. B is how far the mower goes in one step, in centimetres
 ///     film try:3,A,B,C     what makes it quicker: A how thick the grass is, and B how fine the picture is, both in hundredths. With C 1 it has 30 pictures in a second
 namespace meadow
 
 const WIDE: u64 = 512
 const STEP: f32 = 0.125
-const SIDE: f32 = 64.0
+/// The cells of a side of the wide world.
+const WORLD: u64 = 2048
+const ROBOTS: u64 = 60
 
 @repr(C) @derive(Copy) struct Chaff { at: stage.Vec3, go: stage.Vec3, turn: f32, age: f32 }
 @repr(C) @derive(Copy)
+struct Robot { x: f32, z: f32, way: f32 }
+@repr(C) @derive(Copy)
 struct Game {
-    cells: [u16; 262144], time: f32, x: f32, z: f32, way: f32, row: u32, told: scene.Mown,
+    cells: [u16; 4194304], wide: u64, loaded: bool, nod: f32, pace: f32, strip: u32, robots: [Robot; 60], time: f32, x: f32, z: f32, way: f32, row: u32, told: scene.Mown,
     turn: f32, high: f32, back: f32, leaves: u32, sun_turn: f32, sun_high: f32, stick: [f32; 2], next: u64, chaff: [Chaff; 480], dice: u32, eaten: u32, steps: u32, thick: f32, fine: f32, slow: bool,
 }
 
@@ -21,31 +27,76 @@ fn chance(mut g: Game) -> f32 { g.dice = g.dice.wrapping_mul(1664525).wrapping_a
 
 @export("cart_size") pub fn cart_size() -> u32 { std.mem.size_of<Game>().to_u32() }
 @export("cart_start") pub fn cart_start(mut g: Game, _dice: u32) {
-    g.dice = 7
+    g.wide = WIDE; g.pace = 0.035
+    g.grow_all()
     g.thick = 1.0; g.fine = 1.0
     g.x = 24.0; g.z = 14.0; g.way = 1.0
     g.turn = 0.35; g.high = 2.0; g.back = 5.0; g.sun_turn = -0.5; g.sun_high = 0.38
-    for z in 0..WIDE { for x in 0..WIDE {
+    g.told = scene.Mown.new(false)
+}
+
+/// All of the grass, as it is before anybody mows.
+fn Game.grow_all(mut g: Game) {
+    g.dice = 7
+    for z in 0..g.wide { for x in 0..g.wide {
         let (a, b) = (x.to_f32() * STEP, z.to_f32() * STEP)
         let soft = std.f32.sin(a * 0.31 + 1.7 * std.f32.sin(b * 0.23)) + std.f32.sin(b * 0.37 + 1.1 * std.f32.sin(a * 0.41 + 1.0))
         let height = 150.0 + soft * 40.0 + chance(mut g) * 40.0
         let kind: u32 = if soft > 1.1 { 2 } else if soft < -1.0 { 1 } else { 0 }
         let path = std.f32.abs(a - 38.0 - 3.0 * std.f32.sin(b * 0.17))
-        g.cells[z * WIDE + x] = if path < 0.9 { scene.cell((chance(mut g) * 30.0).to_u32(), 3, 0) } else { scene.cell(height.to_u32(), kind, 0) }
+        g.cells[z * g.wide + x] = if path < 0.9 { scene.cell((chance(mut g) * 30.0).to_u32(), 3, 0) } else { scene.cell(height.to_u32(), kind, 0) }
     } }
     // A line of fire, and ash with embers behind it.
-    for z in 160u64..260 { for x in 330u64..352 { if x > 340 || chance(mut g) < 0.12 { g.cells[z * WIDE + x] = scene.cell(if x > 340 { 90 + (chance(mut g) * 60.0).to_u32() } else { 0 }, 4, 0) } else { g.cells[z * WIDE + x] = scene.cell(0, 3, 0) } } }
+    for z in 160u64..260 { for x in 330u64..352 { if x > 340 || chance(mut g) < 0.12 { g.cells[z * g.wide + x] = scene.cell(if x > 340 { 90 + (chance(mut g) * 60.0).to_u32() } else { 0 }, 4, 0) } else { g.cells[z * g.wide + x] = scene.cell(0, 3, 0) } } }
     // Some rows are cut already.
     for row in 0u32..9 { for x in 0..240 { cut(mut g, 8.0 + x.to_f32() * STEP, 5.0 + row.to_f32(), if row & 1 == 0 { 1.0 } else { -1.0 }) } }
-    g.told = scene.Mown.new(false)
+}
+
+/// The wide world: the same grass, squares of 32 metres that are mown in rows this way or that way, and the robots.
+fn Game.widen(mut g: Game, loaded: bool) {
+    g.wide = WORLD
+    g.loaded = loaded
+    g.grow_all()
+    for z in 0..WORLD { for x in 0..WORLD {
+        let (a, b) = (x / 256, z / 256)
+        let lot = (a * 3 + b * 5) % 7
+        // A strip of high grass stays between two squares.
+        if lot > 3 || x % 256 < 10 || z % 256 < 10 { continue }
+        let (across, way) = if lot & 1 == 0 { (z / 8 & 1, [1.0f32, 0.0]) } else { (x / 8 & 1, [0.0f32, 1.0]) }
+        let turn = if across == 0 { 1.0f32 } else { -1.0 }
+        g.cells[z * WORLD + x] = scene.cell(34, 0, scene.lean_to(way[0] * turn, way[1] * turn))
+    } }
+    for i in 0..ROBOTS {
+        let k = i.to_f32()
+        g.robots[i] = Robot { x: 12.0 + k * 97.3 - std.f32.floor(k * 97.3 / 230.0) * 230.0, z: 6.0 + k * 4.0, way: if i & 1 == 0 { 1.0 } else { -1.0 } }
+    }
+}
+
+/// What a large game does to its map in each step: the robots go on, and one strip of the grass that was cut grows.
+fn Game.load(mut g: Game) {
+    for i in 0..ROBOTS {
+        let r = g.robots[i]
+        let x = r.x + r.way * 0.03
+        if x < 3.0 || x > 253.0 { r.way = -r.way; r.z = if r.z > 250.0 { 3.0 } else { r.z + 1.0 } } else { r.x = x }
+        g.robots[i] = r
+        cut(mut g, r.x, r.z, r.way)
+        g.told.add((r.x / STEP).to_u32(), ((r.z - 0.5) / STEP).to_u32(), 1, 8)
+    }
+    let (x0, z0) = ((g.strip % 8).to_u64() * 256, (g.strip / 8 % 256).to_u64() * 8)
+    g.strip += 1
+    for z in z0..z0 + 8 { for x in x0..x0 + 256 {
+        let c = g.cells[z * WORLD + x]
+        if scene.lean_of(c) > 0 && scene.height_of(c) < 120 { g.cells[z * WORLD + x] = c + 1 }
+    } }
+    g.told.add(x0.to_u32(), z0.to_u32(), 256, 8)
 }
 
 /// Cuts one place as wide as the mower.
 fn cut(mut g: Game, x: f32, z: f32, way: f32) {
     let (cx, z0, z1) = ((x / STEP).to_u64(), ((z - 0.5) / STEP).to_u64(), ((z + 0.5) / STEP).to_u64())
-    for k in z0..z1 { if cx < WIDE && k < WIDE {
-        let kind = scene.kind_of(g.cells[k * WIDE + cx])
-        g.cells[k * WIDE + cx] = scene.cell(34, if kind == 3 { 3 } else { 0 }, scene.lean_to(way, 0.0))
+    for k in z0..z1 { if cx < g.wide && k < g.wide {
+        let kind = scene.kind_of(g.cells[k * g.wide + cx])
+        g.cells[k * g.wide + cx] = scene.cell(34, if kind == 3 { 3 } else { 0 }, scene.lean_to(way, 0.0))
     } }
 }
 
@@ -57,14 +108,15 @@ fn cut(mut g: Game, x: f32, z: f32, way: f32) {
     g.turn += g.stick[0] * 0.03
     g.high = std.f32.clamp(g.high + g.stick[1] * 0.05, 0.4, 30.0)
     let before = g.x
-    g.x += g.way * 0.035
-    if g.x > 34.0 || g.x < 9.0 { g.way = -g.way; g.z += 1.0; if g.z > 55.0 { g.z = 14.0 } }
+    g.x += g.way * g.pace
+    if g.x > (if g.wide == WORLD { 247.0 } else { 34.0 }) || g.x < 9.0 { g.way = -g.way; g.z += 1.0; if g.z > (if g.wide == WORLD { 247.0 } else { 55.0 }) { g.z = 14.0 } }
     let blade = g.x + g.way * 0.6
     let (from, to) = (std.f32.min(before, blade), std.f32.max(before, blade))
     let x = from
     loop { cut(mut g, x, g.z, g.way); x = x + STEP * 0.9; if x > to { break } }
     // There may be more than one step before the next picture, so this only adds.
     g.told.add((from / STEP).to_u32(), ((g.z - 0.5) / STEP).to_u32(), ((to - from) / STEP).to_u32() + 3, 8)
+    if g.loaded { g.load() }
     for _ in 0..4 {
         let c = Chaff { at: v(g.x + chance(mut g) - 0.5, -0.4, g.z + 0.5), go: v(chance(mut g) - 0.5 - g.way * 0.3, -2.2 - chance(mut g) * 1.6, 1.2 + chance(mut g)), turn: chance(mut g) * 6.0, age: 0.0 }
         g.chaff[g.next] = c
@@ -84,16 +136,22 @@ fn cut(mut g: Game, x: f32, z: f32, way: f32) {
     if what == 0 { g.turn = a.to_f32() * 0.0174533; g.high = b.to_f32() * 0.01; g.back = c.to_f32() }
     if what == 1 { g.leaves = a.to_u32() }
     if what == 3 { g.thick = a.to_f32() * 0.01; g.fine = b.to_f32() * 0.01; g.slow = c == 1 }
+    if what == 4 {
+        if g.wide != WORLD || g.loaded != (a == 2) { g.widen(a == 2) }
+        g.x = std.f32.clamp(b.to_f32(), 9.0, 247.0); g.z = std.f32.clamp(c.to_f32(), 1.0, 247.0)
+    }
+    if what == 5 { g.nod = a.to_f32() * 0.0174533; g.pace = b.to_f32() * 0.01 }
     if what == 2 { g.sun_turn = a.to_f32() * 0.0174533; g.sun_high = b.to_f32() * 0.0174533 }
 }
 
 @export("cart_field") pub fn cart_field(mut g: Game, mut m: scene.Mown, mut cells: [u16]) {
     let told = g.told
     g.told = scene.Mown.new(false)
-    if m.all { for i in 0..WIDE * WIDE { cells[i] = g.cells[i] }; return }
+    let wide = g.wide
+    if m.all { for i in 0..wide * wide { cells[i] = g.cells[i] }; return }
     for k in 0..told.many.to_u64() {
         let p = told.parts[k]
-        for z in p.z.to_u64()..std.num.min((p.z + p.deep).to_u64(), WIDE) { for x in p.x.to_u64()..std.num.min((p.x + p.wide).to_u64(), WIDE) { cells[z * WIDE + x] = g.cells[z * WIDE + x] } }
+        for z in p.z.to_u64()..std.num.min((p.z + p.deep).to_u64(), wide) { for x in p.x.to_u64()..std.num.min((p.x + p.wide).to_u64(), wide) { cells[z * wide + x] = g.cells[z * wide + x] } }
         m.add(p.x, p.z, p.wide, p.deep)
     }
 }
@@ -104,7 +162,8 @@ const STORE: u64 = 1 + 196608
 /// Another row of the mower.
 @export("cart_store_now") pub fn cart_store_now(g: Game) -> u32 { (g.z + 0.5).to_u32() }
 @export("cart_store_keep") pub fn cart_store_keep(g: Game, mut store: [u8]) {
-    store[0] = 1
+    // The wide world is only a test, and nothing keeps it.
+    store[0] = if g.wide == WIDE { 1 } else { 0 }
     let (at, i) = (1u64, 0u64)
     while i < WIDE * WIDE {
         let four = small(g.cells[i]) | (small(g.cells[i + 1]) << 6) | (small(g.cells[i + 2]) << 12) | (small(g.cells[i + 3]) << 18)
@@ -181,18 +240,21 @@ fn fly(g: Game, mut s: scene.Scene) {
 
 const GREEN: scene.Kind = scene.Kind { root: stage.Vec3 { x: 0.045, y: 0.05, z: 0.018 }, tip: stage.Vec3 { x: 0.20, y: 0.30, z: 0.045 }, bloom: stage.Vec3 { x: 0.55, y: 0.44, z: 0.2 }, blooms: 0.03, glows: 0.0 }
 
+/// The place of the still shadow goes with the mower, 16 metres at a time.
+fn near(x: f32) -> f32 { std.f32.floor(x / 16.0 + 0.5) * 16.0 }
+
 @export("cart_scene") pub fn cart_scene(g: Game, mut s: scene.Scene) {
     s.house = 1 + (g.leaves & 64)
-    s.far = 90.0
+    s.far = if g.wide == WORLD { 170.0 } else { 90.0 }
     s.fine = g.fine
     s.pace = if g.slow { scene.THIRTY } else { scene.SIXTY }
     s.haze = v(0.86, 0.66, 0.44)
     let look = v(std.f32.sin(g.turn), 0.0, std.f32.cos(g.turn))
-    s.eye = stage.Place.at(g.x - look.x * g.back, -g.high, g.z - look.z * g.back).turn(g.turn).nod(if g.high > 8.0 { -0.55 } else { -0.12 })
+    s.eye = stage.Place.at(g.x - look.x * g.back, -g.high, g.z - look.z * g.back).turn(g.turn).nod(if g.nod != 0.0 { -g.nod } else if g.high > 8.0 { -0.55 } else { -0.12 })
     let (sin, cos) = std.f32.sin_cos(g.sun_high)
     let to = v(-std.f32.sin(g.sun_turn) * cos, sin, -std.f32.cos(g.sun_turn) * cos)
     if g.leaves & 2 == 0 {
-        s.sun = scene.Sun { on: true, to, color: v(3.6, 2.7, 1.7), near: v(g.x + look.x * 5.0, 0.0, g.z + look.z * 5.0), near_wide: 12.0, place: v(32.0, 0.0, 32.0), place_wide: 40.0, still: 1, edge: 0.6 }
+        s.sun = scene.Sun { on: true, to, color: v(3.6, 2.7, 1.7), near: v(g.x + look.x * 5.0, 0.0, g.z + look.z * 5.0), near_wide: 12.0, place: if g.wide == WORLD { v(near(g.x), 0.0, near(g.z)) } else { v(32.0, 0.0, 32.0) }, place_wide: 40.0, still: 1, edge: 0.6 }
     }
     if g.leaves & 64 != 0 {
         // A night with one lamp on the mower.
@@ -208,7 +270,7 @@ const GREEN: scene.Kind = scene.Kind { root: stage.Vec3 { x: 0.045, y: 0.05, z: 
         s.bars = (come * 112.0).to_u32()
     } else { s.bars = 0 }
     if g.leaves & 1 == 0 {
-        let f = scene.Field { number: 1, wide: 512, deep: 512, step: STEP, corner: v(0.0, 0.0, 0.0), tall: 0.75, wind: v(0.35, 0.0, 0.2), time: g.time, through: 0.8, thick: g.thick, ..scene.NO_FIELD }
+        let f = scene.Field { number: 1, wide: g.wide.to_u32(), deep: g.wide.to_u32(), step: STEP, corner: v(0.0, 0.0, 0.0), tall: 0.75, wind: v(0.35, 0.0, 0.2), time: g.time, through: 0.8, thick: g.thick, ..scene.NO_FIELD }
         f.kinds[0] = GREEN
         f.kinds[1] = scene.Kind { root: v(0.08, 0.06, 0.02), tip: v(0.42, 0.33, 0.12), bloom: v(0.6, 0.5, 0.25), blooms: 0.15, glows: 0.0 }
         f.kinds[2] = scene.Kind { bloom: v(0.75, 0.16, 0.05), blooms: 0.10, ..GREEN }
@@ -225,6 +287,12 @@ const GREEN: scene.Kind = scene.Kind { root: stage.Vec3 { x: 0.045, y: 0.05, z: 
         for (what, x, z, turn) in [(WALL, 20.0f32, 34.0f32, 0.3f32), (WALL, 27.5, 36.0, -0.1), (PILLAR, 14.0, 26.0, 0.2), (PILLAR, 30.0, 24.0, 0.9), (PILLAR, 44.0, 30.0, 0.4), (SLAB, 23.0, 25.0, 0.5), (SLAB, 34.0, 40.0, 2.0), (PANEL, 40.0, 20.0, 0.4), (PANEL, 44.0, 20.5, 0.4), (PANEL, 48.0, 21.0, 0.4), (WALL, 10.0, 48.0, 1.2), (PILLAR, 36.0, 52.0, 0.1), (WALL, 50.0, 45.0, 0.8)] {
             s.put_set(scene.Set { number: what, at: stage.Place.at(x, 0.0, z).turn(turn), light: 1.0, held: scene.STANDS })
         }
+        // In the wide world some stand in each square, and the game says those that are not far.
+        if g.wide == WORLD { for i in 0u32..64 {
+            let (x, z) = ((i % 8).to_f32() * 32.0 + 20.0, (i / 8).to_f32() * 32.0 + 12.0)
+            if i == 0 || std.f32.abs(x - g.x) > 80.0 || std.f32.abs(z - g.z) > 80.0 { continue }
+            for (what, dx, dz) in [(WALL, 0.0f32, 0.0f32), (PILLAR, 4.0, 3.0)] { s.put_set(scene.Set { number: what, at: stage.Place.at(x + dx, 0.0, z + dz).turn(i.to_f32()), light: 1.0, held: scene.STANDS }) }
+        } }
     }
     if g.leaves & 8 == 0 {
         for i in 0u64..480 {

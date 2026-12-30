@@ -120,6 +120,23 @@ export class Lens {
     return place.there;
   }
 
+  /** Copies the cells of a field that the game changed. A large field has 8 MB, so all of it goes only when all of it is new. */
+  private carryCells(wide: number, deep: number): void {
+    const [cells, mown] = [this.rooms.get("cells"), this.rooms.get("mown")];
+    if (cells === undefined || mown === undefined) throw new Error("the engine has no field");
+    const [here, there] = [this.bytes(cells.at, cells.size), this.player.program.bytes(cells.there, cells.size)];
+    // `Mown` of pkg/scene/day.blood: if all is new, how many parts, and four numbers for each.
+    const [all = 0, many = 0, ...parts] = new Uint32Array(this.memory, mown.at, mown.size / 4);
+    if ((all & 0xff) !== 0) { here.set(there.subarray(0, wide * deep * 2)); return; }
+    for (let i = 0; i < Math.min(many, parts.length / 4); i++) {
+      const [x = 0, z = 0, across = 0, along = 0] = parts.slice(i * 4, i * 4 + 4);
+      for (let row = z; row < Math.min(z + along, deep); row++) {
+        const [from, to] = [(row * wide + Math.min(x, wide)) * 2, (row * wide + Math.min(x + across, wide)) * 2];
+        here.set(there.subarray(from, to), from);
+      }
+    }
+  }
+
   /** Draws the game as it is now, with its stage in front. `stands` is for how many milliseconds it stands still, or 0. */
   draw(stands = 0): void {
     const { state, side, program: { calls } } = this.player;
@@ -128,10 +145,12 @@ export class Lens {
     if (calls.cart_view !== undefined) calls.cart_view(state, side, scene); else calls.cart_scene?.(state, scene);
     this.carry("scene", "here");
     this.carry("stage", "here");
-    if (calls.cart_field !== undefined && this.do(GROWS) === 1) {
+    const field = calls.cart_field === undefined ? 0 : this.do(GROWS);
+    if (calls.cart_field !== undefined && field !== 0) {
       const place = this.rooms.get("cells");
       calls.cart_field(state, this.carry("mown", "there"), place?.there ?? 0, (place?.size ?? 0) / 2);
-      for (const name of ["mown", "cells"] as const) this.carry(name, "here");
+      this.carry("mown", "here");
+      this.carryCells(field >>> 16, field & 0xffff);
       this.do(GROWN);
     }
     let said = this.do(DRAW);

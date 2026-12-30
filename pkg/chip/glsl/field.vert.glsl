@@ -18,7 +18,12 @@ void main() {
   highp float t = mod(tile.z, 4.0);
   q = t < 0.5 ? q : t < 1.5 ? vec2(-q.y, q.x) : t < 2.5 ? -q : vec2(q.y, -q.x);
   highp vec2 p = tile.xy + (q + 0.5) * (8.0 * corner.w);
+#ifdef LARGE
+  // The map has the cells round the eye, each at its place counted round 512.
+  highp vec4 m = texelFetch(map, ivec2(p / corner.w) & 511, 0);
+#else
   highp vec4 m = texelFetch(map, ivec2(p / corner.w), 0);
+#endif
   highp vec3 w = vec3(corner.x + p.x, corner.y, corner.z - p.y);
   highp vec3 look = w - eye;
   highp float far = length(look);
