@@ -80,9 +80,6 @@ pub fn Player.stands_still(mut p: Player) -> bool needs { Kernel } {
     was || p.pause.still
 }
 
-/// If the panel is off. Then the screen has no beat.
-pub fn Player.is_dark(p: Player) -> bool { p.light.dark }
-
 /// After `stands_still`, for `stands` of the stage and the scene: how many seconds the game waits for its player, or 0.
 pub fn Player.waits(mut p: Player) -> f32 { p.pause.waits(now_ms()) }
 

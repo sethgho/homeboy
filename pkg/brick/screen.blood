@@ -162,13 +162,13 @@ pub fn Screen.show(mut s: Screen, st: stage.Stage, art: [u8], small: [u32]) need
     s.beat.begins(now_us())
 }
 
-/// As the end of `show`, for a picture that the graphics chip drew. The driver of the chip waits for the beat, so we do not. The chip may still work on the picture, so the time in `cost` is only the one of the processor.
+/// As the end of `show`, for a picture that the graphics chip drew. The driver of the chip waits for the beat, and `Turns` when a picture has two, so we do not. The chip may still work on the picture, so the time in `cost` is only the one of the processor.
 fn Screen.went_out(mut s: Screen, ready: i64, back: i64, beats: u32) needs { Kernel } {
     s.beat.beats = beats.to_i64()
     s.beat.ready(ready)
     s.beat.back_at = back
     s.end_of_picture()
-    // In the dark nothing may wait for the panel. While a game plays, the driver is the only clock.
+    // In the dark nothing may wait for the panel. While a game plays, we do not sleep here.
     if s.beat.still { sleep_us(s.beat.too_early(now_us())) }
     let _ = s.beat.shown_at(now_us())
     s.beat.begins(now_us())
