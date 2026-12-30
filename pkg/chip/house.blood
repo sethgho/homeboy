@@ -241,6 +241,7 @@ fn Chip.ready(c: Chip, one: Skill, s: scene.Scene, m: Moment) needs { Gl } {
     }
     Gl.set_fours(one.sparks, 6, sparks)
     Gl.set_one(one.stays, 1.0 - s.fade)
+    Gl.set_fours(one.haze, 1, [s.haze.x, s.haze.y, s.haze.z, 0.9 / s.far])
 }
 
 /// No surface: the next wear binds.

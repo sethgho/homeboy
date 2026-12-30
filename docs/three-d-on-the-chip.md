@@ -1,6 +1,6 @@
 # Three dimensions on the graphics chip: 60 or 30 pictures a second
 
-What a game may put in a picture when the graphics chip draws it. The numbers are from handheld 1 on 2026-12-26 (PowerVR GE8300, 1024 by 768), with a test room that is now the cart CELLAR. **ASHLANE is the first game of the shelf that the chip draws**; `pkg/stage` draws all others with the processor, and its prices are in `rendering.md`.
+What a game may put in a picture when the graphics chip draws it. The numbers are from handheld 1 on 2026-12-26 (PowerVR GE8300, 1024 by 768), with a test room that is now the cart CELLAR. **ASHLANE is the first game of the shelf that the chip draws**; **it is the engine for each new game in three dimensions** (since 2026-12-28). `pkg/stage` draws the flat games and the older ones with the processor, and its prices are in `rendering.md`.
 
 ## How a game uses it
 
@@ -16,7 +16,7 @@ What a game may put in a picture when the graphics chip draws it. The numbers ar
 - **`cart_show` has the flat things in front of the scene:** words, numbers, bars and drawings, with the same calls of `pkg/stage` as in all other games. The processor paints only the bands of 8 lines that changed, but each of them two times, and for each of three sheets. So let a number change, and let nothing large move or fade there for long. A mark with `.over()` has wrong colors in front of a scene; `glow`, `beam` and `spark` are right.
 - **MENU opens the panel over the game,** as in all other games, and the menu needs nothing for it. `lab/over` did it three times on handheld 1 on 2026-12-26 with the calls of the menu: the game stood after 1 ms, its picture was there after 46 ms, the panel ran evenly, and the game went on. Its first picture after that takes 70 ms. The menu starts ASHLANE from the shelf.
 - **The pause (START), the volume, the brightness and the low battery come by themselves,** as in all other games.
-- **`pkg/scene` is only a list:** the pace, the eye, one lamp, at most 128 sets and 8 bodies. The lamp throws shadows up to 7 metres in a room and 10 in a house, its cone is at most 68 degrees from the middle, and the eye sees 30 metres. Places are those of `stage`: `x` right, `y` down, `z` away.
+- **`pkg/scene` is only a list:** the pace, the eye, one lamp, at most 128 sets and 16 bodies. The lamp throws shadows up to 7 metres in a room and 10 in a house, its cone is at most 68 degrees from the middle. The eye sees 30 metres, and in a house what `s.far` says. Places are those of `stage`: `x` right, `y` down, `z` away.
 - **`pkg/chip` draws the list,** and `host/deep` runs the cart. A game calls neither.
 - **The workshop of the cart makes its pack:** surfaces, sets, bodies, clips and the still light, and `pack.blood` with their names. `carts/cellar/art/make.py` is the first one.
 - **Build it and look at it:** `bin/deep cellar here`, and then `EGL_PLATFORM=surfaceless build/deep/cellar-here build/deep/cellar.pack film sticks:0,-80,0,0 wait:900 shot:a.ppm`. The steps are at the top of `host/deep/deep.blood`.
@@ -35,6 +35,7 @@ The light of CELLAR is worked out on the server, so its room is always the same.
 - **`held`** puts a thing or the lamp into the hand of a body, and with `scene.UPRIGHT` it hangs from it. **`jaw`** opens a mouth. A body does four clips at one time.
 - **No dust in a house:** `s.lamp.dust` counts only in a room of the workshop. When the lamp is out in a house, the chip draws no shadow at all.
 - **Two play at 60:** for two the host draws each picture with the light for 60, also when the game asks for 30, because each picture has one step of the rules.
+- **`s.far` and `s.haze`:** how many metres one sees, up to 200, and the color that far things go into. The empty part of the picture has that color too, so a day needs no wall round it. The eye sees nothing nearer than `far` / 600 metres. A road or a course can be all sets that pass the eye, over a house of one cell with even light.
 - **`s.bars`:** black bars, and the chip draws nothing there. **`s.fade`:** the house goes to black.
 - **`s.fine`:** the house gets fewer dots, and the chip makes it as large as the panel. The words in front stay sharp. The dots of the panel are very small, so 0.8 looks nearly like 1.0. **This is the strongest way to save time**: with his lantern right before the eye, a picture of ASHLANE took 15.7 and 20.4 ms at 1.0, and 11.0 at 0.7. The size may change from picture to picture. A host that made it 6 % smaller after each late picture, and let it grow back a dot at a time, had 1,181 late of 4,074 pictures at the title on handheld 1 (2026-12-27). The same build without it had 0 of 5,384. Only that changed between the two, so it was the cause. Why the chip pays for it is not known: maybe each new size costs it.
 - **`s.chunk`:** hard square dots, few steps of light and a printed grain, as on the machines with 32 bits. 3 makes a house 342 by 256 dots, and 0 is off. Then `s.fine` does not count. The words in front stay sharp. The house has far fewer dots, so it must cost less than `s.fine`, but nobody has measured it on a handheld yet.
@@ -53,6 +54,8 @@ The light of CELLAR is worked out on the server, so its room is always the same.
 1. `sys`: a C library of Debian 11 for arm64 and the driver out of the firmware of the maker. Step 4 in `pkg/chip/NOTES.md` says what goes where. The driver must be real files there, not links.
 2. `packs`: `bin/deep CART pack` for each cart that has a `pack.sum`. The head of its `make.py` says what it needs. For ASHLANE `fetch_things.py`, `draw_things.py`, `things.py` and `bodies.py` come first (`carts/ashlane/deep/SOURCES.md`).
 3. A pack that is made again can have another sum, for instance after another version of a tool. Then look at the game before you put the new `pack.sum` into git.
+
+No server can say how long the chip needs. So the first version that the chip draws goes to one handheld: `bin/game deploy CART 1`. When `bin/crib state CART` shows its time and few late pictures there, `bin/crib deploy CART` gives the same build to everybody.
 
 ## The choice
 
@@ -100,7 +103,7 @@ For a thing that covers the whole panel, in ms. Half of the panel costs half.
 3. **Mirrors and shine only where one sees them:** the wet floor has a mirror and no shine, and things in dark corners have no lamp and throw no shadow. This alone was worth 2.6 ms.
 4. **Dust is one see-through face at the lamp,** and far things fade. True dust is for 30.
 5. **At most 15,000 to 20,000 faces in one picture,** figures included. A thing from the web comes with five times too many: `lab/pack/lighter.mjs` took the room from 76,000 to 16,000, and one must look for the difference.
-6. **Two figures of 4,000 to 5,000 faces** near the eye. More of them must be small and lighter.
+6. **Two figures of 4,000 to 5,000 faces** near the eye. More of them must be small and lighter. The list takes 16, for a crowd of light ones, and nobody has timed so many yet.
 7. **At most one layer of smoke over the whole panel,** or some small puffs. With smooth edges a layer took 1.4 ms in the full room.
 8. **At most 150 draws.** Things with the same surface go together.
 9. **Small rooms.** What a wall hides must not go to the chip.
@@ -126,7 +129,7 @@ True dust, more figures or more faces, mirrors on all surfaces, and more smoke. 
 
 ## What is not built
 
-- The simulator does not show a scene, so `bin/build` leaves a cart with `cart_scene` out.
+- The simulator does not show a scene, so `bin/build` leaves a cart with `cart_scene` out. `bin/game check` plays it as a film with random buttons (`bin/film-check CART`).
 - A check that counts faces, draws, figures and layers against the limits above.
 
 ## What is not proven

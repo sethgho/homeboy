@@ -1,5 +1,7 @@
 # The engine
 
+**A new game in three dimensions uses the graphics chip: `three-d-on-the-chip.md`. This page has the rest of such a game too: its rules, its buttons, its sound, two players, and the flat things in front. A game of flat drawings only is made with this page alone.**
+
 `pkg/stage` draws in two and three dimensions on the whole screen: 1024 by 768 dots, 60 pictures in a second. `pkg/house` gives a game the look of the system. A game says in each picture what is on the stage. It keeps no list of things, and it never touches a dot itself.
 
 ## A whole game

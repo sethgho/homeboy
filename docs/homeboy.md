@@ -14,7 +14,7 @@ It owns `carts/`, the art for the carts, and what is on the shelf of each handhe
 
 ## What it has to work with
 
-- `CONTEXT.md`, `README.md` and `docs/engine.md`. Read them first. New games use the stage: 1024 by 768 dots, two and three dimensions.
+- `CONTEXT.md`, `README.md` and `docs/engine.md`. Read them first. A new game in three dimensions uses the graphics chip (`docs/three-d-on-the-chip.md`), and one of flat drawings uses the stage.
 - The simulator on port 8830. A saved `.blood` file is on the screen in less than a second.
 - `bin/test` runs every check.
 - `bin/press` presses buttons on a handheld and brings pictures, over the home Wi-Fi. It presses nothing when a player plays.

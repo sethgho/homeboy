@@ -36,7 +36,7 @@ fn Kit.lighter(k: Kit) -> Kit { if k.light == 0 { k } else { Kit { first: k.ligh
 struct Clip { poses: Vec<f32>, many: u64 }
 
 /// A program of the chip, and where it wants its numbers.
-@derive(Copy) struct Skill { program: u32, see: i32, stand: i32, shade: i32, eye: i32, lamp: i32, lampto: i32, color: i32, cone: i32, dust: i32, glow: i32, bones: i32, six: i32, ground: i32, sight: i32, sparks: i32, stays: i32 }
+@derive(Copy) struct Skill { program: u32, see: i32, stand: i32, shade: i32, eye: i32, lamp: i32, lampto: i32, color: i32, cone: i32, dust: i32, glow: i32, bones: i32, six: i32, ground: i32, sight: i32, sparks: i32, stays: i32, haze: i32 }
 
 /// The programs for one pace: walls with all light, things, figures, dry walls, walls above the lamp, and things that the lamp does not reach.
 /// The programs for solid things, by kind. The last two are for surfaces that give light with their own picture (LIT and PLAIN), of walls and of parts, and only a pack with such surfaces has them.
@@ -115,14 +115,14 @@ fn list(p: Pack, name: str, kind: u32) -> u32 needs { Gl } {
     id[0]
 }
 
-const NO_SKILL: Skill = Skill { program: 0, see: -1, stand: -1, shade: -1, eye: -1, lamp: -1, lampto: -1, color: -1, cone: -1, dust: -1, glow: -1, bones: -1, six: -1, ground: -1, sight: -1, sparks: -1, stays: -1 }
+const NO_SKILL: Skill = Skill { program: 0, see: -1, stand: -1, shade: -1, eye: -1, lamp: -1, lampto: -1, color: -1, cone: -1, dust: -1, glow: -1, bones: -1, six: -1, ground: -1, sight: -1, sparks: -1, stays: -1, haze: -1 }
 
 fn skill(steps: str, points: str, dots: str) -> Skill needs { Gl, Memory, std.sys.Stdio } {
     let p = build(steps, points, dots)
     if p == 0 { return NO_SKILL }
     Gl.use_program(p)
     for (name, unit) in [(c"color", 0i32), (c"relief", 1), (c"light9", 2), (c"side", 3), (c"dark", 4), (c"world", 5)] { Gl.set_int(Gl.place(p, name), unit) }
-    Skill { program: p, see: Gl.place(p, c"see"), stand: Gl.place(p, c"stand"), shade: Gl.place(p, c"shade"), eye: Gl.place(p, c"eye"), lamp: Gl.place(p, c"lamp"), lampto: Gl.place(p, c"lampto"), color: Gl.place(p, c"lampcolor"), cone: Gl.place(p, c"cone"), dust: Gl.place(p, c"dust"), glow: Gl.place(p, c"glow"), bones: Gl.place(p, c"bones"), six: Gl.place(p, c"six"), ground: Gl.place(p, c"ground"), sight: Gl.place(p, c"sight"), sparks: Gl.place(p, c"sparks"), stays: Gl.place(p, c"stays") }
+    Skill { program: p, see: Gl.place(p, c"see"), stand: Gl.place(p, c"stand"), shade: Gl.place(p, c"shade"), eye: Gl.place(p, c"eye"), lamp: Gl.place(p, c"lamp"), lampto: Gl.place(p, c"lampto"), color: Gl.place(p, c"lampcolor"), cone: Gl.place(p, c"cone"), dust: Gl.place(p, c"dust"), glow: Gl.place(p, c"glow"), bones: Gl.place(p, c"bones"), six: Gl.place(p, c"six"), ground: Gl.place(p, c"ground"), sight: Gl.place(p, c"sight"), sparks: Gl.place(p, c"sparks"), stays: Gl.place(p, c"stays"), haze: Gl.place(p, c"haze") }
 }
 
 fn make_light(rich: bool, shown: bool) -> Light needs { Gl, Memory, std.sys.Stdio } {
@@ -371,7 +371,8 @@ fn Chip.moment(c: Chip, s: scene.Scene) -> Moment {
     }
     let to = flipped(s.lamp.to).one_long()
     let m = Moment {
-        see: times(lens(s.zoom, 1024.0 / 768.0, if s.house != 0 { 0.05 } else { 0.08 }, if s.house != 0 { 60.0 } else { 30.0 }), looking(eye, eye.plus(flipped(s.eye.away)), flipped(s.eye.down).times(-1.0))),
+        // The depth has 16 bits, so who sees far cannot see what is right before the eye.
+        see: times(lens(s.zoom, 1024.0 / 768.0, if s.house != 0 { std.f32.max(s.far / 600.0, 0.05) } else { 0.08 }, if s.house != 0 { std.f32.max(s.far * 1.2, 60.0) } else { 30.0 }), looking(eye, eye.plus(flipped(s.eye.away)), flipped(s.eye.down).times(-1.0))),
         // As wide as the cone. A lamp that hangs looks down, so its picture has away as up.
         shade: times(lens(std.f32.sqrt(1.0 - s.lamp.none * s.lamp.none) / s.lamp.none, 1.0, 0.12, if s.house != 0 { REACH } else { 7.0 }), looking(lamp, lamp.plus(to), if std.f32.abs(to.y) > 0.9 { v(0.0, 0.0, 1.0) } else { v(0.0, 1.0, 0.0) })),
         eye, lamp, to, bones, six: [],
@@ -494,6 +495,13 @@ pub fn Chip.draw(mut c: Chip, mut s: scene.Scene, st: stage.Stage, art: [u8]) ne
     // The whole picture is black already, and only the part between the bars is drawn.
     let high = 768 - s.bars.to_i32() * 2
     if s.bars > 0 { Gl.on(0x0c11); Gl.only(0, (s.bars.to_f32() * fine).to_i32(), wide, (high.to_f32() * fine).to_i32() + 1) }
+    if own && s.haze.dot(s.haze) > 0.0 {
+        // Clearing keeps to the part between the bars too.
+        let stays = 1.0 - s.fade
+        Gl.clear_color(s.haze.x * stays, s.haze.y * stays, s.haze.z * stays, 1.0)
+        Gl.clear(0x4000)
+        Gl.clear_color(0.0, 0.0, 0.0, 1.0)
+    }
     if own { c.draw_house(s, m) }
     if small {
         Gl.forget(0x8d40, 1, [0x8d00])

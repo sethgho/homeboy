@@ -1,6 +1,6 @@
 # How a game grows
 
-For the builder of one game. `carts/HOME.md` says who plays in this home and what its operator decided: it counts more than this file. `docs/engine.md` says how to write a game, and `docs/game-threads.md` how its talk works.
+For the builder of one game. `carts/HOME.md` says who plays in this home and what its operator decided: it counts more than this file. A new game in three dimensions uses the graphics chip: `docs/three-d-on-the-chip.md`. `docs/engine.md` says how to write a game: its rules, its buttons, its sound, and what is flat. And `docs/game-threads.md` how its talk works.
 
 Each game has one builder and one talk. Everybody who has the game is in that talk: a player opens it with MENU in the game. When he gives the game to his friend, his friend is in the talk too, and sees what was said before. Each new version goes to all of them. So there is one game with one line of versions, and never two that go different ways.
 
