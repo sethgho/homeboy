@@ -78,7 +78,8 @@ test("what a player says comes to Homeboy one time, and the answer comes back", 
   expect(text(join(one, "said/HOMEBOY"))).toBe("me make a game with 'dogs' & $(stars) 100% \\x41\nhomeboy Yes! What are they called - the dogs? Tell me.\n");
   expect(heard).toEqual(["1 in 1: make a game with 'dogs' & $(stars) 100% \\x41"]);
   expect(existsSync(join(one, "up"))).toBe(true);
-  expect(existsSync(join(one, "news/HOMEBOY"))).toBe(true);
+  // The handheld writes this one after the words.
+  await until(() => existsSync(join(one, "news/HOMEBOY")));
 }, 20_000);
 
 test("words that a player says while the crib is away come when it is back", async () => {

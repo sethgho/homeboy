@@ -49,6 +49,10 @@ pub shareable extern service Gl {
     fn attach(program: u32, shader: u32) = "glAttachShader";
     fn link(program: u32) = "glLinkProgram";
     fn program_about(program: u32, what: u32, @ptr mut out: [i32]) = "glGetProgramiv";
+    /// For `Made`: what the driver made out of the texts of a program, and back to it. Before `link` one says that one will ask.
+    fn program_how(program: u32, what: u32, value: i32) = "glProgramParameteri";
+    fn take_made(program: u32, room: i32, @ptr mut size: [i32], @ptr mut form: [u32], @ptr mut out: [u8]) = "glGetProgramBinary";
+    fn give_made(program: u32, form: u32, @ptr made: [u8], size: i32) = "glProgramBinary";
     fn program_log(program: u32, size: i32, used: u64, @ptr mut out: [u8]) = "glGetProgramInfoLog";
     fn use_program(program: u32) = "glUseProgram";
     fn drop_program(program: u32) = "glDeleteProgram";
@@ -204,7 +208,9 @@ pub fn Driver.pace(d: Driver, beats: i32) needs { Egl } { let _ = Egl.pace(d.dis
 pub fn Driver.show(d: Driver) -> bool needs { Egl } { Egl.show(d.display, d.surface) != 0 }
 
 /// Makes a program of the chip out of two texts, with the steps that it must do. 0 when it does not work, and the log says why.
-fn build(steps: str, points: str, dots: str) -> u32 needs { Gl, Memory, std.sys.Stdio } {
+fn build(steps: str, points: str, dots: str) -> u32 needs { Gl, Memory, std.sys.Stdio } { build_for(steps, points, dots, false) }
+/// With `keeps` one can ask for what the driver made: `Made`.
+fn build_for(steps: str, points: str, dots: str, keeps: bool) -> u32 needs { Gl, Memory, std.sys.Stdio } {
     let program = Gl.program()
     let good = [0i32]
     let log = std.Vec.filled<u8>(2000, 0)
@@ -224,6 +230,7 @@ fn build(steps: str, points: str, dots: str) -> u32 needs { Gl, Memory, std.sys.
         Gl.attach(program, shader)
         Gl.drop_shader(shader)
     }
+    if keeps { Gl.program_how(program, 0x8257, 1) }
     Gl.link(program)
     Gl.program_about(program, 0x8b82, mut good)
     if good[0] == 0 {

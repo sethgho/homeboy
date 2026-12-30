@@ -13,13 +13,13 @@ struct Sheets { pictures: [u32; 3], drawn: [[u64; 96]; 3], spans: [[f32; 192]; 3
 
 const NO_SHEETS: Sheets = Sheets { pictures: [0; 3], drawn: [[0; 96]; 3], spans: [[0.0; 192]; 3], turn: 0, waits: 0, empty: true, program: 0, place: -1, px: [] }
 
-fn make_sheets() -> Sheets needs { Gl, Memory, std.sys.Stdio } {
+fn make_sheets(mut made: Made) -> Sheets needs { Gl, Memory, std.sys.Stdio } {
     let s = NO_SHEETS
     for i in 0..SHEETS {
         s.pictures[i] = picture(0x0de1, true, false, false)
         Gl.picture(0x0de1, 0, 0x8058, 1024, 768, 0, 0x1908, 0x1401, .None)
     }
-    s.program = build("", SHEET_VERT, SHEET_FRAG)
+    s.program = made.program("", SHEET_VERT, SHEET_FRAG)
     s.place = Gl.place(s.program, c"spans")
     s.px = std.Vec.filled<u32>(stage.BAND_DOTS, 0)
     s

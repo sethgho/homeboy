@@ -55,6 +55,7 @@ pub struct Chip {
     pub sheet_dots: u64,
     /// What the workshop says about each surface, and what a pack for a house has more.
     needs: Vec<u32>, grips: Vec<Grip>, jaws: Vec<Jaw>, rooms: Rooms, house: House, day: Day,
+    pub made: Made,
     /// Where the picture goes. 0 is the surface of the driver.
     canvas: u32,
     /// And a flat one, to read what is in it.
@@ -119,37 +120,39 @@ fn list(p: Pack, name: str, kind: u32) -> u32 needs { Gl } {
 
 const NO_SKILL: Skill = Skill { program: 0, see: -1, stand: -1, shade: -1, eye: -1, lamp: -1, lampto: -1, color: -1, cone: -1, dust: -1, glow: -1, bones: -1, six: -1, ground: -1, sight: -1, sparks: -1, stays: -1, haze: -1, rest: -1, glows: -1 }
 
-fn skill(steps: str, points: str, dots: str) -> Skill needs { Gl, Memory, std.sys.Stdio } {
-    let p = build(steps, points, dots)
+fn skill(mut made: Made, steps: str, points: str, dots: str) -> Skill needs { Gl, Memory, std.sys.Stdio } {
+    let p = made.program(steps, points, dots)
     if p == 0 { return NO_SKILL }
     Gl.use_program(p)
     for (name, unit) in [(c"color", 0i32), (c"relief", 1), (c"light9", 2), (c"side", 3), (c"dark", 4), (c"world", 5), (c"still", 6), (c"map", 7), (c"grain", 8)] { Gl.set_int(Gl.place(p, name), unit) }
     Skill { program: p, see: Gl.place(p, c"see"), stand: Gl.place(p, c"stand"), shade: Gl.place(p, c"shade"), eye: Gl.place(p, c"eye"), lamp: Gl.place(p, c"lamp"), lampto: Gl.place(p, c"lampto"), color: Gl.place(p, c"lampcolor"), cone: Gl.place(p, c"cone"), dust: Gl.place(p, c"dust"), glow: Gl.place(p, c"glow"), bones: Gl.place(p, c"bones"), six: Gl.place(p, c"six"), ground: Gl.place(p, c"ground"), sight: Gl.place(p, c"sight"), sparks: Gl.place(p, c"sparks"), stays: Gl.place(p, c"stays"), haze: Gl.place(p, c"haze"), rest: Gl.place(p, c"rest"), glows: Gl.place(p, c"glows") }
 }
 
-fn make_light(rich: bool, shown: bool) -> Light needs { Gl, Memory, std.sys.Stdio } {
+fn make_light(mut made: Made, rich: bool, shown: bool) -> Light needs { Gl, Memory, std.sys.Stdio } {
     let out = Light { solid: [NO_SKILL; 8] }
     if shown {
         let steps = if rich { THIRTY } else { SIXTY }
-        out.solid[6] = skill("$steps#define ROOM\n#define SHOWN\n", SOLID_VERT, SOLID_FRAG)
-        out.solid[7] = skill("$steps#define SHOWN\n", SOLID_VERT, SOLID_FRAG)
+        out.solid[6] = skill(mut made, "$steps#define ROOM\n#define SHOWN\n", SOLID_VERT, SOLID_FRAG)
+        out.solid[7] = skill(mut made, "$steps#define SHOWN\n", SOLID_VERT, SOLID_FRAG)
     }
     if rich {
-        for (i, kind) in [(0u64, "#define ROOM\n"), (1, ""), (2, "#define MAN\n")] { out.solid[i] = skill("$THIRTY$kind", SOLID_VERT, SOLID_FRAG) }
+        for (i, kind) in [(0u64, "#define ROOM\n"), (1, ""), (2, "#define MAN\n")] { out.solid[i] = skill(mut made, "$THIRTY$kind", SOLID_VERT, SOLID_FRAG) }
         out.solid[3] = out.solid[0]
         out.solid[4] = out.solid[0]
         out.solid[5] = out.solid[1]
         return out
     }
     let kinds = ["#define ROOM\n#define DULL\n", "#undef MIRROR\n", "#define MAN\n#undef MIRROR\n", "#define ROOM\n#define DRY\n", "#define ROOM\n#define DRY\n#undef LAMP\n#undef SHADOW\n#undef RELIEF\n", "#undef MIRROR\n#undef LAMP\n#undef SHADOW\n"]
-    for i in 0u64..6 { out.solid[i] = skill("$SIXTY${kinds[i]}", SOLID_VERT, SOLID_FRAG) }
+    for i in 0u64..6 { out.solid[i] = skill(mut made, "$SIXTY${kinds[i]}", SOLID_VERT, SOLID_FRAG) }
     out
 }
 
 /// Takes the pack into the memory of the chip. `looks` is how many looks each dot gets, for a picture of our own on the server, and `own` is for that.
-pub fn Chip.open(move bytes: Vec<u8>, own: bool, looks: i32) -> Chip needs { Gl, Memory, std.sys.Stdio } {
+pub fn Chip.open(move bytes: Vec<u8>, own: bool, looks: i32) -> Chip needs { Gl, Memory, std.sys.Stdio } { Chip.open_with(bytes, own, looks, no_made()) }
+/// The same, with the programs that the driver made before. Later `made` of the chip says what there is to keep.
+pub fn Chip.open_with(move bytes: Vec<u8>, own: bool, looks: i32, move made: Made) -> Chip needs { Gl, Memory, std.sys.Stdio } {
     let p = Pack { bytes }
-    let c = Chip { draws: [], kits: [], clips: [], pictures: [], light: 0, side: 0, dust: 0, world: 0, dark: 0, dark_frame: 0, tiny: 0, grid: [], grid_many: [0; 3], grid_at: [0.0; 6], lights: [Light { solid: [NO_SKILL; 8] }; 2], cast: [NO_SKILL; 2], halo: NO_SKILL, sheets: NO_SHEETS, in_time: false, sheet_later: false, sheet_dots: 0, needs: [], grips: [], jaws: [], day: no_day(), inks: -1, rooms: Rooms { all: [NO_SKILL; 18], shows: [NO_SKILL; 2], puffs: NO_SKILL }, house: NO_HOUSE, small: 0, small_picture: 0, enlarge: NO_SKILL, flashes: scene.new_flashes(), canvas: 0, flat_canvas: 0, unknown: 0, works: false }
+    let c = Chip { draws: [], kits: [], clips: [], pictures: [], light: 0, side: 0, dust: 0, world: 0, dark: 0, dark_frame: 0, tiny: 0, grid: [], grid_many: [0; 3], grid_at: [0.0; 6], lights: [Light { solid: [NO_SKILL; 8] }; 2], cast: [NO_SKILL; 2], halo: NO_SKILL, sheets: NO_SHEETS, in_time: false, sheet_later: false, sheet_dots: 0, needs: [], grips: [], jaws: [], made, day: no_day(), inks: -1, rooms: Rooms { all: [NO_SKILL; 18], shows: [NO_SKILL; 2], puffs: NO_SKILL }, house: NO_HOUSE, small: 0, small_picture: 0, enlarge: NO_SKILL, flashes: scene.new_flashes(), canvas: 0, flat_canvas: 0, unknown: 0, works: false }
     if !p.whole() { say("the pack is not whole"); return c }
     let b = p.bytes.view_of()
     let sets = p.part("sets")
@@ -252,9 +255,9 @@ pub fn Chip.open(move bytes: Vec<u8>, own: bool, looks: i32) -> Chip needs { Gl,
     c.tiny = picture(0x0de1, true, false, false)
     Gl.picture(0x0de1, 0, 0x8058, 4, 4, 0, 0x1908, 0x1401, .None)
     if map.size == 0 {
-        c.rooms = make_rooms()
+        c.rooms = make_rooms(mut c.made)
         if !c.rooms.whole() { return c }
-        c.enlarge = skill("", ENLARGE_VERT, ENLARGE_FRAG)
+        c.enlarge = skill(mut c.made, "", ENLARGE_VERT, ENLARGE_FRAG)
         if c.enlarge.program == 0 { return c }
         c.inks = Gl.place(c.enlarge.program, c"inks")
         let two = smooth_frame(4, 1024, 768)
@@ -269,13 +272,13 @@ pub fn Chip.open(move bytes: Vec<u8>, own: bool, looks: i32) -> Chip needs { Gl,
     for i in 0u64..6 { c.grid_at[i] = f32_at(b, where_.from + i * 4) }
     let shown = false
     for d in c.draws { if d.need & (LIT | PLAIN) != 0 { shown = true } }
-    c.lights = [make_light(false, shown), make_light(true, shown)]
+    c.lights = [make_light(mut c.made, false, shown), make_light(mut c.made, true, shown)]
     for l in c.lights { for s in l.solid { if s.program == 0 { return c } } }
-    c.halo = skill("", HALO_VERT, HALO_FRAG)
+    c.halo = skill(mut c.made, "", HALO_VERT, HALO_FRAG)
     if c.halo.program == 0 { return c }
     }
-    c.cast = [skill("", DARK_VERT, DARK_FRAG), skill("#define MAN\n", DARK_VERT, DARK_FRAG)]
-    c.sheets = make_sheets()
+    c.cast = [skill(mut c.made, "", DARK_VERT, DARK_FRAG), skill(mut c.made, "#define MAN\n", DARK_VERT, DARK_FRAG)]
+    c.sheets = make_sheets(mut c.made)
     if own { c.flat_canvas = own_frame(0, 1024, 768); c.canvas = own_frame(looks, 1024, 768) }
     let e = Gl.error()
     if e != 0 { say("the driver did not like something of the pack: $e") }
@@ -501,10 +504,9 @@ pub fn Chip.draw(mut c: Chip, mut s: scene.Scene, st: stage.Stage, art: [u8]) ne
     }
     Gl.on(0x0b71)
     Gl.on(0x0b44)
-    if own && s.sun.on {
-        if !c.day.bright { c.make_sun() }
-        c.rest(s, m.rest)
-    }
+    // A field has a day and a night, and neither may stop the game when it comes. So both are made with the first picture.
+    if own && !c.day.bright && (s.sun.on || s.field.number != 0) { c.make_sun() }
+    if own && s.sun.on { c.rest(s, m.rest) }
     c.shadow(s, m)
     let small = own && c.small != 0
     let fine = if !small { 1.0 } else if s.chunk > 1 { 1.0 / s.chunk.to_f32() } else { s.fine }

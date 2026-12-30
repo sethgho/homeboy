@@ -8,15 +8,19 @@ fn copy(mut to: [u64], from: [u64]) { for i in 0..to.len() { to[i] = from[i] } }
 fn ask(mut code: i32) needs { Cart } { if code == 0 { code = Cart.fault() } }
 
 fn play_two(move pack: Vec<u8>, seconds: u64, name: brick.Name) needs { brick.Kernel, chip.Egl, chip.Gl, chip.Memory, Cart, std.sys.Env, std.sys.Stdio } {
+    let start = Start.new(name)
     let p = brick.Player.for_chip(name)
     if !p.pad.works() { return say("no buttons") }
     let d = chip.Driver.open(true, chip.looks_for(pack), 1024, 768)
     if !d.works() { return }
+    start.did("the driver")
     let ears = Ears.open(pack)
     let hears = Cart.hears() != 0
-    let c = chip.Chip.open(pack, false, 4)
+    start.did("the sound")
+    let c = chip.Chip.open_with(pack, false, 4, chip.Made.open(start.programs()))
     if !c.works() { d.close(); return }
     c.in_time = true
+    start.did("the chip")
     d.pace(1)
     let game = new_game()
     let words = std.num.min((Cart.moving().to_u64() + 7) / 8, game.len())
@@ -58,8 +62,9 @@ fn play_two(move pack: Vec<u8>, seconds: u64, name: brick.Name) needs { brick.Ke
     Cart.view(game, order.seat, mut s)
     ask(mut code)
     if code == 0 && !yard.keep_up(mut game, s, mut c) { code = 99 }
+    start.did("the game and its house")
     p.begin()
-    let (all, late, shown, new) = (0u32, 0u32, 0u32, 0u32)
+    let (all, late, shown, new, ever) = (0u32, 0u32, 0u32, 0u32, 0u32)
     let end = brick.now_us() + seconds.to_i64() * 1000000
     let (last, second, most, work, heavy, worst) = (brick.now_us(), brick.now_us(), 0i64, 0i64, 0i64, 0i64)
     let why = "MENU"
@@ -163,15 +168,19 @@ fn play_two(move pack: Vec<u8>, seconds: u64, name: brick.Name) needs { brick.Ke
         // Two play one step in each picture, so a game that asks for 30 pictures gets the light for 60.
         s.pace = scene.SIXTY
         c.draw(mut s, st, art)
+        if start.open { start.did("the first picture") }
         let ready = brick.now_us()
         work += ready - from_us
         heavy = std.num.max(heavy, ready - from_us)
         if !d.show() { why = "no picture went out"; break }
         let done = brick.now_us()
+        if start.open { start.over(c) }
         p.went_out(mut st, ready, done, 1)
         let took = done - last
         last = done
         shown += 1
+        ever += 1
+        if ever == KEEPS_AT { start.keep(mut c, false) }
         new += 1
         most = std.num.max(most, took)
         if new > WARM && !still {
@@ -184,6 +193,7 @@ fn play_two(move pack: Vec<u8>, seconds: u64, name: brick.Name) needs { brick.Ke
             second = done; shown = 0; most = 0; work = 0; heavy = 0
         }
     }
+    start.keep(mut c, true)
     d.close()
     if two {
         both.leave()

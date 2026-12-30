@@ -20,6 +20,9 @@ const LEVELS: u64 = 6
 @derive(Copy) struct Grass { one: Skill, corner: i32, much: i32, wind: i32, kinds: i32, cells: i32, blow: i32 }
 const NO_GRASS: Grass = Grass { one: NO_SKILL, corner: -1, much: -1, wind: -1, kinds: -1, cells: -1, blow: -1 }
 
+/// The first steps of the programs with the lamp, and of those with the sun.
+const LIGHTS: [str; 2] = ["", "#define SUN\n"]
+
 struct Day {
     /// Each two times: with the lamp and with the sun.
     blades: [Grass; 2], earth: [Grass; 2], bits: [Skill; 2], sky: Skill, sky_top: i32, sky_disc: i32, sky_turned: i32, bright: bool,
@@ -72,7 +75,7 @@ fn dark_picture(size: i32) -> u32 needs { Gl } {
 fn Chip.make_sun(mut c: Chip) needs { Gl, Memory, std.sys.Stdio } {
     c.day.bright = true
     for i in 0u64..6 {
-        let one = skill("${ROOMS[i]}#define SUN\n", PLACE_VERT, PLACE_FRAG)
+        let one = skill(mut c.made, "${ROOMS[i]}#define SUN\n", PLACE_VERT, PLACE_FRAG)
         // Better no sun than no wall.
         c.rooms.all[i + 12] = if one.program == 0 { c.rooms.all[i] } else { one }
     }
@@ -149,8 +152,8 @@ fn send_floats(buffer: u32, all: Vec<f32>) needs { Gl } {
     Gl.fill_floats(0x8892, (all.len() * 4).to_i64(), all, 0x88e0)
 }
 
-fn grass(steps: str, points: str, dots: str) -> Grass needs { Gl, Memory, std.sys.Stdio } {
-    let one = skill(steps, "$DAY$points", "precision mediump float;\n$DAY$dots")
+fn grass(mut made: Made, steps: str, points: str, dots: str) -> Grass needs { Gl, Memory, std.sys.Stdio } {
+    let one = skill(mut made, steps, "$DAY$points", "precision mediump float;\n$DAY$dots")
     if one.program == 0 { return NO_GRASS }
     Grass { one, corner: Gl.place(one.program, c"corner"), much: Gl.place(one.program, c"much"), wind: Gl.place(one.program, c"wind"), kinds: Gl.place(one.program, c"kinds"), cells: Gl.place(one.program, c"cells"), blow: Gl.place(one.program, c"blow") }
 }
@@ -272,7 +275,13 @@ fn Day.part_in(d: Day, p: scene.Part, level: u64) -> (u64, u64, u64, u64) {
 /// Changes a part in our own copy: its dots, those of the levels above it, and how high the grass of its tiles is.
 fn Day.take(mut d: Day, p: scene.Part, cells: [u16]) {
     let (x0, z0, x1, z1) = d.part_in(p, 0)
-    for z in z0..z1 { for x in x0..x1 { d.levels[0][z * d.wide + x] = dot_of(cells[z * d.wide + x]) } }
+    // Its dots, with a table for the way that the blades lie: for a whole map the sine of each cell takes long.
+    let ways = [0u32; 32]
+    for i in 0u32..32 { ways[i.to_u64()] = dot_of((i << 11).to_u16()) }
+    for z in z0..z1 { for x in x0..x1 {
+        let cell = cells[z * d.wide + x]
+        d.levels[0][z * d.wide + x] = ways[scene.lean_of(cell).to_u64()] | scene.height_of(cell) | (scene.kind_of(cell) << 24)
+    } }
     for tz in z0 / scene.TILE..(z1 - 1) / scene.TILE + 1 { for tx in x0 / scene.TILE..(x1 - 1) / scene.TILE + 1 {
         let most: u32 = 0
         for z in 0..scene.TILE { for x in 0..scene.TILE { most = std.num.max(most, scene.height_of(cells[(tz * scene.TILE + z) * d.wide + tx * scene.TILE + x])) } }
@@ -381,10 +390,11 @@ fn Day.choose(mut d: Day, f: scene.Field, m: Moment, reach: f32) {
 
 fn Chip.draw_field(mut c: Chip, s: scene.Scene, m: Moment, k: u64) needs { Gl, Memory, std.sys.Stdio } {
     if c.day.list == 0 { c.make_field() }
-    if c.day.first(1 << k.to_u32()) {
-        let steps = if k == 1 { "#define SUN\n" } else { "" }
-        c.day.blades[k] = grass(steps, FIELD_VERT, FIELD_FRAG)
-        c.day.earth[k] = grass(steps, EARTH_VERT, EARTH_FRAG)
+    if c.day.first(1) {
+        for i in 0u64..2 {
+            c.day.blades[i] = grass(mut c.made, LIGHTS[i], FIELD_VERT, FIELD_FRAG)
+            c.day.earth[i] = grass(mut c.made, LIGHTS[i], EARTH_VERT, EARTH_FRAG)
+        }
     }
     let f = s.field
     let reach = std.f32.min(LAST, s.far)
@@ -435,7 +445,7 @@ fn Chip.draw_field(mut c: Chip, s: scene.Scene, m: Moment, k: u64) needs { Gl, M
 }
 
 fn Chip.draw_bits(mut c: Chip, s: scene.Scene, m: Moment, k: u64) needs { Gl, Memory, std.sys.Stdio } {
-    if c.day.first(4 << k.to_u32()) { c.day.bits[k] = skill(if k == 1 { "#define SUN\n" } else { "" }, "$DAY$BIT_VERT", FIELD_FRAG) }
+    if c.day.first(2) { for i in 0u64..2 { c.day.bits[i] = skill(mut c.made, LIGHTS[i], "$DAY$BIT_VERT", FIELD_FRAG) } }
     if c.day.bits[k].program == 0 { return }
     if c.day.bit_list == 0 {
         let one = [0u32]
@@ -458,8 +468,8 @@ fn Chip.draw_bits(mut c: Chip, s: scene.Scene, m: Moment, k: u64) needs { Gl, Me
 }
 
 fn Chip.draw_sky(mut c: Chip, s: scene.Scene, m: Moment) needs { Gl, Memory, std.sys.Stdio } {
-    if c.day.first(16) {
-        c.day.sky = skill("", SKY_VERT, SKY_FRAG)
+    if c.day.first(4) {
+        c.day.sky = skill(mut c.made, "", SKY_VERT, SKY_FRAG)
         let p = c.day.sky.program
         c.day.sky_top = Gl.place(p, c"top"); c.day.sky_disc = Gl.place(p, c"disc"); c.day.sky_turned = Gl.place(p, c"turned")
     }

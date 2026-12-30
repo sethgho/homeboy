@@ -1,0 +1,55 @@
+namespace chip
+
+fn put_one(mut m: Made, sum: u64, size: u64) {
+    push_u64(mut m.bytes, sum); push_u32(mut m.bytes, 0x9130); push_u32(mut m.bytes, size.to_u32())
+    for i in 0..whole8(size) { m.bytes.push((i & 255).to_u8()) }
+    m.new = true
+}
+fn a_file() -> Made { let m = no_made(); m.on = true; m.bytes = head_of(77); m }
+
+test "what the driver made is there the next time, and only with the same driver" {
+    let m = a_file()
+    assert m.to_keep().is_empty()
+    put_one(mut m, 5, 13)
+    put_one(mut m, 9, 100)
+    let file = m.to_keep()
+    assert m.to_keep().is_empty()
+    assert is_whole(file, 77) && !is_whole(file, 78) && !is_whole([], 77)
+    let n = a_file()
+    n.bytes = file.clone()
+    assert n.find(5) == 24 && n.find(9) == 24 + 32 && n.find(6) == 0
+}
+
+test "a file that is cut off or changed is not taken" {
+    let m = a_file()
+    put_one(mut m, 5, 40)
+    put_one(mut m, 9, 40)
+    let file = m.to_keep()
+    let short = file.clone()
+    short.truncate(file.len() - 8)
+    assert !is_whole(short, 77)
+    let other = file.clone()
+    other[60] = other[60] ^ 1
+    assert !is_whole(other, 77)
+    // Its size goes past the end, and its sum is right.
+    let far = a_file()
+    put_one(mut far, 5, 40)
+    far.bytes[24 + 12] = 200
+    assert !is_whole(far.to_keep(), 77)
+}
+
+test "a file that grew too large keeps what this game used" {
+    let m = a_file()
+    for i in 1u64..7 { put_one(mut m, i, 0xf0000) }
+    m.used = [2, 5]
+    let file = m.to_keep()
+    assert is_whole(file, 77) && file.len() < 0x200000
+    let n = a_file()
+    n.bytes = file
+    assert n.find(2) == 24 && n.find(5) > 24 && n.find(1) == 0
+}
+
+test "another text has another sum" {
+    let a = sum_text(sum_text(FIRST_SUM, "ab"), "c")
+    assert a != sum_text(sum_text(FIRST_SUM, "a"), "bc") && a == sum_text(sum_text(FIRST_SUM, "ab"), "c")
+}

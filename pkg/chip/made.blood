@@ -1,0 +1,137 @@
+/// Programs of the chip that the driver made before. To make one out of its text takes the handheld some 130 ms, and a house needs twenty and more. So the host keeps what the driver made in a file, and gives it back the next time.
+/// The file is for one driver only. A program is found by the sum of its text, so a new engine makes only what is new in it, and all games share one file.
+namespace chip
+
+/// `bytes` is the file: 24 bytes of a head, and then for each program the sum of its text (8 bytes), its form (4), its size (4) and what the driver gave, up to a whole number of 8 bytes.
+pub struct Made { on: bool, bytes: Vec<u8>, used: Vec<u64>, new: bool, pub made: u32, pub loaded: u32 }
+
+const MADE_MARK: u64 = 0x31454441_4d424845
+const HEAD: u64 = 24
+/// When the file is larger, only what this game used stays in it.
+const MADE_MOST: u64 = 0x400000
+const ONE_AT_MOST: u64 = 0x100000
+
+/// Keeps nothing: each program is made out of its text.
+pub fn no_made() -> Made { Made { on: false, bytes: [], used: [], new: false, made: 0, loaded: 0 } }
+
+/// With the file of the last time, or with an empty one. The driver must be open.
+pub fn Made.open(move file: Vec<u8>) -> Made needs { Gl, Memory } {
+    let m = no_made()
+    let forms = [0i32; 16]
+    Gl.number(0x87fe, mut forms)
+    if forms[0] < 1 { return m }
+    m.on = true
+    let driver = sum_text(sum_text(FIRST_SUM, text_at(Gl.text(0x1f01))), text_at(Gl.text(0x1f02)))
+    if is_whole(file, driver) { m.bytes = file } else { m.bytes = head_of(driver) }
+    m
+}
+
+fn head_of(driver: u64) -> Vec<u8> {
+    let out: Vec<u8> = []
+    push_u64(mut out, MADE_MARK); push_u64(mut out, driver); push_u64(mut out, 0)
+    out
+}
+
+/// A file that is cut off or changed must never come to the driver: it does not look.
+fn is_whole(file: Vec<u8>, driver: u64) -> bool {
+    if file.len() < HEAD || file.len() % 8 != 0 || u64_at(file, 0) != MADE_MARK || u64_at(file, 8) != driver || u64_at(file, 16) != sum_of_rest(file) { return false }
+    let at = HEAD
+    while at < file.len() {
+        if at + 16 > file.len() { return false }
+        let size = u32_at(file.view_of(), at + 12).to_u64()
+        if size == 0 || size > ONE_AT_MOST { return false }
+        at = at + 16 + whole8(size)
+    }
+    at == file.len()
+}
+
+/// The file for the next time, when there is something new in it since the last call. Else it is empty.
+pub fn Made.to_keep(mut m: Made) -> Vec<u8> {
+    if !m.on || !m.new { return [] }
+    m.new = false
+    if m.bytes.len() > MADE_MOST { m.forget_the_others() }
+    let sum = sum_of_rest(m.bytes)
+    for i in 0u64..8 { m.bytes[16 + i] = ((sum >> (i * 8)) & 255).to_u8() }
+    m.bytes.clone()
+}
+
+fn Made.forget_the_others(mut m: Made) {
+    let out = head_of(u64_at(m.bytes, 8))
+    let at = HEAD
+    while at < m.bytes.len() {
+        let long = 16 + whole8(u32_at(m.bytes.view_of(), at + 12).to_u64())
+        let sum = u64_at(m.bytes, at)
+        let wanted = false
+        for one in m.used { if one == sum { wanted = true } }
+        if wanted { for i in at..at + long { out.push(m.bytes[i]) } }
+        at = at + long
+    }
+    m.bytes = out
+}
+
+/// Where the program with this sum is, or 0.
+fn Made.find(m: Made, sum: u64) -> u64 {
+    let at = HEAD
+    while at < m.bytes.len() {
+        if u64_at(m.bytes, at) == sum { return at }
+        at = at + 16 + whole8(u32_at(m.bytes.view_of(), at + 12).to_u64())
+    }
+    0
+}
+
+/// A program out of these texts, as `build`, or the one that the driver made before.
+fn Made.program(mut m: Made, steps: str, points: str, dots: str) -> u32 needs { Gl, Memory, std.sys.Stdio } {
+    if !m.on { return build(steps, points, dots) }
+    // 0 is a program that the driver did not want any more.
+    let sum = sum_text(sum_text(sum_text(FIRST_SUM, steps), points), dots) | 1
+    m.used.push(sum)
+    let good = [0i32]
+    let at = m.find(sum)
+    if at > 0 {
+        let size = u32_at(m.bytes.view_of(), at + 12)
+        let program = Gl.program()
+        Gl.give_made(program, u32_at(m.bytes.view_of(), at + 8), m.bytes.view_of()[at + 16..at + 16 + size.to_u64()], size.to_i32())
+        Gl.program_about(program, 0x8b82, mut good)
+        if good[0] != 0 { m.loaded = m.loaded + 1; return program }
+        // It does not want this one, and that is no fault of ours.
+        Gl.drop_program(program)
+        for _ in 0..8 { if Gl.error() == 0 { break } }
+        for i in 0u64..8 { m.bytes[at + i] = 0 }
+    }
+    let program = build_for(steps, points, dots, true)
+    if program == 0 { return 0 }
+    m.made = m.made + 1
+    Gl.program_about(program, 0x8741, mut good)
+    let long = std.num.max(good[0], 0).to_u64()
+    if long == 0 || long > ONE_AT_MOST { return program }
+    let (out, size, form) = (std.Vec.filled<u8>(whole8(long), 0), [0i32], [0u32])
+    Gl.take_made(program, long.to_i32(), mut size, mut form, mut out)
+    if size[0] <= 0 || size[0].to_u64() > long { return program }
+    push_u64(mut m.bytes, sum)
+    push_u32(mut m.bytes, form[0])
+    push_u32(mut m.bytes, size[0].to_u32())
+    for i in 0..whole8(size[0].to_u64()) { m.bytes.push(out[i]) }
+    m.new = true
+    program
+}
+
+fn whole8(size: u64) -> u64 { (size + 7) / 8 * 8 }
+fn push_u64(mut to: Vec<u8>, x: u64) { push_u32(mut to, (x & 0xffffffff).to_u32()); push_u32(mut to, (x >> 32).to_u32()) }
+fn u64_at(b: Vec<u8>, at: u64) -> u64 { u32_at(b.view_of(), at).to_u64() | (u32_at(b.view_of(), at + 4).to_u64() << 32) }
+
+const FIRST_SUM: u64 = 1469598103934665603
+fn sum_text(from: u64, text: str) -> u64 {
+    let sum = from
+    for i in 0..text.len() { sum = (sum ^ text.byte(i).to_u64()).wrapping_mul(1099511628211) }
+    // So that two texts are not the same as one longer one.
+    (sum ^ 0x100).wrapping_mul(1099511628211)
+}
+fn sum_of_rest(file: Vec<u8>) -> u64 {
+    let (sum, at) = (FIRST_SUM, HEAD)
+    while at + 8 <= file.len() {
+        sum = (sum ^ u64_at(file, at)).wrapping_mul(1099511628211)
+        sum = sum ^ (sum >> 29)
+        at = at + 8
+    }
+    sum
+}
