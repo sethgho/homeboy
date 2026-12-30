@@ -44,7 +44,7 @@ fn run(menu: bool, crash: bool, load: bool, seconds: u64) needs { Leave, brick.K
     let t0 = std.perf.now_ns()
     let d = chip.Driver.open(true, 4, 1024, 768)
     if !d.works() { say("$name: no driver"); return }
-    d.pace(1)
+    let _ = d.pace(1)
     say("$name: the driver opened in ${(std.perf.now_ns() - t0) / 1000} us")
     let (second_at, shown, slowest, last, all, waited) = (std.perf.now_ns(), 0u64, 0u64, 0u64, 0u64, false)
     // The slowest call of a picture (clear and show), and for the menu the time of its first picture after it waited.

@@ -1,0 +1,62 @@
+/// For a picture that has more than one beat of the panel. The driver of the chip did not hold two beats: a game at 30 had 41 pictures in a second, and its rules ran too fast (2026-12-29). So we wait for our turn ourselves, on the beat of the panel, before a picture goes out.
+namespace brick
+
+/// So near to its beat a picture does not ask the screen any more: the answer could be the beat after it.
+const JUST: i64 = 2000
+/// So much after our own count of a beat the panel has it too.
+const AFTER: i64 = 200
+
+pub struct Turns {
+    /// The beat on which the last picture went out. 0 after a rest.
+    at: i64,
+    /// The screen, for its beat, or -1.
+    file: i32,
+    /// How many times in a row the beat did not come where it must be. After GIVE_UP times our clock has to do, until the next rest.
+    strange: u32,
+    /// How many pictures waited for the beat of the screen, and how many for our clock.
+    pub by_screen: u32,
+    pub by_clock: u32,
+}
+/// The first beat after a rest may be a strange one.
+const GIVE_UP: u32 = 4
+
+pub fn Turns.new() -> Turns needs { Kernel } { turns_of(Kernel.open(c"/dev/fb0", READ_WRITE | OWN, 0)) }
+fn turns_of(file: i32) -> Turns { Turns { at: 0, file, strange: 0, by_screen: 0, by_clock: 0 } }
+pub fn Turns.close(mut t: Turns) needs { Kernel } { if t.file >= 0 { let _ = Kernel.close(t.file); t.file = -1 } }
+/// After a rest the next picture goes out at once, and we ask the screen again.
+pub fn Turns.forget(mut t: Turns) { t.at = 0; t.strange = 0 }
+
+/// Comes back when the next picture may go out: `beats` beats after the last one, or at once when it is late. While the game `rests` the panel may be dark, and then the screen has no beat.
+pub fn Turns.wait(mut t: Turns, beats: i64, rests: bool) needs { Kernel } {
+    let now = now_us()
+    if t.is_late(beats, now) { t.at = t.beat_before(now); return }
+    let next = t.at + beats * BEAT
+    if rests { t.strange = 0 }
+    if rests || !t.asks() || now > next - JUST {
+        t.by_clock = t.by_clock + 1
+        sleep_us(next + AFTER - now)
+        t.at = next
+        return
+    }
+    // Into the last beat, and then the screen says when it is over.
+    sleep_us(next - BEAT / 2 - now)
+    let first = Count { n: 0 }
+    let good = Kernel.ask_count(t.file, 0x40044620, mut first) == 0
+    sleep_us(t.came(next, now_us(), good))
+}
+
+fn Turns.asks(t: Turns) -> bool { t.file >= 0 && t.strange < GIVE_UP }
+/// If the picture has no turn to wait for: it is the first one, or its beat is over.
+fn Turns.is_late(t: Turns, beats: i64, now: i64) -> bool { t.at == 0 || now > t.at + beats * BEAT }
+/// The beat of a late picture, counted from the one that we know: so a late picture does not move the beat.
+fn Turns.beat_before(t: Turns, now: i64) -> i64 { if t.at == 0 { now } else { now - (now - t.at) % BEAT } }
+/// The screen came back at `now`, and we count the next beat at `next`. Returns how long to wait still.
+/// The beat of the screen is the right one, because our clock goes apart from it. But when it comes at a wrong time again and again, it is none.
+fn Turns.came(mut t: Turns, next: i64, now: i64, good: bool) -> i64 {
+    let fits = good && now > next - BEAT / 3 && now < next + BEAT / 3
+    t.strange = if fits { 0 } else { t.strange + 1 }
+    if good && t.strange < GIVE_UP { t.at = now; t.by_screen = t.by_screen + 1; return 0 }
+    t.by_clock = t.by_clock + 1
+    t.at = std.num.max(next, now)
+    next - now
+}

@@ -120,7 +120,7 @@ fn run(number: u32, kept: str, shelf: str) -> i32 needs { brick.Kernel, brick.Pa
     if !s.works { brick.say("the chip cannot draw the menu"); tell("painted did not open"); d.close(); return NO_CHIP }
     // For measures: HOMEBOY_CHIP_LEAVE is a number with the parts of the picture to leave out, as Shelf.leave_out has them.
     match std.sys.Env.var("HOMEBOY_CHIP_LEAVE") { .Some(v) => s.leave_out((std.num.parse_u64(v) ?? 0).to_u32()), .None => {} }
-    d.pace(1)
+    let _ = d.pace(1)
     let r = Room { d, shelf: s, shown: false, broken: false }
     let finish = match std.sys.Env.var("HOMEBOY_ROOM_TIMES") { .Some(v) => v == "finish", .None => false }
     let times = Times { missed: 0, said: -QUIET, on: std.sys.Env.var("HOMEBOY_ROOM_TIMES") is .Some(_), finish, chip_most: 0, chip_all: 0, since: 0, pictures: 0, paint_most: 0, show_most: 0, slow: 0, rested: 0, out: 0 }
