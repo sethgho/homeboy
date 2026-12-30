@@ -1,0 +1,8 @@
+/// From deep/make.py. Do not change it here.
+namespace meadow
+
+const WALL: u32 = 0
+const PILLAR: u32 = 1
+const SLAB: u32 = 2
+const PANEL: u32 = 3
+const MOWER: u32 = 4

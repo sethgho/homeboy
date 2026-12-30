@@ -12,6 +12,7 @@ shareable extern service Page {
     /// Where the page puts what the game made, and how large each is in bytes.
     fn rooms(@ptr mut s: [scene.Scene], scene_size: u32, @ptr mut st: [stage.Stage], stage_size: u32, @ptr mut h: [sound.Hearing], hearing_size: u32) = "lens_rooms";
     fn yard(@ptr mut plan: [scene.Plan], plan_size: u32, @ptr mut faces: [scene.Face], faces_size: u32, many_faces: u32, @ptr mut points: [scene.Point], points_size: u32, many_points: u32) = "lens_yard";
+    fn field(@ptr mut mown: [scene.Mown], mown_size: u32, @ptr mut cells: [u16], cells_size: u32) = "lens_field";
     fn sound(@ptr mut out: [i16], most: u32) = "lens_sound";
     /// Waits for the next job, and tells what came out of the last one.
     fn next(said: u32) -> u32 = "lens_next";
@@ -28,6 +29,10 @@ const HEAR: u32 = 4
 /// So many frames of the sound, in two channels, are the number of the job above 16 bits.
 const FILL: u32 = 5
 const READY_TO_HEAR: u32 = 6
+/// The scene is there. It says 1 when it has a field: then the game must say what changed in it, or all of it.
+const GROWS: u32 = 7
+/// The game said it.
+const GROWN: u32 = 8
 
 const MOST_FRAMES: u64 = 4096
 
@@ -49,10 +54,15 @@ layer Told: std.sys.Stdio needs { Page } {
 @inline(never) fn a_stage() -> Vec<stage.Stage> { [stage.empty()] }
 @inline(never) fn a_hearing() -> Vec<sound.Hearing> { [sound.Hearing.new()] }
 @inline(never) fn clear(mut s: Vec<scene.Scene>) { s[0].clear() }
-@inline(never) fn show(mut c: chip.Chip, mut s: Vec<scene.Scene>, mut st: Vec<stage.Stage>, art: [u8]) needs { chip.Gl } {
+@inline(never) fn show(mut c: chip.Chip, mut s: Vec<scene.Scene>, mut st: Vec<stage.Stage>, art: [u8]) needs { chip.Gl, chip.Memory, std.sys.Stdio } {
     st[0].close()
     c.draw(mut s[0], st[0], art)
 }
+@inline(never) fn grows(s: Vec<scene.Scene>, c: chip.Chip, mut m: Vec<scene.Mown>) -> u32 {
+    m[0] = scene.Mown.new(!c.has_field(s[0].field.whole()))
+    if s[0].field.number == 0 { 0 } else { 1 }
+}
+@inline(never) fn grown(mut c: chip.Chip, s: Vec<scene.Scene>, m: Vec<scene.Mown>, cells: Vec<u16>) needs { chip.Gl } { c.mow(s[0].field.whole(), m[0], cells) }
 @inline(never) fn open(move pack: Vec<u8>) -> chip.Chip needs { chip.Gl, chip.Memory, std.sys.Stdio } { chip.Chip.open(pack, false, 4) }
 @inline(never) fn mixer_of(pack: [u8]) -> sound.Mixer { sound.Mixer.new(sound.Bank.open(chip.part_of(pack, "sounds"), chip.part_of(pack, "sound"))) }
 
@@ -70,9 +80,12 @@ fn draw_all() -> u32 needs { chip.Gl, chip.Memory, Page, std.sys.Stdio } {
     let plan = std.Vec.filled<scene.Plan>(1, scene.Plan { faces: 0, wide: 0, deep: 0, step: 1.0, across: 1 })
     let faces = std.Vec.filled<scene.Face>(scene.FACES, scene.Face { at: v, along: v, up: v, left: 0.0, top: 0.0, wide: 0.0, high: 0.0, surface: 0, cell: 0, light: 0.0, casts: 0 })
     let points = std.Vec.filled<scene.Point>(scene.POINTS, scene.Point { color: v, x: 0.0, y: 0.0, high: 0.0, open: 0.0 })
+    let mown = std.Vec.filled<scene.Mown>(1, scene.Mown.new(true))
+    let cells = std.Vec.filled<u16>(scene.CELLS_WIDE * scene.CELLS_WIDE, 0)
     let made = std.Vec.filled<i16>(MOST_FRAMES * 2, 0)
     Page.rooms(mut s, std.mem.size_of<scene.Scene>().to_u32(), mut st, std.mem.size_of<stage.Stage>().to_u32(), mut h, std.mem.size_of<sound.Hearing>().to_u32())
     Page.yard(mut plan, std.mem.size_of<scene.Plan>().to_u32(), mut faces, std.mem.size_of<scene.Face>().to_u32(), scene.FACES.to_u32(), mut points, std.mem.size_of<scene.Point>().to_u32(), scene.POINTS.to_u32())
+    Page.field(mut mown, std.mem.size_of<scene.Mown>().to_u32(), mut cells, (scene.CELLS_WIDE * scene.CELLS_WIDE * 2).to_u32())
     Page.sound(mut made, MOST_FRAMES.to_u32())
     let said: u32 = 1
     loop {
@@ -89,6 +102,8 @@ fn draw_all() -> u32 needs { chip.Gl, chip.Memory, Page, std.sys.Stdio } {
                 let p = plan[0]
                 if p.wide != 0 && p.deep != 0 && p.wide.to_u64() * p.deep.to_u64() <= scene.POINTS { c.build_house(s[0].house, p, faces, points); said = 1 }
             }
+            GROWS => { said = grows(s, c, mut mown) }
+            GROWN => { grown(mut c, s, mown, cells) }
             READY_TO_HEAR => {
                 let eye = s[0].eye
                 h[0].clear()

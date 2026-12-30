@@ -1,0 +1,490 @@
+/// A day in the open (`pkg/scene/day.blood`): the sun with its shadows, the sky, a field of grass and small things in the air. Its programs are made when a game needs them the first time, so other games do not pay for them.
+namespace chip
+
+/// So many blades has a tile near the eye. `glsl/field.vert.glsl` has the same number.
+const BLADES: u64 = 800
+/// From so many metres on, there are fewer of them and each one is wider. Beyond the last ones the ground alone has the color.
+const FEWER: f32 = 2.5
+const LAST: f32 = 28.0
+/// No picture has many more than so many of them, times `Field.thick`. When it would, there are fewer everywhere and each one is wider.
+const MOST: f32 = 19000.0
+/// How many blades of each tile one draw has.
+const STEPS: [u32; 12] = [800, 600, 450, 340, 250, 180, 130, 95, 70, 45, 28, 14]
+/// After so many different places of things that stand, the map of their shadow begins again.
+const STOOD: u64 = 1024
+/// The shadow of what stands has so many dots on a side.
+const SPAN: i32 = 1024
+const LEVELS: u64 = 6
+
+/// A program that draws a field or its ground.
+@derive(Copy) struct Grass { one: Skill, corner: i32, much: i32, wind: i32, kinds: i32, cells: i32, blow: i32 }
+const NO_GRASS: Grass = Grass { one: NO_SKILL, corner: -1, much: -1, wind: -1, kinds: -1, cells: -1, blow: -1 }
+
+struct Day {
+    /// Each two times: with the lamp and with the sun.
+    blades: [Grass; 2], earth: [Grass; 2], bits: [Skill; 2], sky: Skill, sky_top: i32, sky_disc: i32, sky_turned: i32, bright: bool,
+    /// Which of these programs one tried to make, a bit for each. A driver that refuses one is not asked again.
+    tried: u32,
+    /// The map of the field: how high, two numbers for the way that the blades lie, and the kind. Each level has half of the one before it.
+    number: u32, maps: [u32; 3], now: u64, before: [scene.Mown; 2], grain: u32, wide: u64, deep: u64, levels: Vec<Vec<u32>>, high: Vec<u8>,
+    list: u32, tiles: [u32; 3], turn: u64, out: Vec<f32>, groups: [u32; 12],
+    bit_list: u32, bit_points: [u32; 3], bit_out: Vec<f32>,
+    /// The shadow of what stands, for which sun it was made, and which things are in it.
+    still: u32, still_frame: u32, still_index: u32, still_for: [u32; 10], stands: Vec<u64>,
+    /// How many blades the last picture had.
+    drawn: u32,
+    /// How many of the blades that it wanted, from 0 to 1.
+    share: f32,
+}
+
+fn no_day() -> Day {
+    Day { blades: [NO_GRASS; 2], earth: [NO_GRASS; 2], bits: [NO_SKILL; 2], sky: NO_SKILL, sky_top: -1, sky_disc: -1, sky_turned: -1, bright: false, tried: 0, number: 0, maps: [0; 3], now: 0, before: [scene.Mown.new(false); 2], grain: 0, wide: 0, deep: 0, levels: [], high: [], list: 0, tiles: [0; 3], turn: 0, out: [], groups: [0; 12], bit_list: 0, bit_points: [0; 3], bit_out: [], still: 0, still_frame: 0, still_index: 0, still_for: [0; 10], stands: [], drawn: 0, share: 1.0 }
+}
+
+/// True the first time that one asks for these programs.
+fn Day.first(mut d: Day, what: u32) -> bool { let new = d.tried & what == 0; d.tried = d.tried | what; new }
+
+/// What the sun sees: all in one direction, `wide` metres round `middle`. It moves by whole dots, so that no edge of a shadow crawls.
+fn sunny(to: stage.Vec3, middle: stage.Vec3, wide: f32, dots: i32) -> [f32; 16] {
+    let back = to.times(-1.0)
+    let up = if std.f32.abs(to.y) > 0.98 { v(0.0, 0.0, 1.0) } else { v(0.0, 1.0, 0.0) }
+    let right = up.cross(back).one_long()
+    let top = back.cross(right)
+    let dot = 2.0 * wide / dots.to_f32()
+    let (x, y) = (std.f32.floor(right.dot(middle) / dot) * dot, std.f32.floor(top.dot(middle) / dot) * dot)
+    let deep = wide * 1.5 + 15.0
+    [right.x / wide, top.x / wide, -back.x / deep, 0.0, right.y / wide, top.y / wide, -back.y / deep, 0.0, right.z / wide, top.z / wide, -back.z / deep, 0.0, -x / wide, -y / wide, back.dot(middle) / deep, 1.0]
+}
+/// No place lies in this one.
+const NO_SHADE: [f32; 16] = [0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 9.0, 9.0, 0.0, 1.0]
+
+fn rest_of(s: scene.Scene) -> [f32; 16] { if s.sun.place_wide > 0.0 { sunny(flipped(s.sun.to), flipped(s.sun.place), s.sun.place_wide, SPAN) } else { NO_SHADE } }
+
+fn dark_picture(size: i32) -> u32 needs { Gl } {
+    let id = picture(0x0de1, false, false, false)
+    Gl.how(0x0de1, 0x884c, 0x884e)
+    Gl.how(0x0de1, 0x884d, 0x0203)
+    Gl.picture(0x0de1, 0, 0x81a5, size, size, 0, 0x1902, 0x1403, .None)
+    id
+}
+
+/// What the sun needs, the first time that it shines.
+fn Chip.make_sun(mut c: Chip) needs { Gl, Memory, std.sys.Stdio } {
+    c.day.bright = true
+    for i in 0u64..6 {
+        let one = skill("${ROOMS[i]}#define SUN\n", PLACE_VERT, PLACE_FRAG)
+        // Better no sun than no wall.
+        c.rooms.all[i + 12] = if one.program == 0 { c.rooms.all[i] } else { one }
+    }
+    c.day.still = dark_picture(SPAN)
+    let one = [0u32]
+    Gl.frames(1, mut one)
+    c.day.still_frame = one[0]
+    Gl.bind_frame(0x8d40, one[0])
+    Gl.frame_picture(0x8d40, 0x8d00, 0x0de1, c.day.still, 0)
+    Gl.draw_to(1, [0])
+    Gl.buffers(1, mut one)
+    c.day.still_index = one[0]
+    Gl.area(0, 0, SPAN, SPAN)
+    Gl.clear(0x100)
+}
+
+/// Draws the shadow of what stands, but only what is not in it yet.
+fn Chip.rest(mut c: Chip, s: scene.Scene, rest: [f32; 16]) needs { Gl } {
+    if s.sun.place_wide <= 0.0 { return }
+    let (to, at) = (s.sun.to, s.sun.place)
+    let now = [s.sun.still, s.house, to.x.to_bits(), to.y.to_bits(), to.z.to_bits(), at.x.to_bits(), at.y.to_bits(), at.z.to_bits(), s.sun.place_wide.to_bits(), 1]
+    let same = c.day.stands.len() < STOOD
+    for i in 0u64..10 { if now[i] != c.day.still_for[i] { same = false } }
+    let new: Vec<u64> = []
+    if !same { c.day.stands.clear() }
+    for i in 0..s.many_sets.to_u64() {
+        if s.sets[i].held & scene.STANDS == 0 { continue }
+        let sum = sum_of(s.sets[i])
+        let there = false
+        for one in c.day.stands { if one == sum { there = true } }
+        if !there { c.day.stands.push(sum); new.push(i) }
+    }
+    if same && new.is_empty() { return }
+    c.day.still_for = now
+    Gl.bind_frame(0x8d40, c.day.still_frame)
+    Gl.area(0, 0, SPAN, SPAN)
+    if !same { Gl.clear(0x100) }
+    Gl.on(0x8037)
+    Gl.push_back(1.6, 3.0)
+    Gl.off(0x0b44)
+    Gl.use_program(c.cast[0].program)
+    Gl.set_matrix(c.cast[0].shade, 1, 0, rest)
+    if !same && c.house.casters.len() > 0 {
+        let faces = std.Vec.filled<u16>(c.house.casters.len() * 6, 0)
+        for i in 0..c.house.casters.len() { six(mut faces, i * 6, c.house.casters[i]) }
+        Gl.set_matrix(c.cast[0].stand, 1, 0, ONE)
+        Gl.bind_list(c.house.list)
+        Gl.bind_buffer(0x8893, c.day.still_index)
+        Gl.fill_shorts(0x8893, (faces.len() * 2).to_i64(), faces, 0x88e0)
+        Gl.draw(4, faces.len().to_i32(), 0x1403, 0)
+        Gl.bind_buffer(0x8893, c.house.index[c.house.turn])
+    }
+    for i in new {
+        let number = s.sets[i].number.to_u64()
+        if number >= c.kits.len() || c.kits[number].kind != 1 && c.kits[number].kind != THING { continue }
+        let kit = c.kits[number].lighter()
+        Gl.set_matrix(c.cast[0].stand, 1, 0, standing(s.sets[i].at))
+        Gl.bind_list(kit.list)
+        c.send_joined(kit, NO_SHADOW)
+    }
+    Gl.off(0x8037)
+    Gl.on(0x0b44)
+}
+/// A thing at its place, as one number.
+fn sum_of(t: scene.Set) -> u64 {
+    let sum: u64 = 1469598103934665603
+    for x in [t.at.spot.x, t.at.spot.y, t.at.spot.z, t.at.right.x, t.at.right.y, t.at.right.z, t.at.down.y, t.at.away.z, t.number.to_f32()] { sum = (sum ^ x.to_bits().to_u64()).wrapping_mul(1099511628211) }
+    sum
+}
+
+/// Fills a buffer that changes in each picture. The chip still reads the last ones, so there are three.
+fn send_floats(buffer: u32, all: Vec<f32>) needs { Gl } {
+    Gl.bind_buffer(0x8892, buffer)
+    Gl.fill_floats(0x8892, (all.len() * 4).to_i64(), all, 0x88e0)
+}
+
+fn grass(steps: str, points: str, dots: str) -> Grass needs { Gl, Memory, std.sys.Stdio } {
+    let one = skill(steps, "$DAY$points", "precision mediump float;\n$DAY$dots")
+    if one.program == 0 { return NO_GRASS }
+    Grass { one, corner: Gl.place(one.program, c"corner"), much: Gl.place(one.program, c"much"), wind: Gl.place(one.program, c"wind"), kinds: Gl.place(one.program, c"kinds"), cells: Gl.place(one.program, c"cells"), blow: Gl.place(one.program, c"blow") }
+}
+
+/// A number from 0 to 255 that looks like chance.
+fn chance(k: u32) -> u32 { let x = (k ^ (k >> 15)).wrapping_mul(2654435761); let y = (x ^ (x >> 13)).wrapping_mul(3266489917); (y ^ (y >> 16)) & 255 }
+
+fn Chip.make_field(mut c: Chip) needs { Gl } {
+    let bytes: Vec<u8> = std.Vec.with_capacity(BLADES * 48)
+    for i in 0u32..BLADES.to_u32() {
+        // Each first part of this row of places is spread evenly.
+        let k = i.to_f64() + 1.0
+        let (x, z) = (k * 0.7548776662466927, k * 0.5698402909980532)
+        let (x, z) = ((x - std.f64.floor(x)).to_f32(), (z - std.f64.floor(z)).to_f32())
+        let turn = chance(i * 5 + 1).to_f32() / 255.0 * 6.2831853
+        let (sin, cos) = std.f32.sin_cos(turn)
+        let own = chance(i * 5 + 2) | (chance(i * 5 + 3) << 8)
+        for (side, up) in [(-1.0f32, 0.0f32), (1.0, 0.0), (0.0, 1.0)] {
+            push_f32(mut bytes, x); push_f32(mut bytes, z)
+            push_u32(mut bytes, four(side, up, cos, sin))
+            push_u32(mut bytes, own)
+        }
+    }
+    let two = [0u32]
+    Gl.lists(1, mut two)
+    c.day.list = two[0]
+    Gl.buffers(1, mut two)
+    Gl.buffers(3, mut c.day.tiles)
+    Gl.bind_list(c.day.list)
+    Gl.bind_buffer(0x8892, two[0])
+    Gl.fill_buffer(0x8892, bytes.len().to_i64(), bytes, 0x88e4)
+    for (at, many, kind, from) in [(0u32, 2i32, 0x1406u32, 0u64), (1, 4, 0x1400, 8), (2, 2, 0x1401, 12)] { Gl.field_on(at); Gl.field(at, many, kind, 1, 16, from) }
+    Gl.field_on(4)
+    Gl.field_each(4, 1)
+    Gl.bind_list(0)
+    // Noise that goes round, for the ground. The other places for a picture are in use.
+    Gl.unit(0x84c0 + 8)
+    let dots: Vec<u32> = []
+    for i in 0u32..64 * 64 { dots.push(chance(i * 3 + 7) | (chance(i * 7 + 1) << 8) | (chance(i * 11 + 5) << 16) | 0xff000000) }
+    c.day.grain = picture(0x0de1, false, true, true)
+    Gl.picture(0x0de1, 0, 0x8058, 64, 64, 0, 0x1908, 0x1401, .None)
+    Gl.part_of(0x0de1, 0, 0, 0, 64, 64, 0x1908, 0x1401, dots)
+    Gl.levels(0x0de1)
+}
+
+/// One cell as a dot of the map.
+fn dot_of(cell: u16) -> u32 {
+    let lean = scene.lean_of(cell)
+    let (x, z) = (128u32, 128u32)
+    if lean > 0 {
+        let (sin, cos) = std.f32.sin_cos((lean - 1).to_f32() * 0.39269908)
+        x = (127.5 + 127.0 * cos).to_u32()
+        z = (127.5 + 127.0 * sin).to_u32()
+    }
+    scene.height_of(cell) | (x << 8) | (z << 16) | (scene.kind_of(cell) << 24)
+}
+
+/// True when the chip has the map of this field. With another number or another size it needs all of it.
+pub fn Chip.has_field(c: Chip, f: scene.Field) -> bool { c.day.has(f) }
+fn Day.has(d: Day, f: scene.Field) -> bool { f.number == d.number && f.wide.to_u64() == d.wide && f.deep.to_u64() == d.deep }
+/// A new game began: the chip wants the whole map again.
+pub fn Chip.forget_field(mut c: Chip) { c.day.number = 0 }
+
+/// Takes what changed in the map of the field, or all of it. `f` is that of a scene after its `close`, and `cells` has `f.wide` in each row.
+pub fn Chip.mow(mut c: Chip, f: scene.Field, m: scene.Mown, cells: [u16]) needs { Gl } { c.day.mow(f, m, cells) }
+/// It works in its place: a copy of the map would cost more than all the rest.
+/// The driver waits when one writes into a picture that the chip still reads. So there are three maps, and each one gets what changed in the last three pictures.
+fn Day.mow(mut d: Day, f: scene.Field, m: scene.Mown, cells: [u16]) needs { Gl } {
+    let (wide, deep) = (f.wide.to_u64(), f.deep.to_u64())
+    if cells.len() < wide * deep || f.number == 0 { return }
+    Gl.unit(0x84c0 + 7)
+    if m.all && (d.wide != wide || d.deep != deep) { d.make_maps(wide, deep) }
+    if d.wide != wide || d.deep != deep { return }
+    if m.all { d.number = f.number }
+    let new = scene.Mown.new(false)
+    if m.all { new.add(0, 0, f.wide, f.deep) } else { for k in 0..std.num.min(m.many, 16).to_u64() { if d.inside(m.parts[k]) is .Some(p) { new.add(p.x, p.z, p.wide, p.deep) } } }
+    for k in 0..new.many.to_u64() { d.take(new.parts[k], cells) }
+    if m.all {
+        d.before = [scene.Mown.new(false); 2]
+        for i in 0u64..3 { d.tell(i, new) }
+        return
+    }
+    d.now = (d.now + 1) % 3
+    d.tell(d.now, new)
+    for one in d.before { d.tell(d.now, one) }
+    d.before = [new, d.before[0]]
+}
+
+fn Day.make_maps(mut d: Day, wide: u64, deep: u64) needs { Gl } {
+    if d.maps[0] != 0 { Gl.drop_pictures(3, d.maps) }
+    d.wide = wide
+    d.deep = deep
+    d.levels = []
+    for level in 0u64..LEVELS { d.levels.push(std.Vec.filled<u32>(d.across(level) * d.along(level), 0)) }
+    d.high = std.Vec.filled<u8>(wide / scene.TILE * (deep / scene.TILE), 0)
+    for i in 0u64..3 {
+        d.maps[i] = picture(0x0de1, true, true, false)
+        Gl.how(0x0de1, 0x2801, 0x2700)
+        Gl.how(0x0de1, 0x813d, LEVELS.to_i32() - 1)
+        for level in 0u64..LEVELS { Gl.picture(0x0de1, level.to_i32(), 0x8058, d.across(level).to_i32(), d.along(level).to_i32(), 0, 0x1908, 0x1401, .None) }
+    }
+}
+fn Day.across(d: Day, level: u64) -> u64 { std.num.max(d.wide >> level, 1) }
+fn Day.along(d: Day, level: u64) -> u64 { std.num.max(d.deep >> level, 1) }
+
+/// What of a part lies in the map.
+fn Day.inside(d: Day, p: scene.Part) -> Option<scene.Part> {
+    let (wide, deep) = (d.wide.to_u32(), d.deep.to_u32())
+    if p.x >= wide || p.z >= deep || p.wide == 0 || p.deep == 0 { return .None }
+    .Some(scene.Part { x: p.x, z: p.z, wide: std.num.min(p.wide, wide - p.x), deep: std.num.min(p.deep, deep - p.z) })
+}
+
+/// The same part in one level, as from and to. A level has half of the one before it, so a part gets a dot more at most.
+fn Day.part_in(d: Day, p: scene.Part, level: u64) -> (u64, u64, u64, u64) {
+    let (x, z, more) = (p.x.to_u64(), p.z.to_u64(), (1u64 << level) - 1)
+    (x >> level, z >> level, std.num.min((x + p.wide.to_u64() + more) >> level, d.across(level)), std.num.min((z + p.deep.to_u64() + more) >> level, d.along(level)))
+}
+
+/// Changes a part in our own copy: its dots, those of the levels above it, and how high the grass of its tiles is.
+fn Day.take(mut d: Day, p: scene.Part, cells: [u16]) {
+    let (x0, z0, x1, z1) = d.part_in(p, 0)
+    for z in z0..z1 { for x in x0..x1 { d.levels[0][z * d.wide + x] = dot_of(cells[z * d.wide + x]) } }
+    for tz in z0 / scene.TILE..(z1 - 1) / scene.TILE + 1 { for tx in x0 / scene.TILE..(x1 - 1) / scene.TILE + 1 {
+        let most: u32 = 0
+        for z in 0..scene.TILE { for x in 0..scene.TILE { most = std.num.max(most, scene.height_of(cells[(tz * scene.TILE + z) * d.wide + tx * scene.TILE + x])) } }
+        d.high[tz * (d.wide / scene.TILE) + tx] = most.to_u8()
+    } }
+    for level in 1u64..LEVELS {
+        let (a, b, a2, b2) = d.part_in(p, level)
+        let (w, below) = (d.across(level), d.across(level - 1))
+        // A map of one row has nothing beside it.
+        let (right, down) = (if below > 1 { 1u64 } else { 0 }, if d.along(level - 1) > 1 { below } else { 0 })
+        for z in b..b2 { for x in a..a2 {
+            let at = z * 2 * below + x * 2
+            let four = [d.levels[level - 1][at], d.levels[level - 1][at + right], d.levels[level - 1][at + down], d.levels[level - 1][at + down + right]]
+            d.levels[level][z * w + x] = mean(four, (x + z) & 3)
+        } }
+    }
+}
+
+/// Gives these parts to one of the three maps.
+fn Day.tell(d: Day, which: u64, m: scene.Mown) needs { Gl } {
+    if m.many == 0 { return }
+    Gl.bind_picture(0x0de1, d.maps[which])
+    for level in 0u64..LEVELS {
+        let w = d.across(level)
+        Gl.store_how(0x0cf2, w.to_i32())
+        for k in 0..m.many.to_u64() {
+            let (a, b, a2, b2) = d.part_in(m.parts[k], level)
+            if a >= a2 || b >= b2 { continue }
+            Gl.part_of(0x0de1, level.to_i32(), a.to_i32(), b.to_i32(), (a2 - a).to_i32(), (b2 - b).to_i32(), 0x1908, 0x1401, d.levels[level].view_of()[b * w + a..(b2 - 1) * w + a2])
+        }
+    }
+    Gl.store_how(0x0cf2, 0)
+}
+/// Four dots of the map as one. A kind has no middle, so it is that of one of them.
+fn mean(d: [u32; 4], pick: u64) -> u32 {
+    let (low, high) = (0u32, 0u32)
+    for x in d { low = low + (x & 0x00ff00ff); high = high + ((x >> 8) & 0xff) }
+    ((low >> 2) & 0x00ff00ff) | (((high >> 2) & 0xff) << 8) | (d[pick] & 0xff000000)
+}
+
+/// A place on the map between 0 and `most`, also for a number that is none.
+fn on_map(x: f32, most: u64) -> u64 { if x > 0.0 { std.f32.min(x, most.to_f32()).to_u64() } else { 0 } }
+
+/// Which tiles one sees, and how many blades each one needs.
+fn Day.choose(mut d: Day, f: scene.Field, m: Moment, reach: f32) {
+    d.out.clear()
+    d.groups = [0; 12]
+    let side = f.step * scene.TILE.to_f32()
+    let (across, along) = (f.wide.to_u64() / scene.TILE, f.deep.to_u64() / scene.TILE)
+    let corner = flipped(f.corner)
+    // The eye on the map, in tiles.
+    let (ex, ez) = ((m.eye.x - corner.x) / side, (corner.z - m.eye.z) / side)
+    let r = reach / side + 1.0
+    let up = m.eye.y - corner.y
+    let (x0, x1) = (on_map(ex - r, across), on_map(ex + r + 1.0, across))
+    let (z0, z1) = (on_map(ez - r, along), on_map(ez + r + 1.0, along))
+    // The four sides of what the eye sees, each as a face with its direction one long.
+    let sides: [[f32; 4]; 4] = [[0.0; 4]; 4]
+    for k in 0u64..4 {
+        let (row, sign) = (k / 2, if k & 1 == 0 { 1.0f32 } else { -1.0 })
+        for i in 0u64..4 { sides[k][i] = m.see[i * 4 + 3] + sign * m.see[i * 4 + row] }
+        let long = std.f32.sqrt(sides[k][0] * sides[k][0] + sides[k][1] * sides[k][1] + sides[k][2] * sides[k][2])
+        for i in 0u64..4 { sides[k][i] = sides[k][i] / long }
+    }
+    let round = side * 0.7072 + f.tall
+    // First how many blades each tile wants, then which group it is in, and last the groups one after the other.
+    let (found, wants): (Vec<(u16, u16, f32)>, f32) = ([], 0.0)
+    for z in z0..z1 { for x in x0..x1 {
+        if d.high[z * across + x] == 0 { continue }
+        let (cx, cz) = (corner.x + (x.to_f32() + 0.5) * side, corner.z - (z.to_f32() + 0.5) * side)
+        let seen = true
+        for k in 0u64..4 { if sides[k][0] * cx + sides[k][1] * corner.y + sides[k][2] * cz + sides[k][3] < -round { seen = false } }
+        if !seen { continue }
+        let (dx, dz) = (std.f32.max(std.f32.abs(cx - m.eye.x) - side * 0.5, 0.0), std.f32.max(std.f32.abs(cz - m.eye.z) - side * 0.5, 0.0))
+        let far2 = dx * dx + dz * dz + up * up
+        if far2 > reach * reach { continue }
+        let near = std.f32.min(FEWER * FEWER / std.f32.max(far2, 0.01), 1.0)
+        found.push((x.to_u16(), z.to_u16(), near))
+        wants = wants + std.f32.min(side * side * near, 1.0) * BLADES.to_f32()
+    } }
+    d.share = f.thick * std.f32.min(MOST / std.f32.max(wants, 1.0), 1.0)
+    let much = side * side * d.share
+    let group: Vec<u8> = std.Vec.with_capacity(found.len())
+    for (_, _, near) in found {
+        let (g, need) = (11u64, std.f32.min(much * near, 1.0) * BLADES.to_f32())
+        for _ in 0..11 { if STEPS[g].to_f32() < need { g = g - 1 } }
+        group.push(g.to_u8())
+        d.groups[g] = d.groups[g] + 1
+    }
+    let at = [0u64; 12]
+    let sum: u64 = 0
+    for g in 0u64..12 { at[g] = sum; sum = sum + d.groups[g].to_u64() }
+    d.out = std.Vec.filled<f32>(sum * 4, 0.0)
+    d.drawn = 0
+    for i in 0..found.len() {
+        let (x, z, _) = found[i]
+        let g = group[i].to_u64()
+        let k = at[g] * 4
+        at[g] = at[g] + 1
+        d.out[k] = x.to_f32() * side
+        d.out[k + 1] = z.to_f32() * side
+        d.out[k + 2] = (chance(x.to_u32() * 73 + z.to_u32() * 1031) & 7).to_f32()
+        d.drawn = d.drawn + STEPS[g]
+    }
+}
+
+fn Chip.draw_field(mut c: Chip, s: scene.Scene, m: Moment, k: u64) needs { Gl, Memory, std.sys.Stdio } {
+    if c.day.list == 0 { c.make_field() }
+    if c.day.first(1 << k.to_u32()) {
+        let steps = if k == 1 { "#define SUN\n" } else { "" }
+        c.day.blades[k] = grass(steps, FIELD_VERT, FIELD_FRAG)
+        c.day.earth[k] = grass(steps, EARTH_VERT, EARTH_FRAG)
+    }
+    let f = s.field
+    let reach = std.f32.min(LAST, s.far)
+    c.day.choose(f, m, reach)
+    let corner = flipped(f.corner)
+    let side = f.step * scene.TILE.to_f32()
+    let kinds = [0f32; 96]
+    for i in 0u64..8 {
+        let one = f.kinds[i]
+        for (j, color, more) in [(0u64, one.root, one.blooms), (1, one.tip, f.through), (2, one.bloom, one.glows)] {
+            let at = i * 12 + j * 4
+            kinds[at] = color.x; kinds[at + 1] = color.y; kinds[at + 2] = color.z; kinds[at + 3] = more
+        }
+    }
+    let (wx, wz) = (f.wind.x, -f.wind.z)
+    let storm = std.f32.max(std.f32.sqrt(wx * wx + wz * wz), 0.001)
+    let blow = [(f.gust.x * f.wind.x + f.gust.z * f.wind.z) / storm, 1.0 / std.f32.max(f.gust_wide, 0.1), f.gust_much]
+    for (unit, id) in [(7u32, c.day.maps[c.day.now]), (8, c.day.grain)] { Gl.unit(0x84c0 + unit); Gl.bind_picture(0x0de1, id) }
+    let g = c.day.blades[k]
+    if c.day.out.len() > 0 && g.one.program != 0 {
+        c.ready(g.one, s, m)
+        Gl.set_fours(g.corner, 1, [corner.x, corner.y, corner.z, f.step])
+        Gl.set_fours(g.much, 1, [side * side * c.day.share, FEWER, reach, f.blade / std.f32.sqrt(c.day.share)])
+        Gl.set_fours(g.wind, 1, [wx, wz, f.time, f.tall])
+        Gl.set_fours(g.kinds, 24, kinds)
+        Gl.set_threes(g.blow, 1, blow)
+        Gl.bind_list(c.day.list)
+        send_floats(c.day.tiles[c.day.turn], c.day.out)
+        let from: u64 = 0
+        for i in 0u64..12 {
+            if c.day.groups[i] == 0 { continue }
+            Gl.field(4, 4, 0x1406, 0, 16, from * 16)
+            Gl.draw_many(4, 0, STEPS[i].to_i32() * 3, c.day.groups[i].to_i32())
+            from = from + c.day.groups[i].to_u64()
+        }
+    }
+    let e = c.day.earth[k]
+    if e.one.program == 0 { return }
+    c.ready(e.one, s, m)
+    Gl.set_fours(e.corner, 1, [corner.x, corner.y, corner.z, f.step])
+    Gl.set_fours(e.much, 1, [f.wide.to_f32() * f.step, f.deep.to_f32() * f.step, s.far * 1.2, 0.0])
+    Gl.set_two(e.cells, f.wide.to_f32(), f.deep.to_f32())
+    Gl.set_fours(e.wind, 1, [wx, wz, f.time, f.tall])
+    Gl.set_fours(e.kinds, 24, kinds)
+    Gl.set_threes(e.blow, 1, blow)
+    Gl.bind_list(0)
+    Gl.draw_plain(5, 0, 4)
+}
+
+fn Chip.draw_bits(mut c: Chip, s: scene.Scene, m: Moment, k: u64) needs { Gl, Memory, std.sys.Stdio } {
+    if c.day.first(4 << k.to_u32()) { c.day.bits[k] = skill(if k == 1 { "#define SUN\n" } else { "" }, "$DAY$BIT_VERT", FIELD_FRAG) }
+    if c.day.bits[k].program == 0 { return }
+    if c.day.bit_list == 0 {
+        let one = [0u32]
+        Gl.lists(1, mut one)
+        c.day.bit_list = one[0]
+        Gl.buffers(3, mut c.day.bit_points)
+        Gl.bind_list(c.day.bit_list)
+        for i in 0u32..3 { Gl.field_on(i); Gl.field_each(i, 1) }
+    }
+    c.day.bit_out.clear()
+    for i in 0..s.many_bits.to_u64() {
+        let b = s.bits[i]
+        for x in [b.at.x, -b.at.y, -b.at.z, b.wide, b.way.x, -b.way.y, -b.way.z, b.turn, b.color.x, b.color.y, b.color.z, std.num.min(b.shape, 3).to_f32()] { c.day.bit_out.push(x) }
+    }
+    c.ready(c.day.bits[k], s, m)
+    Gl.bind_list(c.day.bit_list)
+    send_floats(c.day.bit_points[c.day.turn], c.day.bit_out)
+    for i in 0u32..3 { Gl.field(i, 4, 0x1406, 0, 48, i.to_u64() * 16) }
+    Gl.draw_many(4, 0, 6, s.many_bits.to_i32())
+}
+
+fn Chip.draw_sky(mut c: Chip, s: scene.Scene, m: Moment) needs { Gl, Memory, std.sys.Stdio } {
+    if c.day.first(16) {
+        c.day.sky = skill("", SKY_VERT, SKY_FRAG)
+        let p = c.day.sky.program
+        c.day.sky_top = Gl.place(p, c"top"); c.day.sky_disc = Gl.place(p, c"disc"); c.day.sky_turned = Gl.place(p, c"turned")
+    }
+    if c.day.sky.program == 0 { return }
+    c.ready(c.day.sky, s, m)
+    let (right, up, away) = (flipped(s.eye.right), flipped(s.eye.down).times(-1.0), flipped(s.eye.away))
+    Gl.set_matrix3(c.day.sky_turned, 1, 0, [right.x, right.y, right.z, up.x, up.y, up.z, away.x, away.y, away.z])
+    Gl.set_two(c.day.sky.cone, s.zoom * 1024.0 / 768.0, s.zoom)
+    Gl.set_fours(c.day.sky_top, 1, [s.sky.top.x, s.sky.top.y, s.sky.top.z, s.sky.bands])
+    let to = flipped(s.sun.to)
+    Gl.set_fours(c.day.sky_disc, 1, [-to.x, -to.y, -to.z, if s.sun.on { s.sky.disc } else { 0.0 }])
+    // At the edge of the earth it has its own color, and not that of the haze.
+    Gl.set_fours(c.day.sky.haze, 1, [s.sky.low.x, s.sky.low.y, s.sky.low.z, 0.0])
+    Gl.bind_list(0)
+    Gl.draw_plain(4, 0, 3)
+}
+
+/// All of a day that comes after the house and the things, and before the stains: what is solid, and last the sky, so that the chip draws it only where nothing stands.
+fn Chip.draw_day(mut c: Chip, s: scene.Scene, m: Moment) needs { Gl, Memory, std.sys.Stdio } {
+    let k = if s.sun.on { 1u64 } else { 0 }
+    c.day.drawn = 0
+    c.day.turn = (c.day.turn + 1) % 3
+    Gl.off(0x0b44)
+    if s.field.number != 0 && c.day.has(s.field) { c.draw_field(s, m, k) }
+    if s.many_bits > 0 { c.draw_bits(s, m, k) }
+    if s.sky.on { c.draw_sky(s, m) }
+    Gl.on(0x0b44)
+}

@@ -32,6 +32,13 @@ in vec3 to;
 in highp vec4 shaded;
 uniform sampler2DShadow dark;
 #endif
+#ifdef SUN
+in highp vec3 shaded;
+in highp vec3 rests;
+uniform sampler2DShadow dark;
+uniform sampler2DShadow still;
+uniform vec4 glows;
+#endif
 layout(location = 0) out vec4 dot_;
 
 // From light to the numbers of the screen, with the bend of the panel in it.
@@ -40,7 +47,7 @@ vec3 film(vec3 x) {
   return (x * (4.4 * x + 0.36)) / (x * (4.4 * x + 1.45) + 0.07);
 }
 
-#if defined(SHINE) || defined(LAMP)
+#if defined(SHINE) || defined(LAMP) || defined(SUN)
 float glint(vec3 n, vec3 h, float rough) {
   vec3 off = cross(n, h);
   float al = rough * rough + 0.015, nh = dot(n, h) * al, d = al / (dot(off, off) + nh * nh);
@@ -70,17 +77,25 @@ void main() {
   vec3 base = a.rgb * ((1.0 - 0.6 * metal) * small.w);
   vec4 w = texture(light9, plan);
   // The map has the light at the height of the flame. Higher or lower it is farther away.
+#ifdef SUN
+  vec3 t = toward, c = w.rgb * (0.6 + 0.4 * n.y);
+#else
   float flat_ = dot(toward.xz, toward.xz), e2 = flat_ + toward.y * toward.y + 0.12;
   vec3 t = toward * inversesqrt(e2), c = w.rgb * ((flat_ + 0.5) / (e2 + 0.4));
+#endif
   float k = max(dot(n, t), 0.0);
   // What lies low is in the shadow of what stands there.
+#ifdef SUN
+  float open = b.w * mix(w.a, 1.0, clamp(look.w * 1.6 - 0.3, 0.0, 1.0));
+#else
   float open = b.w * mix(w.a, 1.0, clamp(look.w * 1.6 - 0.3, 0.0, 1.0)) * (1.0 - 0.4 * clamp(look.w * 2.0 - 5.6, 0.0, 0.8));
+#endif
   float own = max(1.0 - far * sight.w, 0.0);
   own = own * own * (0.3 + 0.7 * max(dot(n, l), 0.0)) + 0.055 + glow;
   vec3 sum = base * (c * (k + 0.22) + sight.rgb * own + small.rgb) * open;
 #ifdef SHINE
   vec3 mirror = mix(vec3(0.04), a.rgb, metal);
-#ifdef LAMP
+#if defined(LAMP) || defined(SUN)
   // In the light of the lamp nobody sees the glint of one's own eyes.
   sum += c * mirror * (k * glint(n, normalize(t + l), b.z) * open);
 #else
@@ -100,9 +115,27 @@ void main() {
 #endif
 #endif
   float lost = min(far * haze.w, 0.9);
+  vec3 mist = haze.rgb;
+#ifdef SUN
+  // `lampto` is the way that its light goes, and `cone.x` how much of it runs along an edge.
+  float against = max(dot(l, lampto), 0.0), s = max(dot(n, -lampto), 0.0);
+  highp vec2 q = abs(shaded.xy - 0.5), q2 = abs(rests.xy - 0.5);
+  float sees = max(q.x, q.y) > 0.49 ? 1.0 : textureLod(dark, shaded, 0.0);
+  if (max(q2.x, q2.y) < 0.49) sees *= textureLod(still, rests, 0.0);
+  sum += lampcolor * (s * sees * base);
+#ifdef SHINE
+  // Straight before the sun the middle of both ways is nowhere, but such a side has no light from it.
+  if (s > 0.0) sum += lampcolor * mirror * (s * sees * glint(n, normalize(l - lampto), b.z));
+#endif
+  float rim = 1.0 - max(dot(n, l), 0.0);
+  rim *= rim * rim;
+  sum += lampcolor * (rim * cone.x * (0.25 + against) * (0.35 + 0.65 * sees)) * (0.3 + base);
+  against *= against;
+  mist = mix(mist, glows.rgb, against * against * glows.w);
+#endif
   sum *= 1.0 - lost;
   highp float grain = fract(dot(gl_FragCoord.xy, vec2(0.75487766, 0.56984029)));
-  vec3 seen = (film(sum) + haze.rgb * lost) * stays + (grain - 0.5) * 0.008;
+  vec3 seen = (film(sum) + mist * lost) * stays + (grain - 0.5) * 0.008;
 #ifdef COVER
   dot_ = vec4(seen * a.a, a.a);
 #else

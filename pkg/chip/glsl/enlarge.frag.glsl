@@ -7,11 +7,22 @@ uniform sampler2D color;
 uniform highp float glow;
 uniform float dust;
 uniform vec3 lampcolor;
+// The inks: dark with how much, middle with how many dots one sees, light.
+uniform vec4 inks[3];
 layout(location = 0) out vec4 dot_;
 void main() {
   vec3 c;
   ivec2 p = ivec2(gl_FragCoord.xy);
   if (glow > 0.0) { p = ivec2(gl_FragCoord.xy / glow); c = texelFetch(color, p, 0).rgb; } else c = texture(color, at).rgb;
+  if (inks[0].a > 0.0) {
+    // A print has two inks at each place, and dots where the one goes into the other. The dots lie in lines at 45 degrees, 6 of the panel apart.
+    float tone = dot(c, vec3(0.3, 0.55, 0.15));
+    highp vec2 r = gl_FragCoord.xy * 0.7404805;
+    float print_ = (sin(r.x) * sin(r.y)) * 0.5, two = clamp(tone * 2.2, 0.0, 2.0), base = floor(min(two, 1.999)), part = two - base;
+    part = mix(part, smoothstep(-0.16, 0.16, part - 0.5 - print_ * 0.9), inks[1].a);
+    vec3 ink = base < 0.5 ? mix(inks[0].rgb, inks[1].rgb, part) : mix(inks[1].rgb, inks[2].rgb, part);
+    c = mix(c, ink, inks[0].a);
+  }
   if (glow == 0.0 && dust == 0.0) { dot_ = vec4(c, 1.0); return; }
   // The print: 16 spots, each a little later than the one before.
   ivec2 q = p & 3;

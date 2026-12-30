@@ -1,0 +1,109 @@
+namespace chip
+
+fn seen_from(high: f32, nod: f32) -> Moment {
+    let eye = v(8.0, high, -1.0)
+    let away = v(0.0, -std.f32.sin(nod), -std.f32.cos(nod))
+    Moment { see: times(lens(0.52, 1.333, 0.1, 100.0), looking(eye, eye.plus(away), v(0.0, 1.0, 0.0))), shade: ONE, rest: ONE, eye, lamp: eye, to: away, bones: [], six: [] }
+}
+fn a_field() -> scene.Field { scene.Field { number: 1, wide: 128, deep: 512, ..scene.NO_FIELD } }
+fn grown(f: scene.Field) -> Day { let d = no_day(); d.high = std.Vec.filled<u8>((f.wide * f.deep / 64).to_u64(), 200); d }
+
+test "a field has the blades that one sees, and not more than the chip can take" {
+    let f = a_field()
+    let d = grown(f)
+    d.choose(f, seen_from(1.6, 0.2), 28.0)
+    let sum: u32 = 0
+    for g in d.groups { sum = sum + g }
+    assert d.out.len() == sum.to_u64() * 4 && sum > 50 && sum < 400
+    assert d.drawn > 12000 && d.drawn < 27000
+    // Half as thick is about half as many.
+    let all = d.drawn
+    d.choose(scene.Field { thick: 0.5, ..f }, seen_from(1.6, 0.2), 28.0)
+    assert d.drawn < all * 2 / 3
+    // No tile lies behind the eye, and none out of the reach.
+    for i in 0..d.out.len() / 4 { assert d.out[i * 4 + 1] < 30.0 }
+}
+
+test "less thick is fewer blades also where little grass is, and small cells keep the grass before the eye" {
+    let f = scene.Field { wide: 16, deep: 16, corner: stage.vec(7.0, 0.0, 4.0), ..a_field() }
+    let d = grown(f)
+    d.choose(f, seen_from(1.6, 0.2), 28.0)
+    let all = d.drawn
+    d.choose(scene.Field { thick: 0.2, ..f }, seen_from(1.6, 0.2), 28.0)
+    assert d.drawn > 0 && d.drawn < all / 2
+    let small = scene.Field { number: 1, wide: 512, deep: 512, step: 0.05, ..scene.NO_FIELD }
+    let e = grown(small)
+    let m = seen_from(1.6, 0.2)
+    e.choose(small, m, 28.0)
+    let nearest: f32 = 100.0
+    for i in 0..e.out.len() / 4 { nearest = std.f32.min(nearest, e.out[i * 4 + 1]) }
+    assert nearest < 4.5
+}
+
+test "a field of another size is another field, and a number that is none breaks nothing" {
+    let f = a_field()
+    let d = grown(f)
+    d.number = 1; d.wide = 128; d.deep = 512
+    assert d.has(f) && !d.has(scene.Field { wide: 256, ..f }) && !d.has(scene.Field { number: 2, ..f })
+    let none = 0.0f32 / 0.0
+    d.choose(scene.Field { corner: v(none, 0.0, none), ..f }, seen_from(1.6, 0.2), 28.0)
+    assert d.drawn < 30000
+}
+
+test "bare ground has no blades, and neither has a field behind the eye" {
+    let f = a_field()
+    let d = no_day()
+    d.high = std.Vec.filled<u8>(16 * 64, 0)
+    d.choose(f, seen_from(1.6, 0.2), 28.0)
+    assert d.drawn == 0 && d.out.is_empty()
+    let e = grown(f)
+    e.choose(scene.Field { corner: stage.vec(0.0, 0.0, -100.0), ..f }, seen_from(1.6, 0.2), 28.0)
+    assert e.drawn == 0
+}
+
+test "a cell becomes a dot, and four dots one" {
+    assert dot_of(scene.cell(200, 3, 0)) == (200 | (128 << 8) | (128 << 16) | (3 << 24))
+    let east = dot_of(scene.cell(0, 0, 1))
+    assert (east >> 8) & 255 == 254 && (east >> 16) & 255 == 127
+    let four = [dot_of(scene.cell(0, 1, 0)), dot_of(scene.cell(100, 2, 0)), dot_of(scene.cell(200, 5, 0)), dot_of(scene.cell(100, 7, 0))]
+    let one = mean(four, 2)
+    assert one & 255 == 100 && one >> 24 == 5 && (one >> 8) & 255 == 128
+}
+
+fn where_in(m: [f32; 16], p: stage.Vec3, row: u64) -> f32 { m[row] * p.x + m[4 + row] * p.y + m[8 + row] * p.z + m[12 + row] }
+
+test "the sun sees what is near its place, and it moves by whole dots" {
+    let to = v(0.6, -0.6, 0.529)
+    let m = sunny(to, v(10.0, 0.0, -5.0), 12.0, 768)
+    for row in 0u64..3 { assert std.f32.abs(where_in(m, v(10.0, 0.0, -5.0), row)) < 0.01 }
+    // What is nearer to the sun comes first.
+    assert where_in(m, v(9.4, 0.6, -5.529), 2) < where_in(m, v(10.0, 0.0, -5.0), 2)
+    let dot = where_in(m, v(3.0, 1.0, -2.0), 0) * 384.0
+    let n = sunny(to, v(10.013, 0.0, -5.021), 12.0, 768)
+    let off = where_in(n, v(3.0, 1.0, -2.0), 0) * 384.0 - dot
+    assert std.f32.abs(off - std.f32.floor(off + 0.5)) < 0.01
+}
+
+test "a small change in the map changes the levels above it as a whole new map does" {
+    let (wide, deep) = (64u64, 24u64)
+    let cells = std.Vec.filled<u16>(wide * deep, 0)
+    for i in 0..wide * deep { cells[i] = scene.cell((i * 7 % 200).to_u32(), (i % 5).to_u32(), (i % 17).to_u32()) }
+    let days = [no_day(), no_day()]
+    for d in 0u64..2 {
+        days[d].wide = wide
+        days[d].deep = deep
+        for level in 0u64..LEVELS { days[d].levels.push(std.Vec.filled<u32>(days[d].across(level) * days[d].along(level), 0)) }
+        days[d].high = std.Vec.filled<u8>(wide * deep / 64, 0)
+    }
+    let all = scene.Part { x: 0, z: 0, wide: 64, deep: 24 }
+    days[0].take(all, cells)
+    let part = scene.Part { x: 61, z: 13, wide: 9, deep: 5 }
+    assert days[0].inside(part) is .Some(p) && p.wide == 3 && p.deep == 5
+    assert days[0].inside(scene.Part { x: 64, z: 0, wide: 1, deep: 1 }) is .None
+    for z in 13u64..18 { for x in 61u64..64 { cells[z * wide + x] = scene.cell(255, 6, 3) } }
+    days[0].take(scene.Part { wide: 3, ..part }, cells)
+    days[1].take(all, cells)
+    for level in 0u64..LEVELS { for i in 0..days[0].levels[level].len() { assert days[0].levels[level][i] == days[1].levels[level][i] } }
+    for i in 0..days[0].high.len() { assert days[0].high[i] == days[1].high[i] }
+    assert days[0].high[1 * 8 + 7] == 255
+}

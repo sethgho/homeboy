@@ -102,7 +102,7 @@ if grep -qx cart_pair "$lib.has"; then two=one draws=view; fi
 for f in size start $draws; do grep -qx "cart_$f" "$lib.has" || { echo "$cart has no cart_$f, so it is no cart for the graphics chip" >&2; exit 1; }; done
 hears=zero; grep -qx cart_hear "$lib.has" && hears=one
 # All the calls that a cart may have. The host finds the rest of the names in the runtime of Blood.
-calls="size start sticks step scene art_size art begin show sound load keep build try moving seats aims pair view look news ring mix hear"
+calls="size start sticks step scene art_size art begin show sound load keep build try moving seats aims pair view look news ring mix hear field"
 runtime="cdylib_last_trap last_trap_code last_trap_msg thread_enter thread_leave"
 for name in $(sed -n 's/^cart_//p' "$lib.has"); do
   case " $calls $runtime " in *" $name "*) ;; *) echo "$cart has cart_$name, and no host knows that call: is the name right? (When a new Blood makes it, it goes into runtime above.)" >&2; exit 1 ;; esac

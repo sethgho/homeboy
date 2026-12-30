@@ -1,0 +1,147 @@
+/// A test for a day in the open (`pkg/scene/day.blood`): a field of grass, a mower that cuts it by itself, some ruins, a low sun, and cut grass in the air. It is no game: bin/deep meadow here, and docs/three-d-on-the-chip.md.
+///     film try:0,A,B,C     the eye: A is its turn in degrees, B how high in centimetres, C how far behind the mower
+///     film try:1,A,0,0     leaves out: 1 the field, 2 the sun, 4 the sky, 8 the bits, 16 the inks, 32 the ruins. 64 puts a lamp on the mower
+///     film try:2,A,B,0     the sun: A its turn in degrees, B how high in degrees
+namespace meadow
+
+const WIDE: u64 = 512
+const STEP: f32 = 0.125
+const SIDE: f32 = 64.0
+
+@repr(C) @derive(Copy) struct Chaff { at: stage.Vec3, go: stage.Vec3, turn: f32, age: f32 }
+@repr(C) @derive(Copy)
+struct Game {
+    cells: [u16; 262144], time: f32, x: f32, z: f32, way: f32, row: u32, told: scene.Mown,
+    turn: f32, high: f32, back: f32, leaves: u32, sun_turn: f32, sun_high: f32, stick: [f32; 2], next: u64, chaff: [Chaff; 480], dice: u32,
+}
+
+fn v(x: f32, y: f32, z: f32) -> stage.Vec3 { stage.vec(x, y, z) }
+fn chance(mut g: Game) -> f32 { g.dice = g.dice.wrapping_mul(1664525).wrapping_add(1013904223); (g.dice >> 8).to_f32() / 16777216.0 }
+
+@export("cart_size") pub fn cart_size() -> u32 { std.mem.size_of<Game>().to_u32() }
+@export("cart_start") pub fn cart_start(mut g: Game, _dice: u32) {
+    g.dice = 7
+    g.x = 24.0; g.z = 14.0; g.way = 1.0
+    g.turn = 0.35; g.high = 2.0; g.back = 5.0; g.sun_turn = -0.5; g.sun_high = 0.38
+    for z in 0..WIDE { for x in 0..WIDE {
+        let (a, b) = (x.to_f32() * STEP, z.to_f32() * STEP)
+        let soft = std.f32.sin(a * 0.31 + 1.7 * std.f32.sin(b * 0.23)) + std.f32.sin(b * 0.37 + 1.1 * std.f32.sin(a * 0.41 + 1.0))
+        let height = 150.0 + soft * 40.0 + chance(mut g) * 40.0
+        let kind: u32 = if soft > 1.1 { 2 } else if soft < -1.0 { 1 } else { 0 }
+        let path = std.f32.abs(a - 38.0 - 3.0 * std.f32.sin(b * 0.17))
+        g.cells[z * WIDE + x] = if path < 0.9 { scene.cell((chance(mut g) * 30.0).to_u32(), 3, 0) } else { scene.cell(height.to_u32(), kind, 0) }
+    } }
+    // A line of fire, and ash with embers behind it.
+    for z in 160u64..260 { for x in 330u64..352 { if x > 340 || chance(mut g) < 0.12 { g.cells[z * WIDE + x] = scene.cell(if x > 340 { 90 + (chance(mut g) * 60.0).to_u32() } else { 0 }, 4, 0) } else { g.cells[z * WIDE + x] = scene.cell(0, 3, 0) } } }
+    // Some rows are cut already.
+    for row in 0u32..9 { for x in 0..240 { cut(mut g, 8.0 + x.to_f32() * STEP, 5.0 + row.to_f32(), if row & 1 == 0 { 1.0 } else { -1.0 }) } }
+    g.told = scene.Mown.new(false)
+}
+
+/// Cuts one place as wide as the mower.
+fn cut(mut g: Game, x: f32, z: f32, way: f32) {
+    let (cx, z0, z1) = ((x / STEP).to_u64(), ((z - 0.5) / STEP).to_u64(), ((z + 0.5) / STEP).to_u64())
+    for k in z0..z1 { if cx < WIDE && k < WIDE {
+        let kind = scene.kind_of(g.cells[k * WIDE + cx])
+        g.cells[k * WIDE + cx] = scene.cell(34, if kind == 3 { 3 } else { 0 }, scene.lean_to(way, 0.0))
+    } }
+}
+
+@export("cart_sticks") pub fn cart_sticks(mut g: Game, x: i32, y: i32, _x2: i32, _y2: i32) { g.stick = [x.to_f32() / 100.0, y.to_f32() / 100.0] }
+@export("cart_step") pub fn cart_step(mut g: Game, _pad: u32) {
+    g.time += 1.0 / 60.0
+    g.turn += g.stick[0] * 0.03
+    g.high = std.f32.clamp(g.high + g.stick[1] * 0.05, 0.4, 30.0)
+    let before = g.x
+    g.x += g.way * 0.035
+    if g.x > 34.0 || g.x < 9.0 { g.way = -g.way; g.z += 1.0; if g.z > 55.0 { g.z = 14.0 } }
+    let blade = g.x + g.way * 0.6
+    let (from, to) = (std.f32.min(before, blade), std.f32.max(before, blade))
+    let x = from
+    loop { cut(mut g, x, g.z, g.way); x = x + STEP * 0.9; if x > to { break } }
+    // There may be more than one step before the next picture, so this only adds.
+    g.told.add((from / STEP).to_u32(), ((g.z - 0.5) / STEP).to_u32(), ((to - from) / STEP).to_u32() + 3, 8)
+    for _ in 0..4 {
+        let c = Chaff { at: v(g.x + chance(mut g) - 0.5, -0.4, g.z + 0.5), go: v(chance(mut g) - 0.5 - g.way * 0.3, -2.2 - chance(mut g) * 1.6, 1.2 + chance(mut g)), turn: chance(mut g) * 6.0, age: 0.0 }
+        g.chaff[g.next] = c
+        g.next = (g.next + 1) % 480
+    }
+    for i in 0u64..480 {
+        let c = g.chaff[i]
+        if c.at.y >= 0.0 { continue }
+        c.go = v(c.go.x * 0.985, c.go.y * 0.97 + 0.07, c.go.z * 0.985)
+        c.at = c.at.plus(c.go.times(1.0 / 60.0))
+        c.turn += 0.23
+        c.age += 1.0 / 60.0
+        g.chaff[i] = c
+    }
+}
+@export("cart_try") pub fn cart_try(mut g: Game, what: i32, a: i32, b: i32, c: i32) {
+    if what == 0 { g.turn = a.to_f32() * 0.0174533; g.high = b.to_f32() * 0.01; g.back = c.to_f32() }
+    if what == 1 { g.leaves = a.to_u32() }
+    if what == 2 { g.sun_turn = a.to_f32() * 0.0174533; g.sun_high = b.to_f32() * 0.0174533 }
+}
+
+@export("cart_field") pub fn cart_field(mut g: Game, mut m: scene.Mown, mut cells: [u16]) {
+    let told = g.told
+    g.told = scene.Mown.new(false)
+    if m.all { for i in 0..WIDE * WIDE { cells[i] = g.cells[i] }; return }
+    for k in 0..told.many.to_u64() {
+        let p = told.parts[k]
+        for z in p.z.to_u64()..std.num.min((p.z + p.deep).to_u64(), WIDE) { for x in p.x.to_u64()..std.num.min((p.x + p.wide).to_u64(), WIDE) { cells[z * WIDE + x] = g.cells[z * WIDE + x] } }
+        m.add(p.x, p.z, p.wide, p.deep)
+    }
+}
+
+@export("cart_build") pub fn cart_build(g: Game, mut plan: scene.Plan, mut _faces: [scene.Face], mut points: [scene.Point]) {
+    plan = scene.Plan { faces: 0, wide: 4, deep: 4, step: 16.0, across: 64 }
+    for i in 0u64..16 { points[i] = scene.Point { color: if g.leaves & 64 != 0 { v(0.02, 0.03, 0.05) } else { v(0.34, 0.42, 0.52) }, x: 0.0, y: 0.0, high: 3.2, open: 1.0 } }
+}
+
+const GREEN: scene.Kind = scene.Kind { root: stage.Vec3 { x: 0.045, y: 0.05, z: 0.018 }, tip: stage.Vec3 { x: 0.20, y: 0.30, z: 0.045 }, bloom: stage.Vec3 { x: 0.55, y: 0.44, z: 0.2 }, blooms: 0.03, glows: 0.0 }
+
+@export("cart_scene") pub fn cart_scene(g: Game, mut s: scene.Scene) {
+    s.house = 1 + (g.leaves & 64)
+    s.far = 90.0
+    s.haze = v(0.86, 0.66, 0.44)
+    let look = v(std.f32.sin(g.turn), 0.0, std.f32.cos(g.turn))
+    s.eye = stage.Place.at(g.x - look.x * g.back, -g.high, g.z - look.z * g.back).turn(g.turn).nod(if g.high > 8.0 { -0.55 } else { -0.12 })
+    let (sin, cos) = std.f32.sin_cos(g.sun_high)
+    let to = v(-std.f32.sin(g.sun_turn) * cos, sin, -std.f32.cos(g.sun_turn) * cos)
+    if g.leaves & 2 == 0 {
+        s.sun = scene.Sun { on: true, to, color: v(3.6, 2.7, 1.7), near: v(g.x + look.x * 5.0, 0.0, g.z + look.z * 5.0), near_wide: 12.0, place: v(32.0, 0.0, 32.0), place_wide: 40.0, still: 1, edge: 0.6 }
+    }
+    if g.leaves & 64 != 0 {
+        // A night with one lamp on the mower.
+        s.haze = v(0.01, 0.02, 0.03)
+        s.lamp = scene.Lamp { on: true, at: v(g.x - g.way * 0.5, -1.3, g.z), to: v(g.way, 0.32, 0.0), color: v(22.0, 18.0, 11.0), full: 0.9, none: 0.6, dust: 0.0, held: 0 }
+    }
+    if g.leaves & 4 == 0 { s.sky = scene.Sky { on: true, low: s.haze, top: v(0.20, 0.42, 0.52), glow: v(1.0, 0.82, 0.5), glows: 0.8, disc: 0.09, bands: 0.0 } }
+    if g.leaves & 16 == 0 { s.inks = scene.Inks { much: 0.35, dark: v(0.07, 0.10, 0.12), middle: v(0.62, 0.42, 0.20), light: v(1.0, 0.94, 0.76), dots: 0.5 } }
+    if g.leaves & 1 == 0 {
+        let f = scene.Field { number: 1, wide: 512, deep: 512, step: STEP, corner: v(0.0, 0.0, 0.0), tall: 0.75, wind: v(0.35, 0.0, 0.2), time: g.time, through: 0.8, ..scene.NO_FIELD }
+        f.kinds[0] = GREEN
+        f.kinds[1] = scene.Kind { root: v(0.08, 0.06, 0.02), tip: v(0.42, 0.33, 0.12), bloom: v(0.6, 0.5, 0.25), blooms: 0.15, glows: 0.0 }
+        f.kinds[2] = scene.Kind { bloom: v(0.75, 0.16, 0.05), blooms: 0.10, ..GREEN }
+        f.kinds[3] = scene.Kind { root: v(0.16, 0.11, 0.07), tip: v(0.2, 0.2, 0.06), ..scene.NO_KIND }
+        f.kinds[4] = scene.Kind { root: v(0.06, 0.03, 0.02), tip: v(0.9, 0.22, 0.03), glows: 5.0, ..scene.NO_KIND }
+        f.gust = v((g.time * 0.08 - std.f32.floor(g.time * 0.08)) * 90.0, 0.0, 0.0)
+        f.gust_much = 1.6
+        s.field = f
+    }
+    s.put(MOWER, stage.Place.at(g.x, 0.0, g.z).turn(g.way * 1.5708))
+    if g.leaves & 64 != 0 { s.put_spark(scene.Spark { at: v(41.0, -0.6, 26.0), far: 7.0, color: v(3.0, 1.1, 0.3) }) }
+    if g.leaves & 32 == 0 {
+        for (what, x, z, turn) in [(WALL, 20.0f32, 34.0f32, 0.3f32), (WALL, 27.5, 36.0, -0.1), (PILLAR, 14.0, 26.0, 0.2), (PILLAR, 30.0, 24.0, 0.9), (PILLAR, 44.0, 30.0, 0.4), (SLAB, 23.0, 25.0, 0.5), (SLAB, 34.0, 40.0, 2.0), (PANEL, 40.0, 20.0, 0.4), (PANEL, 44.0, 20.5, 0.4), (PANEL, 48.0, 21.0, 0.4), (WALL, 10.0, 48.0, 1.2), (PILLAR, 36.0, 52.0, 0.1), (WALL, 50.0, 45.0, 0.8)] {
+            s.put_set(scene.Set { number: what, at: stage.Place.at(x, 0.0, z).turn(turn), light: 1.0, held: scene.STANDS })
+        }
+    }
+    if g.leaves & 8 == 0 {
+        for i in 0u64..480 {
+            let c = g.chaff[i]
+            if c.at.y >= 0.0 { continue }
+            let (sin, cos) = std.f32.sin_cos(c.turn)
+            s.put_bit(scene.Bit { at: c.at, way: v(cos * 0.05, sin * 0.05, 0.02), wide: 0.008, turn: c.turn * 1.7, color: v(0.25, 0.38, 0.06), shape: (i % 8 / 7).to_u32() * scene.PETAL })
+        }
+    }
+}

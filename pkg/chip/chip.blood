@@ -36,7 +36,7 @@ fn Kit.lighter(k: Kit) -> Kit { if k.light == 0 { k } else { Kit { first: k.ligh
 struct Clip { poses: Vec<f32>, many: u64 }
 
 /// A program of the chip, and where it wants its numbers.
-@derive(Copy) struct Skill { program: u32, see: i32, stand: i32, shade: i32, eye: i32, lamp: i32, lampto: i32, color: i32, cone: i32, dust: i32, glow: i32, bones: i32, six: i32, ground: i32, sight: i32, sparks: i32, stays: i32, haze: i32 }
+@derive(Copy) struct Skill { program: u32, see: i32, stand: i32, shade: i32, eye: i32, lamp: i32, lampto: i32, color: i32, cone: i32, dust: i32, glow: i32, bones: i32, six: i32, ground: i32, sight: i32, sparks: i32, stays: i32, haze: i32, rest: i32, glows: i32 }
 
 /// The programs for one pace: walls with all light, things, figures, dry walls, walls above the lamp, and things that the lamp does not reach.
 /// The programs for solid things, by kind. The last two are for surfaces that give light with their own picture (LIT and PLAIN), of walls and of parts, and only a pack with such surfaces has them.
@@ -54,13 +54,13 @@ pub struct Chip {
     /// How many dots of the sheet the last picture painted: a line of 1024 takes about 0.17 ms on the handheld.
     pub sheet_dots: u64,
     /// What the workshop says about each surface, and what a pack for a house has more.
-    needs: Vec<u32>, grips: Vec<Grip>, jaws: Vec<Jaw>, rooms: Rooms, house: House,
+    needs: Vec<u32>, grips: Vec<Grip>, jaws: Vec<Jaw>, rooms: Rooms, house: House, day: Day,
     /// Where the picture goes. 0 is the surface of the driver.
     canvas: u32,
     /// And a flat one, to read what is in it.
     flat_canvas: u32,
     /// A house is drawn a little smaller, and this makes it as large as the panel: the frame, its picture and the program. 0 when the driver cannot.
-    small: u32, small_picture: u32, enlarge: Skill,
+    small: u32, small_picture: u32, enlarge: Skill, inks: i32,
     flashes: scene.Flashes,
     /// How many sets, bodies and clips the game named that the pack does not have, since the start. The right number is 0.
     unknown: u32,
@@ -76,6 +76,8 @@ pub fn Chip.unknown(c: Chip) -> u32 { c.unknown }
 /// The pack has the light of a room, and not only things for a house.
 fn Chip.map_works(c: Chip) -> bool { c.grid.len() > 0 }
 /// The number of the house that the chip has now.
+/// How many blades of grass the last picture had.
+pub fn Chip.blades(c: Chip) -> u32 { c.day.drawn }
 pub fn Chip.has_house(c: Chip) -> u32 { c.house.number }
 
 fn picture(what: u32, sharp: bool, levels: bool, round: bool) -> u32 needs { Gl } {
@@ -115,14 +117,14 @@ fn list(p: Pack, name: str, kind: u32) -> u32 needs { Gl } {
     id[0]
 }
 
-const NO_SKILL: Skill = Skill { program: 0, see: -1, stand: -1, shade: -1, eye: -1, lamp: -1, lampto: -1, color: -1, cone: -1, dust: -1, glow: -1, bones: -1, six: -1, ground: -1, sight: -1, sparks: -1, stays: -1, haze: -1 }
+const NO_SKILL: Skill = Skill { program: 0, see: -1, stand: -1, shade: -1, eye: -1, lamp: -1, lampto: -1, color: -1, cone: -1, dust: -1, glow: -1, bones: -1, six: -1, ground: -1, sight: -1, sparks: -1, stays: -1, haze: -1, rest: -1, glows: -1 }
 
 fn skill(steps: str, points: str, dots: str) -> Skill needs { Gl, Memory, std.sys.Stdio } {
     let p = build(steps, points, dots)
     if p == 0 { return NO_SKILL }
     Gl.use_program(p)
-    for (name, unit) in [(c"color", 0i32), (c"relief", 1), (c"light9", 2), (c"side", 3), (c"dark", 4), (c"world", 5)] { Gl.set_int(Gl.place(p, name), unit) }
-    Skill { program: p, see: Gl.place(p, c"see"), stand: Gl.place(p, c"stand"), shade: Gl.place(p, c"shade"), eye: Gl.place(p, c"eye"), lamp: Gl.place(p, c"lamp"), lampto: Gl.place(p, c"lampto"), color: Gl.place(p, c"lampcolor"), cone: Gl.place(p, c"cone"), dust: Gl.place(p, c"dust"), glow: Gl.place(p, c"glow"), bones: Gl.place(p, c"bones"), six: Gl.place(p, c"six"), ground: Gl.place(p, c"ground"), sight: Gl.place(p, c"sight"), sparks: Gl.place(p, c"sparks"), stays: Gl.place(p, c"stays"), haze: Gl.place(p, c"haze") }
+    for (name, unit) in [(c"color", 0i32), (c"relief", 1), (c"light9", 2), (c"side", 3), (c"dark", 4), (c"world", 5), (c"still", 6), (c"map", 7), (c"grain", 8)] { Gl.set_int(Gl.place(p, name), unit) }
+    Skill { program: p, see: Gl.place(p, c"see"), stand: Gl.place(p, c"stand"), shade: Gl.place(p, c"shade"), eye: Gl.place(p, c"eye"), lamp: Gl.place(p, c"lamp"), lampto: Gl.place(p, c"lampto"), color: Gl.place(p, c"lampcolor"), cone: Gl.place(p, c"cone"), dust: Gl.place(p, c"dust"), glow: Gl.place(p, c"glow"), bones: Gl.place(p, c"bones"), six: Gl.place(p, c"six"), ground: Gl.place(p, c"ground"), sight: Gl.place(p, c"sight"), sparks: Gl.place(p, c"sparks"), stays: Gl.place(p, c"stays"), haze: Gl.place(p, c"haze"), rest: Gl.place(p, c"rest"), glows: Gl.place(p, c"glows") }
 }
 
 fn make_light(rich: bool, shown: bool) -> Light needs { Gl, Memory, std.sys.Stdio } {
@@ -147,7 +149,7 @@ fn make_light(rich: bool, shown: bool) -> Light needs { Gl, Memory, std.sys.Stdi
 /// Takes the pack into the memory of the chip. `looks` is how many looks each dot gets, for a picture of our own on the server, and `own` is for that.
 pub fn Chip.open(move bytes: Vec<u8>, own: bool, looks: i32) -> Chip needs { Gl, Memory, std.sys.Stdio } {
     let p = Pack { bytes }
-    let c = Chip { draws: [], kits: [], clips: [], pictures: [], light: 0, side: 0, dust: 0, world: 0, dark: 0, dark_frame: 0, tiny: 0, grid: [], grid_many: [0; 3], grid_at: [0.0; 6], lights: [Light { solid: [NO_SKILL; 8] }; 2], cast: [NO_SKILL; 2], halo: NO_SKILL, sheets: NO_SHEETS, in_time: false, sheet_later: false, sheet_dots: 0, needs: [], grips: [], jaws: [], rooms: Rooms { all: [NO_SKILL; 12], shows: [NO_SKILL; 2], puffs: NO_SKILL }, house: NO_HOUSE, small: 0, small_picture: 0, enlarge: NO_SKILL, flashes: scene.new_flashes(), canvas: 0, flat_canvas: 0, unknown: 0, works: false }
+    let c = Chip { draws: [], kits: [], clips: [], pictures: [], light: 0, side: 0, dust: 0, world: 0, dark: 0, dark_frame: 0, tiny: 0, grid: [], grid_many: [0; 3], grid_at: [0.0; 6], lights: [Light { solid: [NO_SKILL; 8] }; 2], cast: [NO_SKILL; 2], halo: NO_SKILL, sheets: NO_SHEETS, in_time: false, sheet_later: false, sheet_dots: 0, needs: [], grips: [], jaws: [], day: no_day(), inks: -1, rooms: Rooms { all: [NO_SKILL; 18], shows: [NO_SKILL; 2], puffs: NO_SKILL }, house: NO_HOUSE, small: 0, small_picture: 0, enlarge: NO_SKILL, flashes: scene.new_flashes(), canvas: 0, flat_canvas: 0, unknown: 0, works: false }
     if !p.whole() { say("the pack is not whole"); return c }
     let b = p.bytes.view_of()
     let sets = p.part("sets")
@@ -238,10 +240,7 @@ pub fn Chip.open(move bytes: Vec<u8>, own: bool, looks: i32) -> Chip needs { Gl,
     }
     }
     // What the lamp sees: how far it is to the first thing. The chip compares by itself.
-    c.dark = picture(0x0de1, false, false, false)
-    Gl.how(0x0de1, 0x884c, 0x884e)
-    Gl.how(0x0de1, 0x884d, 0x0203)
-    Gl.picture(0x0de1, 0, 0x81a5, SHADE, SHADE, 0, 0x1902, 0x1403, .None)
+    c.dark = dark_picture(SHADE)
     let frame = [0u32]
     Gl.frames(1, mut frame)
     c.dark_frame = frame[0]
@@ -257,6 +256,7 @@ pub fn Chip.open(move bytes: Vec<u8>, own: bool, looks: i32) -> Chip needs { Gl,
         if !c.rooms.whole() { return c }
         c.enlarge = skill("", ENLARGE_VERT, ENLARGE_FRAG)
         if c.enlarge.program == 0 { return c }
+        c.inks = Gl.place(c.enlarge.program, c"inks")
         let two = smooth_frame(4, 1024, 768)
         c.small = two.0
         c.small_picture = two.1
@@ -352,7 +352,7 @@ fn Chip.send_joined(c: Chip, k: Kit, leave: u32) needs { Gl } {
 }
 
 /// What one picture needs and what the game did not say: views, bones, and the light at each figure.
-struct Moment { see: [f32; 16], shade: [f32; 16], eye: stage.Vec3, lamp: stage.Vec3, to: stage.Vec3, bones: Vec<[f32; 612]>, six: Vec<[f32; 18]> }
+struct Moment { see: [f32; 16], shade: [f32; 16], rest: [f32; 16], eye: stage.Vec3, lamp: stage.Vec3, to: stage.Vec3, bones: Vec<[f32; 612]>, six: Vec<[f32; 18]> }
 
 fn Chip.moment(c: Chip, s: scene.Scene) -> Moment {
     let eye = flipped(s.eye.spot)
@@ -375,19 +375,35 @@ fn Chip.moment(c: Chip, s: scene.Scene) -> Moment {
         see: times(lens(s.zoom, 1024.0 / 768.0, if s.house != 0 { std.f32.max(s.far / 600.0, 0.05) } else { 0.08 }, if s.house != 0 { std.f32.max(s.far * 1.2, 60.0) } else { 30.0 }), looking(eye, eye.plus(flipped(s.eye.away)), flipped(s.eye.down).times(-1.0))),
         // As wide as the cone. A lamp that hangs looks down, so its picture has away as up.
         shade: times(lens(std.f32.sqrt(1.0 - s.lamp.none * s.lamp.none) / s.lamp.none, 1.0, 0.12, if s.house != 0 { REACH } else { 7.0 }), looking(lamp, lamp.plus(to), if std.f32.abs(to.y) > 0.9 { v(0.0, 0.0, 1.0) } else { v(0.0, 1.0, 0.0) })),
-        eye, lamp, to, bones, six: [],
+        rest: NO_SHADE, eye, lamp, to, bones, six: [],
+    }
+    if s.sun.on {
+        m.to = flipped(s.sun.to)
+        m.lamp = flipped(s.sun.near)
+        m.shade = sunny(m.to, m.lamp, s.sun.near_wide, SHADE)
+        m.rest = rest_of(s)
     }
     if c.map_works() { for i in 0..s.many_bodies.to_u64() { m.six.push(c.six(flipped(s.bodies[i].at.out(v(0.0, -1.05, 0.0))))) } }
     m
 }
 
+/// What the lamp does not reach throws no shadow.
+const NO_SHADOW: u32 = DARK | GLOWS | SHOWS | LIT | GLARE | PLAIN
+
+/// If the shadow of a thing at this place counts.
+fn casts(s: scene.Scene, m: Moment, at: [f32; 16]) -> bool {
+    if !s.sun.on { return reached(m, true, s.lamp.none, at[12], at[14]) }
+    let (x, z, r) = (at[12] - m.lamp.x, at[14] - m.lamp.z, s.sun.near_wide * 1.42 + 4.0)
+    x * x + z * z < r * r
+}
+
 fn Chip.shadow(c: Chip, s: scene.Scene, m: Moment) needs { Gl } {
     // In a house only a program with the lamp reads the shadow, and none has it when the lamp is out.
-    if !s.lamp.on && s.house != 0 { return }
+    if !s.lamp.on && !s.sun.on && s.house != 0 { return }
     Gl.bind_frame(0x8d40, c.dark_frame)
     Gl.area(0, 0, SHADE, SHADE)
     Gl.clear(0x100)
-    if !s.lamp.on { return }
+    if !s.lamp.on && !s.sun.on { return }
     Gl.on(0x8037)
     Gl.push_back(1.6, 3.0)
     Gl.off(0x0b44)
@@ -396,15 +412,16 @@ fn Chip.shadow(c: Chip, s: scene.Scene, m: Moment) needs { Gl } {
     for i in 0..s.many_sets.to_u64() {
         let number = s.sets[i].number.to_u64()
         if number >= c.kits.len() || c.kits[number].kind != 1 && c.kits[number].kind != THING { continue }
+        // What stands is in a shadow of its own.
+        if s.sun.on && s.sets[i].held & scene.STANDS != 0 && s.sun.place_wide > 0.0 { continue }
         let kit = c.kits[number].lighter()
         let at = c.where_is(s, m.bones, s.sets[i])
-        if s.house != 0 && !reached(m, true, s.lamp.none, at[12], at[14]) { continue }
+        if s.house != 0 && !casts(s, m, at) { continue }
         Gl.set_matrix(c.cast[0].stand, 1, 0, at)
         Gl.bind_list(kit.list)
-        // What the lamp does not reach throws no shadow.
-        c.send_joined(kit, DARK | GLOWS | SHOWS | LIT | GLARE | PLAIN)
+        c.send_joined(kit, NO_SHADOW)
     }
-    if s.house != 0 {
+    if s.house != 0 && !s.sun.on {
         Gl.set_matrix(c.cast[0].stand, 1, 0, ONE)
         c.house.cast()
     }
@@ -415,7 +432,7 @@ fn Chip.shadow(c: Chip, s: scene.Scene, m: Moment) needs { Gl } {
         if number >= c.kits.len() || c.kits[number].kind != FIGURE { continue }
         let kit = c.kits[number].lighter()
         let at = standing(s.bodies[i].at)
-        if s.house != 0 && !reached(m, true, s.lamp.none, at[12], at[14]) { continue }
+        if s.house != 0 && !casts(s, m, at) { continue }
         Gl.set_matrix(c.cast[1].stand, 1, 0, at)
         Gl.set_fours(c.cast[1].bones, 153, m.bones[i])
         Gl.bind_list(kit.list)
@@ -466,7 +483,7 @@ fn Chip.solid(c: Chip, light: Light, s: scene.Scene, m: Moment, number: u32, at:
 }
 
 /// Tells the chip all of one picture: the scene, and the stage with the flat things in front of it, which must be closed.
-pub fn Chip.draw(mut c: Chip, mut s: scene.Scene, st: stage.Stage, art: [u8]) needs { Gl } {
+pub fn Chip.draw(mut c: Chip, mut s: scene.Scene, st: stage.Stage, art: [u8]) needs { Gl, Memory, std.sys.Stdio } {
     s.close()
     for i in 0..s.many_sets.to_u64() { if s.sets[i].number.to_u64() >= c.kits.len() { c.unknown = c.unknown + 1 } }
     for i in 0..s.many_bodies.to_u64() {
@@ -484,6 +501,10 @@ pub fn Chip.draw(mut c: Chip, mut s: scene.Scene, st: stage.Stage, art: [u8]) ne
     }
     Gl.on(0x0b71)
     Gl.on(0x0b44)
+    if own && s.sun.on {
+        if !c.day.bright { c.make_sun() }
+        c.rest(s, m.rest)
+    }
     c.shadow(s, m)
     let small = own && c.small != 0
     let fine = if !small { 1.0 } else if s.chunk > 1 { 1.0 / s.chunk.to_f32() } else { s.fine }
@@ -517,6 +538,8 @@ pub fn Chip.draw(mut c: Chip, mut s: scene.Scene, st: stage.Stage, art: [u8]) ne
         Gl.set_one(c.enlarge.glow, if s.chunk > 1 { s.chunk.to_f32() } else { 0.0 })
         Gl.set_threes(c.enlarge.color, 1, [s.stark_ink.x, s.stark_ink.y, s.stark_ink.z])
         Gl.set_one(c.enlarge.dust, if s.stark == 1 { 1.0 } else if s.stark == 2 { -1.0 } else { 0.0 })
+        let (i, dots) = (s.inks, s.inks.dots)
+        Gl.set_fours(c.inks, 3, [i.dark.x, i.dark.y, i.dark.z, i.much, i.middle.x, i.middle.y, i.middle.z, dots, i.light.x, i.light.y, i.light.z, 0.0])
         Gl.unit(0x84c0)
         Gl.bind_picture(0x0de1, c.small_picture)
         Gl.bind_list(0)

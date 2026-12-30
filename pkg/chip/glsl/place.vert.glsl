@@ -1,8 +1,9 @@
 // A house that the game made itself, and all that stands in it. Its light is a map seen from above, so it lies right on whatever stands wherever.
-// WALL is a piece of the house, THING a set and MAN a body. LAMP has the lamp with its shadow.
+// WALL is a piece of the house, THING a set and MAN a body. LAMP has the lamp with its shadow, and SUN has the sun in its place.
 uniform highp mat4 see;
 uniform highp mat4 stand;
 uniform highp mat4 shade;
+uniform highp mat4 rest;
 uniform highp vec3 eye;
 uniform highp vec3 lamp;
 uniform highp vec2 ground;
@@ -35,6 +36,10 @@ out mediump vec3 up;
 #ifdef LAMP
 out mediump vec3 to;
 out highp vec4 shaded;
+#endif
+#ifdef SUN
+out highp vec3 shaded;
+out highp vec3 rests;
 #endif
 
 void main() {
@@ -72,11 +77,16 @@ void main() {
 #endif
   look = vec4(eye - w.xyz, w.y);
   // From where the light comes that stands still: how far it is on the map, and how high. It changes slowly, so once for each corner is enough.
+#ifdef SUN
+  // In the open that light is the sky.
+  toward = vec3(0.0, 1.0, 0.0);
+#else
   highp vec4 s4 = textureLod(side, plan, 0.0);
   highp vec2 g = s4.xy * 2.0 - 1.0;
   highp float m = length(g) + 0.004;
   g /= 1.03 - min(m, 0.97);
   toward = vec3(g.x, s4.z * 3.2 - w.y, g.y);
+#endif
   mediump vec3 sum = vec3(0.0);
   for (int i = 0; i < 3; i++) {
     highp vec3 s = sparks[i * 2].xyz - w.xyz;
@@ -89,6 +99,10 @@ void main() {
   to = lamp - w.xyz;
   shaded = shade * vec4(w.xyz + z * 0.02, 1.0);
   shaded.xyz = shaded.xyz * 0.5 + 0.5 * shaded.w;
+#endif
+#ifdef SUN
+  shaded = (shade * vec4(w.xyz + z * 0.03, 1.0)).xyz * 0.5 + 0.5;
+  rests = (rest * vec4(w.xyz + z * 0.09, 1.0)).xyz * 0.5 + 0.5;
 #endif
   gl_Position = see * w;
 }

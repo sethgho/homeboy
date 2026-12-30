@@ -29,14 +29,23 @@ test.skipIf(game === undefined)("the page draws the scene of a game", async () =
   const end = Date.now() + 15_000;
   while ((await room.read(1, "playing")) !== title && Date.now() < end) { await room.press(1, "A"); await room.wait(300); }
   expect(await room.read(1, "playing")).toBe(title);
-  await room.wait(1500);
+  // The flat things alone have some hundred colors. A busy computer needs longer for the first picture of the scene.
+  while ((await colors()) <= 5000 && Date.now() < end) await room.wait(300);
   await room.shot("lens");
-  // The flat things alone have some hundred colors.
   expect(await colors()).toBeGreaterThan(5000);
-  expect(await page.locator("#handheld-1 .cost").textContent()).toStartWith("A picture takes");
+  // This line comes after 60 pictures, and a busy computer needs longer for them.
+  const cost = page.locator("#handheld-1 .cost");
+  while ((await cost.textContent()) === "" && Date.now() < end + 10_000) await room.wait(300);
+  expect(await cost.textContent()).toStartWith("A picture takes");
   // The menu comes in front of the scene, and the game goes on behind it.
   await room.press(1, "MENU");
   await room.wait(600);
   await room.shot("lens-menu");
   expect(await colors()).toBeGreaterThan(1000);
 }, 40_000);
+
+test.skipIf(!existsSync(join(ROOT, "build/lens.wasm")))("the page has all calls that the engine wants", async () => {
+  const wants = WebAssembly.Module.imports(await WebAssembly.compile(readFileSync(join(ROOT, "build/lens.wasm")))).map(({ name }) => name);
+  const has = ["gl", "lens"].map((name) => readFileSync(join(ROOT, `sim/client/${name}.ts`), "utf8")).join("\n");
+  expect(wants.filter((name) => !has.includes(`${name}:`))).toEqual([]);
+});

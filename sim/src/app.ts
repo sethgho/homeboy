@@ -12,7 +12,7 @@ const CART = /^[a-z0-9-]+\.cart$/;
 const PACKS = join(process.env.CHIP ?? join(homedir(), ".local/state/homeboy-chip"), "packs");
 
 async function sumOf(name: string): Promise<string | undefined> {
-  for (const place of ["carts", "samples"]) for (const folder of ["deep", "art"]) {
+  for (const place of ["carts", "samples", "lab"]) for (const folder of ["deep", "art"]) {
     const file = Bun.file(join(ROOT, place, name, folder, "pack.sum"));
     if (await file.exists()) return (await file.text()).trim();
   }

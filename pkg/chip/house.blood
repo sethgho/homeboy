@@ -15,8 +15,8 @@ const FAR: f32 = 4.5
 /// So many places of the list, for one surface.
 @derive(Copy) struct Run { surface: u32, lamp: bool, first: u32, many: u32 }
 
-/// The programs of a house: walls, floors that shine, stains, things, bodies and what shines by itself; first without the lamp and then with it. The last ones are for the shadow.
-@derive(Copy) struct Rooms { all: [Skill; 12], shows: [Skill; 2], puffs: Skill }
+/// The programs of a house: walls, floors that shine, stains, things, bodies and stains on things; first without the lamp, then with it, and last with the sun, which `make_sun` makes when a game has one. `shows` is for what shines by itself.
+@derive(Copy) struct Rooms { all: [Skill; 18], shows: [Skill; 2], puffs: Skill }
 
 struct House {
     number: u32, list: u32, points: u32, index: [u32; 3], turn: u64, light: u32, side: u32, ground: [f32; 2], across: u32,
@@ -30,19 +30,22 @@ struct House {
 
 const NO_HOUSE: House = House { number: 0, list: 0, points: 0, index: [0; 3], turn: 0, light: 0, side: 0, ground: [1.0; 2], across: 1, marks: [], order: [], begins: [], casters: [], out: [], plain: [], runs: [], dark_first: 0, dark_many: 0, air: 0, air_points: 0 }
 
+const ROOMS: [str; 6] = ["#define WALL\n", "#define WALL\n#define SHINE\n", "#define WALL\n#define COVER\n#define SHINE\n", "#define THING\n#define SHINE\n", "#define MAN\n#define SHINE\n", "#define THING\n#define COVER\n#define SHINE\n"]
+
 fn make_rooms() -> Rooms needs { Gl, Memory, std.sys.Stdio } {
-    let r = Rooms { all: [NO_SKILL; 12], shows: [NO_SKILL; 2], puffs: NO_SKILL }
-    let kinds = ["#define WALL\n", "#define WALL\n#define SHINE\n", "#define WALL\n#define COVER\n#define SHINE\n", "#define THING\n#define SHINE\n", "#define MAN\n#define SHINE\n", "#define THING\n#define COVER\n#define SHINE\n"]
+    let r = Rooms { all: [NO_SKILL; 18], shows: [NO_SKILL; 2], puffs: NO_SKILL }
     for i in 0u64..6 {
-        r.all[i] = skill(kinds[i], PLACE_VERT, PLACE_FRAG)
-        r.all[i + 6] = skill("${kinds[i]}#define LAMP\n", PLACE_VERT, PLACE_FRAG)
+        r.all[i] = skill(ROOMS[i], PLACE_VERT, PLACE_FRAG)
+        r.all[i + 6] = skill("${ROOMS[i]}#define LAMP\n", PLACE_VERT, PLACE_FRAG)
     }
     r.shows = [skill("#define WALL\n#define SHOWS\n", PLACE_VERT, PLACE_FRAG), skill("#define THING\n#define SHOWS\n", PLACE_VERT, PLACE_FRAG)]
     r.puffs = skill("", PUFF_VERT, PUFF_FRAG)
     r
 }
+/// The last two are for what shines by itself, of a house and of things.
+fn Rooms.at(r: Rooms, k: u64) -> Skill { if k < 18 { r.all[k] } else { r.shows[k - 18] } }
 fn Rooms.whole(r: Rooms) -> bool {
-    for s in r.all { if s.program == 0 { return false } }
+    for i in 0u64..12 { if r.all[i].program == 0 { return false } }
     r.shows[0].program != 0 && r.shows[1].program != 0 && r.puffs.program != 0
 }
 
@@ -222,8 +225,10 @@ fn Chip.ready(c: Chip, one: Skill, s: scene.Scene, m: Moment) needs { Gl } {
     Gl.set_threes(one.eye, 1, [m.eye.x, m.eye.y, m.eye.z])
     Gl.set_threes(one.lamp, 1, [m.lamp.x, m.lamp.y, m.lamp.z])
     Gl.set_threes(one.lampto, 1, [m.to.x, m.to.y, m.to.z])
-    Gl.set_threes(one.color, 1, [s.lamp.color.x, s.lamp.color.y, s.lamp.color.z])
-    Gl.set_two(one.cone, s.lamp.none, 1.0 / (s.lamp.full - s.lamp.none))
+    let color = if s.sun.on { s.sun.color } else { s.lamp.color }
+    Gl.set_threes(one.color, 1, [color.x, color.y, color.z])
+    if s.sun.on { Gl.set_two(one.cone, s.sun.edge, 0.0); Gl.set_matrix(one.rest, 1, 0, m.rest) } else { Gl.set_two(one.cone, s.lamp.none, 1.0 / (s.lamp.full - s.lamp.none)) }
+    Gl.set_fours(one.glows, 1, [s.sky.glow.x, s.sky.glow.y, s.sky.glow.z, if s.sky.on { s.sky.glows } else { 0.0 }])
     Gl.set_two(one.ground, c.house.ground[0], c.house.ground[1])
     Gl.set_fours(one.sight, 1, [s.sight.x, s.sight.y, s.sight.z, 1.0 / s.sight_far])
     let sparks = [0f32; 24]
@@ -254,16 +259,17 @@ fn Chip.wear(c: Chip, surface: u32) needs { Gl } {
 }
 
 /// All that one sees in a house: its faces, the things, the bodies, the stains, and last the soft spots in the air.
-fn Chip.draw_house(mut c: Chip, s: scene.Scene, m: Moment) needs { Gl } {
-    for (unit, id) in [(2u32, c.house.light), (3, c.house.side), (4, c.dark)] {
+fn Chip.draw_house(mut c: Chip, s: scene.Scene, m: Moment) needs { Gl, Memory, std.sys.Stdio } {
+    for (unit, id) in [(2u32, c.house.light), (3, c.house.side), (4, c.dark), (6, c.day.still)] {
         Gl.unit(0x84c0 + unit)
         Gl.bind_picture(0x0de1, id)
     }
     // Each program gets the numbers of this picture one time.
-    let (told, worn) = ([false; 14], NOT_WORN)
+    let (told, worn) = ([false; 20], NOT_WORN)
     for stains in [false, true] {
         if stains {
             c.stand_things(s, m, false, mut told, mut worn)
+            if s.sky.on || s.field.number != 0 || s.many_bits > 0 { c.draw_day(s, m); worn = NOT_WORN }
             Gl.on(0x0be2)
             Gl.mix(1, 0x0303)
             Gl.on(0x8037)
@@ -274,7 +280,7 @@ fn Chip.draw_house(mut c: Chip, s: scene.Scene, m: Moment) needs { Gl } {
         for r in c.house.runs {
             let need = c.needs[r.surface.to_u64()]
             if (need & COVER != 0) != stains { continue }
-            let one = if need & SHOWS != 0 { c.use_room(12, s, m, mut told) } else { c.use_room((if need & COVER != 0 { 2u64 } else if need & SHINE != 0 { 1 } else { 0 }) + (if r.lamp { 6 } else { 0 }), s, m, mut told) }
+            let one = if need & SHOWS != 0 { c.use_room(18, s, m, mut told) } else { c.use_room((if need & COVER != 0 { 2u64 } else if need & SHINE != 0 { 1 } else { 0 }) + (if s.sun.on { 12 } else if r.lamp { 6 } else { 0 }), s, m, mut told) }
             Gl.set_one(one.glow, if need & SHOWS != 0 { 1.0 } else { 0.0 })
             if r.surface != worn { worn = r.surface; c.wear(worn) }
             Gl.draw(4, r.many.to_i32(), 0x1403, r.first.to_u64() * 2)
@@ -287,8 +293,8 @@ fn Chip.draw_house(mut c: Chip, s: scene.Scene, m: Moment) needs { Gl } {
     Gl.off(0x0be2)
 }
 
-fn Chip.use_room(c: Chip, k: u64, s: scene.Scene, m: Moment, mut told: [bool; 14]) -> Skill needs { Gl } {
-    let one = if k < 12 { c.rooms.all[k] } else { c.rooms.shows[k - 12] }
+fn Chip.use_room(c: Chip, k: u64, s: scene.Scene, m: Moment, mut told: [bool; 20]) -> Skill needs { Gl } {
+    let one = c.rooms.at(k)
     if told[k] { Gl.use_program(one.program) } else { told[k] = true; c.ready(one, s, m) }
     one
 }
@@ -315,7 +321,7 @@ fn of_bone(bones: [f32; 612], k: u64) -> [f32; 16] {
 }
 
 /// The things and the bodies, or with `stains` only what lies on something.
-fn Chip.stand_things(c: Chip, s: scene.Scene, m: Moment, stains: bool, mut told: [bool; 14], mut worn: u32) needs { Gl } {
+fn Chip.stand_things(c: Chip, s: scene.Scene, m: Moment, stains: bool, mut told: [bool; 20], mut worn: u32) needs { Gl } {
     for i in 0..(s.many_sets + s.many_bodies).to_u64() {
         let body = i >= s.many_sets.to_u64()
         let k = if body { i - s.many_sets.to_u64() } else { i }
@@ -331,14 +337,14 @@ fn Chip.stand_things(c: Chip, s: scene.Scene, m: Moment, stains: bool, mut told:
             let d = c.draws[j.to_u64()]
             let need = d.need | c.needs[d.material.to_u64()]
             if (need & COVER != 0) != stains { continue }
-            let which: u64 = if need & SHOWS != 0 && !body { 13 } else { (if body { 4u64 } else if stains { 5 } else { 3 }) + (if lamp { 6 } else { 0 }) }
-            let one = if which < 12 { c.rooms.all[which] } else { c.rooms.shows[which - 12] }
+            let which: u64 = if need & SHOWS != 0 && !body { 19 } else { (if body { 4u64 } else if stains { 5 } else { 3 }) + (if s.sun.on { 12 } else if lamp { 6 } else { 0 }) }
+            let one = c.rooms.at(which)
             if which != last {
                 last = which
                 let _ = c.use_room(which, s, m, mut told)
                 Gl.set_matrix(one.stand, 1, 0, at)
                 if body { Gl.set_fours(one.bones, 153, m.bones[k]) }
-                Gl.set_one(one.glow, if body { s.bodies[k].light } else if which == 13 { s.sets[k].light } else { s.sets[k].light - 1.0 })
+                Gl.set_one(one.glow, if body { s.bodies[k].light } else if which == 19 { s.sets[k].light } else { s.sets[k].light - 1.0 })
             }
             if d.material != worn { worn = d.material; c.wear(worn) }
             c.send(kit, d)
