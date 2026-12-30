@@ -103,8 +103,8 @@ for f in size start $draws; do grep -qx "cart_$f" "$lib.has" || { echo "$cart ha
 hears=zero; grep -qx cart_hear "$lib.has" && hears=one
 # The programs for small things and flecks are made at the start, and only for a cart that has them. No call says so, so its text does.
 bits=zero flecks=zero
-if grep -q "put_bit" "$own/carts/$cart"/*.blood; then bits=one; fi
-if grep -q "put_fleck" "$own/carts/$cart"/*.blood; then flecks=one; fi
+if grep -qF ".put_bit(" "$own/carts/$cart"/*.blood; then bits=one; fi
+if grep -qF ".put_fleck(" "$own/carts/$cart"/*.blood; then flecks=one; fi
 # All the calls that a cart may have. The host finds the rest of the names in the runtime of Blood.
 calls="size start sticks step scene art_size art begin show sound load keep build try moving seats aims pair view look news ring mix hear field store_size store_load store_keep store_now"
 runtime="cdylib_last_trap last_trap_code last_trap_msg thread_enter thread_leave"
