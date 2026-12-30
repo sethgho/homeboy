@@ -99,8 +99,10 @@ pub fn Mown.new(all: bool) -> Mown { Mown { all, many: 0, parts: [Part { x: 0, z
 
 /// These cells changed, near the eye or far away. None is lost: a part that lies on or beside another one joins it, and after PARTS each new one joins the one that grows the least. So keep them small.
 pub fn Mown.add(mut m: Mown, x: u32, z: u32, wide: u32, deep: u32) {
-    if wide == 0 || deep == 0 { return }
-    let new = Part { x, z, wide, deep }
+    // Cells outside of any map: a number below 0 is a very large one here.
+    let most = CELLS_WIDE.to_u32()
+    if wide == 0 || deep == 0 || x >= most || z >= most { return }
+    let new = Part { x, z, wide: std.num.min(wide, most - x), deep: std.num.min(deep, most - z) }
     let (best, least) = (0u64, 0xffffffffffffffffu64)
     for k in 0..std.num.min(m.many.to_u64(), PARTS) {
         let more = m.parts[k].with(new).cells() - m.parts[k].cells()

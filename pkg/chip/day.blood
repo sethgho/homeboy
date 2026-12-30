@@ -33,10 +33,10 @@ fn no_still() -> Still { Still { picture: 0, frame: 0, for_: StillFor { made: fa
 @derive(Copy) struct StillFor { made: bool, still: u32, house: u32, to: stage.Vec3, place: stage.Vec3, wide: f32 }
 fn StillFor.of(s: scene.Scene) -> StillFor { StillFor { made: true, still: s.sun.still, house: s.house, to: s.sun.to, place: s.sun.place, wide: s.sun.place_wide } }
 fn StillFor.same(a: StillFor, b: StillFor) -> bool { a.goes_on(b) && a.to.x == b.to.x && a.to.y == b.to.y && a.to.z == b.to.z && a.place.x == b.place.x && a.place.y == b.place.y && a.place.z == b.place.z }
-/// If the shadow for `a` is still good for some pictures when the game wants the one for `b`: the same things in the same house, the sun not far from where it was, and the place half as far away as it is wide at most.
+/// If the shadow for `a` is still good for some pictures when the game wants the one for `b`: the same things in the same house, the sun not far from where it was, and the place on each axis half as far away as it is wide at most.
 fn StillFor.goes_on(a: StillFor, b: StillFor) -> bool {
     let way = b.place.minus(a.place)
-    a.made && a.still == b.still && a.house == b.house && a.wide == b.wide && a.to.dot(b.to) > 0.99 && way.dot(way) <= a.wide * a.wide * 0.25
+    a.made && a.still == b.still && a.house == b.house && a.wide == b.wide && a.to.dot(b.to) > 0.99 && std.f32.max(std.f32.abs(way.x), std.f32.abs(way.z)) <= a.wide * 0.5
 }
 
 struct Day {

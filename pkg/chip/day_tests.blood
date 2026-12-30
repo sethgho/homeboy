@@ -96,6 +96,8 @@ test "the shadow of what stands stays while the place of the sun goes on a littl
     let on = StillFor { place: v(26.0, 0.0, 10.0), ..a }
     assert !a.same(on) && a.goes_on(on)
     assert !a.goes_on(StillFor { place: v(31.0, 0.0, 10.0), ..a })
+    // The eye may go aslant: a step on both axes in one picture.
+    assert a.goes_on(StillFor { place: v(a.place.x + 16.0, 0.0, a.place.z - 16.0), ..a })
     // The sun of another hour goes on, and the one of another day does not.
     assert a.goes_on(StillFor { to: v(0.62, 0.7846, 0.0), ..a }) && !a.goes_on(StillFor { to: v(-0.6, 0.8, 0.0), ..a })
     for b in [StillFor { still: 4, ..a }, StillFor { house: 2, ..a }, StillFor { wide: 41.0, ..a }] { assert !a.goes_on(b) }

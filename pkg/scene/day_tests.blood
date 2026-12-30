@@ -108,3 +108,13 @@ test "a gust is where the game put it, across the wind" {
     assert f.wind_at(3.0, 80.0) - calm.wind_at(3.0, 80.0) < 0.01
     assert NO_FIELD.wind_at(1.0, 1.0) == 0.0
 }
+
+test "a part outside of any map is dropped, and one over the edge is cut" {
+    let m = Mown.new(false)
+    m.add(10, 10, 4, 4)
+    m.add((-1i32).to_u32(), 10, 4, 4)
+    m.add(10, (-3i32).to_u32(), 4, 4)
+    m.add(2046, 2040, 0xffffffff, 0xffffffff)
+    assert m.many == 2 && m.parts[0].x == 10 && m.parts[0].cells() == 16
+    assert m.parts[1].wide == 2 && m.parts[1].deep == 8
+}

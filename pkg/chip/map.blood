@@ -151,6 +151,8 @@ fn Map.change(mut d: Map, x: f32, z: f32, m: scene.Mown, cells: [u16]) {
     for p in parts { d.take_far(p, cells) }
     if m.all { d.there = false }
     for p in d.follow(x, z) { d.take_near(p, cells); d.owe(p) }
+    // Then the whole pane came new.
+    if m.all { return }
     for p in parts { if d.in_pane(p) is .Some(q) { d.take_near(q, cells); d.owe(q) } }
 }
 

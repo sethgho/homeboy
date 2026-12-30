@@ -28,7 +28,7 @@ void main() {
   highp vec2 q = clamp(cell_ * cells + (rough.xy - 0.5) * 1.6, vec2(0.5), cells - 0.5), off = abs(q - pane.xy);
   highp vec4 m = texture(map, q / 512.0), n = texture(whole, cell_ + (rough.xy - 0.5) * 4.0 / cells);
   float k = clamp((max(off.x, off.y) - pane.z) * pane.w, 0.0, 1.0);
-  m = vec4(mix(m.rgb, n.rgb, k), k > 0.2 + 0.6 * rough.w ? n.a : m.a);
+  m = vec4(mix(m.rgb, n.rgb, k), k > 0.2 + 0.6 * rough.z ? n.a : m.a);
 #else
   highp vec4 m = texture(map, cell_ + (rough.xy - 0.5) * 1.6 / cells);
 #endif
