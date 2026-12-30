@@ -17,8 +17,9 @@ void main() {
   if (inks[0].a > 0.0) {
     // A print has two inks at each place, and dots where the one goes into the other. The dots lie in lines at 45 degrees, 6 of the panel apart.
     float tone = dot(c, vec3(0.3, 0.55, 0.15));
-    highp vec2 r = gl_FragCoord.xy * 0.7404805;
-    float print_ = (sin(r.x) * sin(r.y)) * 0.5, two = clamp(tone * 2.2, 0.0, 2.0), base = floor(min(two, 1.999)), part = two - base;
+    // A bow for a sine: it is much quicker, and nobody sees the difference.
+    vec2 r = fract(gl_FragCoord.xy * 0.1178511) * 2.0 - 1.0, bow = r * (1.0 - abs(r)) * 4.0;
+    float print_ = bow.x * bow.y * 0.5, two = clamp(tone * 2.2, 0.0, 2.0), base = floor(min(two, 1.999)), part = two - base;
     part = mix(part, smoothstep(-0.16, 0.16, part - 0.5 - print_ * 0.9), inks[1].a);
     vec3 ink = base < 0.5 ? mix(inks[0].rgb, inks[1].rgb, part) : mix(inks[1].rgb, inks[2].rgb, part);
     c = mix(c, ink, inks[0].a);

@@ -8,10 +8,12 @@ const SHEETS: u64 = 3
 const AT_ONCE: u64 = 12288
 /// After so many pictures it paints all that is left: some games may change much in each picture.
 const WAITS: u64 = 10
+/// The last sheet stays in front when it still says all, so a counter that changes in each third picture is painted one time and not three. When nothing changed for so many pictures, the others get it too: then the next small change is one band, and not a whole page.
+const STANDS: u64 = 4
 
-struct Sheets { pictures: [u32; 3], drawn: [[u64; 96]; 3], spans: [[f32; 192]; 3], turn: u64, waits: u64, empty: bool, program: u32, place: i32, px: Vec<u32> }
+struct Sheets { pictures: [u32; 3], drawn: [[u64; 96]; 3], spans: [[f32; 192]; 3], turn: u64, waits: u64, stood: u64, empty: bool, program: u32, place: i32, px: Vec<u32> }
 
-const NO_SHEETS: Sheets = Sheets { pictures: [0; 3], drawn: [[0; 96]; 3], spans: [[0.0; 192]; 3], turn: 0, waits: 0, empty: true, program: 0, place: -1, px: [] }
+const NO_SHEETS: Sheets = Sheets { pictures: [0; 3], drawn: [[0; 96]; 3], spans: [[0.0; 192]; 3], turn: 0, waits: 0, stood: 0, empty: true, program: 0, place: -1, px: [] }
 
 fn make_sheets(mut made: Made) -> Sheets needs { Gl, Memory, std.sys.Stdio } {
     let s = NO_SHEETS
@@ -32,16 +34,26 @@ fn span(px: [u32]) -> (u64, u64) {
     if to == 0 { (0, 0) } else { (from, to) }
 }
 
+/// The sheet for this picture. `same`: the last one still says all.
+fn Sheets.next(mut s: Sheets, same: bool) -> u64 {
+    s.stood = if same { s.stood + 1 } else { 0 }
+    if same && s.stood < STANDS { s.turn } else { (s.turn + 1) % SHEETS }
+}
+
 /// Lays the stage over what the chip has drawn. The stage must be closed. With `all` the sheet of this picture is whole, however long that takes. With `later` it paints nothing new, and lays the sheet before.
 fn Sheets.draw(mut s: Sheets, st: stage.Stage, art: [u8], all: bool, later: bool) -> u64 needs { Gl } {
-    let bare = true
-    for band in 0..stage.BANDS { if !st.is_bare(band) { bare = false } }
+    let (bare, same) = (true, !s.empty)
+    let sums = [1u64; 96]
+    for band in 0..stage.BANDS {
+        if !st.is_bare(band) { bare = false; sums[band] = st.band_sum(band) }
+        if s.drawn[s.turn][band] != sums[band] { same = false }
+    }
     if bare {
         s.waits = 0
         s.empty = true
         return 0
     }
-    let t = (s.turn + 1) % SHEETS
+    let t = s.next(same)
     let dots: u64 = if later { 0 } else if all || s.waits >= WAITS { 0xffffffff } else { AT_ONCE }
     let painted: u64 = 0
     let whole = true
@@ -49,7 +61,7 @@ fn Sheets.draw(mut s: Sheets, st: stage.Stage, art: [u8], all: bool, later: bool
     Gl.bind_picture(0x0de1, s.pictures[t])
     Gl.store_how(0x0cf2, 1024)
     for band in 0..stage.BANDS {
-        let sum: u64 = if st.is_bare(band) { 1 } else { st.band_sum(band) }
+        let sum = sums[band]
         if s.drawn[t][band] == sum { continue }
         if sum != 1 && dots == 0 {
             whole = false

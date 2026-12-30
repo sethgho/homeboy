@@ -28,6 +28,9 @@ pub shareable extern service Gl {
     fn number(what: u32, @ptr mut out: [i32]) = "glGetIntegerv";
     fn finish() = "glFinish";
     fn flush() = "glFlush";
+    fn fence(what: u32, how: u32) -> u64 = "glFenceSync";
+    fn wait_fence(fence: u64, how: u32, ns: u64) -> u32 = "glClientWaitSync";
+    fn drop_fence(fence: u64) = "glDeleteSync";
     fn on(what: u32) = "glEnable";
     fn off(what: u32) = "glDisable";
     fn cull(which: u32) = "glCullFace";

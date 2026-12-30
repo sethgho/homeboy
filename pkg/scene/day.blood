@@ -107,7 +107,7 @@ pub fn Field.wind_at(f: Field, x: f32, z: f32) -> f32 {
     let storm = std.f32.sqrt(f.wind.x * f.wind.x + f.wind.z * f.wind.z)
     if storm < 0.001 { return 0.0 }
     let (wx, wz) = (f.wind.x / storm, f.wind.z / storm)
-    // glsl/day.glsl has the same.
+    // glsl/air.frag.glsl has the same.
     let (a, b) = (x * wx + z * wz, x * wz - z * wx)
     let off = (a - f.gust.x * wx - f.gust.z * wz) / std.f32.max(f.gust_wide, 0.1)
     let waves = 0.55 + 0.45 * std.f32.sin(a * 0.55 - f.time * 2.1 + 1.4 * std.f32.sin(b * 0.31 + f.time * 0.4)) + 0.18 * std.f32.sin(a * 2.3 - f.time * 5.3 + b)

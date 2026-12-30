@@ -107,3 +107,15 @@ test "a small change in the map changes the levels above it as a whole new map d
     for i in 0..days[0].high.len() { assert days[0].high[i] == days[1].high[i] }
     assert days[0].high[1 * 8 + 7] == 255
 }
+
+test "a sheet that still says all stays for some pictures, and then the others get it too" {
+    let s = NO_SHEETS
+    // A counter that changes in each third picture: one new sheet for each change.
+    let new: u32 = 0
+    for i in 0u32..30 { let t = s.next(i % 3 != 0); if t != s.turn { new += 1 }; s.turn = t }
+    assert new == 10
+    // A page that stands still: each sheet has it soon.
+    let had = [false; 3]
+    for _ in 0..8 { s.turn = s.next(true); had[s.turn] = true }
+    assert had[0] && had[1] && had[2]
+}
