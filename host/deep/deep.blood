@@ -53,6 +53,9 @@ shareable extern service Cart {
     /// A game for the new sound says what it hears in each picture: the sounds that begin, the sounds that go round, the room. `news` is 0 in a picture that has no new steps.
     fn hear(@ptr game: [u64], me: u32, mut h: sound.Hearing, picture: u32, news: u32) = "cart_hear";
     fn hears() -> u32 = "cart_hears";
+    /// If the cart ever puts a small thing or a fleck into a picture: bin/deep looks.
+    fn bits() -> u32 = "cart_bits";
+    fn flecks() -> u32 = "cart_flecks";
     fn fault() -> i32 = "cart_last_trap_code";
 }
 
@@ -190,6 +193,7 @@ fn play(move pack: Vec<u8>, seconds: u64, name: brick.Name) needs { brick.Kernel
     let c = chip.Chip.open_with(pack, false, 4, chip.Made.open(start.programs()))
     if !c.works() { d.close(); return }
     c.in_time = true
+    c.make_small(Cart.bits() != 0, Cart.flecks() != 0)
     start.did("the chip")
     let game = new_game()
     let art = std.Vec.filled<u8>(Cart.art_size().to_u64(), 0)
@@ -422,6 +426,7 @@ fn film(move pack: Vec<u8>, a: [str]) needs { chip.Egl, chip.Gl, chip.Memory, Ca
     let old: Vec<u8> = []
     if made_file.len() > 0 { try { old = std.sys.Fs.read(made_file)? } catch { _ => {} } }
     let c = chip.Chip.open_with(pack, own || !d.is_handheld(), 4, if made_file.len() > 0 { chip.Made.open(old) } else { chip.no_made() })
+    if c.works() { c.make_small(Cart.bits() != 0, Cart.flecks() != 0) }
     if made_file.len() > 0 { say("the chip opened in ${ms(brick.now_us() - begun)} ms: ${c.made.made} programs made, and ${c.made.loaded} were there") }
     if !c.works() { return }
     let game = new_game()

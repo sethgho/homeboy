@@ -440,8 +440,18 @@ fn Chip.draw_field(mut c: Chip, s: scene.Scene, m: Moment, k: u64) needs { Gl, M
     Gl.draw_plain(5, 0, 4)
 }
 
-fn Chip.draw_bits(mut c: Chip, s: scene.Scene, m: Moment, k: u64) needs { Gl, Memory, std.sys.Stdio } {
+/// The programs for small things, by the lamp and by the sun.
+fn Chip.make_bits(mut c: Chip) needs { Gl, Memory, std.sys.Stdio } {
     if c.day.first(2) { for i in 0u64..2 { c.day.bits[i] = skill(mut c.made, LIGHTS[i], "$DAY$BIT_VERT", FIELD_FRAG) } }
+}
+/// For the start of a game that has small things or flecks. Else the driver makes their programs when the first one flies, and that picture took 273 ms on a handheld.
+pub fn Chip.make_small(mut c: Chip, bits: bool, flecks: bool) needs { Gl, Memory, std.sys.Stdio } {
+    if bits { c.make_bits() }
+    if flecks { c.make_flecks() }
+}
+
+fn Chip.draw_bits(mut c: Chip, s: scene.Scene, m: Moment, k: u64) needs { Gl, Memory, std.sys.Stdio } {
+    c.make_bits()
     if c.day.bits[k].program == 0 { return }
     if c.day.bit_list == 0 {
         let one = [0u32]

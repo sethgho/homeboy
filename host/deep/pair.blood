@@ -20,6 +20,7 @@ fn play_two(move pack: Vec<u8>, seconds: u64, name: brick.Name) needs { brick.Ke
     let c = chip.Chip.open_with(pack, false, 4, chip.Made.open(start.programs()))
     if !c.works() { d.close(); return }
     c.in_time = true
+    c.make_small(Cart.bits() != 0, Cart.flecks() != 0)
     start.did("the chip")
     let _ = d.pace(1)
     let game = new_game()

@@ -101,6 +101,10 @@ two=zero draws=scene
 if grep -qx cart_pair "$lib.has"; then two=one draws=view; fi
 for f in size start $draws; do grep -qx "cart_$f" "$lib.has" || { echo "$cart has no cart_$f, so it is no cart for the graphics chip" >&2; exit 1; }; done
 hears=zero; grep -qx cart_hear "$lib.has" && hears=one
+# The programs for small things and flecks are made at the start, and only for a cart that has them. No call says so, so its text does.
+bits=zero flecks=zero
+if grep -qF ".put_bit(" "$own/carts/$cart"/*.blood; then bits=one; fi
+if grep -qF ".put_fleck(" "$own/carts/$cart"/*.blood; then flecks=one; fi
 # All the calls that a cart may have. The host finds the rest of the names in the runtime of Blood.
 calls="size start sticks step scene art_size art begin show sound load keep build try moving seats aims pair view look news ring mix hear field store_size store_load store_keep store_now"
 runtime="cdylib_last_trap last_trap_code last_trap_msg thread_enter thread_leave"
@@ -111,7 +115,7 @@ if grep -qx cart_store_size "$lib.has"; then
   for f in load keep; do grep -qx "cart_store_$f" "$lib.has" || { echo "$cart has cart_store_size and no cart_store_$f" >&2; exit 1; }; done
   [ "$two" = zero ] || { echo "$cart is a game for two, and those have no store yet" >&2; exit 1; }
 fi
-missing="-Wl,--defsym=cart_two=cart_$two -Wl,--defsym=cart_hears=cart_$hears"
+missing="-Wl,--defsym=cart_two=cart_$two -Wl,--defsym=cart_hears=cart_$hears -Wl,--defsym=cart_bits=cart_$bits -Wl,--defsym=cart_flecks=cart_$flecks"
 for f in $calls; do
   grep -qx "cart_$f" "$lib.has" || missing="$missing -Wl,--defsym=cart_$f=$(case $f in art_size | aims | news | moving | store_size | store_now) echo cart_zero ;; *) echo cart_none ;; esac)"
 done
