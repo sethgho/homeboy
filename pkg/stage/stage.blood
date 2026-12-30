@@ -96,6 +96,10 @@ pub struct Stage {
     field_count: u32,
     sparks: Sparks,
     ground: Ground,
+    /// For how many seconds the game stands still, because the player pressed START or the screen was dark. 0 while it runs. The host says it before it asks for the picture.
+    pub stands: f32,
+    /// The game says it in a picture where `stands` is above 0: it draws the sign of the pause itself, so READY? stays away. Then it must say with words that A goes on.
+    pub own_sign: bool,
 }
 
 /// Call this one time, at the start.
@@ -123,6 +127,8 @@ pub fn Stage.clear(mut s: Stage) {
     s.field_count = 0
     s.sparks.count = 0
     s.ground.on = false
+    s.stands = 0.0
+    s.own_sign = false
 }
 
 /// Here comes what the host draws itself, such as the cartridges of the menu: what was put until now is behind it.
@@ -284,6 +290,6 @@ pub fn empty() -> Stage {
         inks: [0; 4096], corners: [Corner { x: 0.0, y: 0.0, z: 0.0, light: 0.0, u: 0.0, v: 0.0 }; 1024], world: [nothing; 1024],
         triangles: [Triangle { top: 0, bottom: 0, sides: [side; 3], near: no, light: no, u: no, v: no, ink: 0, art: 0, wide_bits: 0, high_bits: 0, sum: 0, far: 0 }; 4096], count: 0,
         marks: [NO_MARK; 2048], mark_count: 0, front: 0, split_at: 0,
-        triangle_lists: lists, mark_lists: lists, fields: [NO_FIELD; 4], field_count: 0, sparks: NO_SPARKS, ground: NO_GROUND,
+        triangle_lists: lists, mark_lists: lists, fields: [NO_FIELD; 4], field_count: 0, sparks: NO_SPARKS, ground: NO_GROUND, stands: 0.0, own_sign: false,
     }
 }

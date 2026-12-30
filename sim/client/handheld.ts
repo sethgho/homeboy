@@ -39,6 +39,7 @@ export class Handheld implements Ear {
   private was = 0;
   /** START made the game stand still, as pkg/brick/pause.blood does it on the handheld. */
   still = false;
+  private stillFrom = 0;
   /** The switch at the side has the sound off. */
   quiet = false;
   private said = 0;
@@ -152,6 +153,15 @@ export class Handheld implements Ear {
     }
   }
 
+  /** A game that stands still, with its own sign or with ours. A sign of its own may move. */
+  private oneStill({ game }: Playing, now: number, seen: boolean): void {
+    if (!seen) return;
+    let signed = false;
+    try { signed = game.stand(now - this.stillFrom); } catch (error) { this.trouble = `${this.playing ?? "the game"} broke in its pause: ${String(error)}`; }
+    this.pen.drawImage(game.canvas, 0, 0);
+    if (!signed) this.sign("READY?", 300, "Press A to go on");
+  }
+
   /** A sign of the system in front of a game. On the handheld it is Blood: pkg/brick/signs.blood and pause.blood. */
   private sign(words: string, y: number, more = ""): void {
     const { pen } = this;
@@ -167,9 +177,9 @@ export class Handheld implements Ear {
   private oneTurn(played: Playing, fresh: number, now: number, seen: boolean): void {
     const went = this.still;
     if ((fresh & START) !== 0) this.still = !this.still; else if ((fresh & GO_ON) !== 0) this.still = false;
+    if (this.still && !went) this.stillFrom = now;
     // The press that ends the pause is not one for the game.
-    if (this.still || went) this.pen.drawImage(played.game.canvas, 0, 0); else this.oneFrame(played, seen);
-    if (this.still) this.sign("READY?", 300, "Press A to go on");
+    if (this.still) this.oneStill(played, now, seen); else if (went) this.pen.drawImage(played.game.canvas, 0, 0); else this.oneFrame(played, seen);
     if (now - this.said < 1200 && this.said !== 0) this.sign(this.quiet ? "Sound off" : "Sound on", 24, "The switch on the right side");
   }
 

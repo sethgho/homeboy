@@ -139,7 +139,16 @@ A picture has 16.6 ms, and a good game takes 12 at the most. `bin/press cost:100
 
 `bin/play NAME wait:2000 shot:game` draws your game with no handheld.
 
-Pause: a game does nothing for it, and never sees MENU. MENU stops the game, and its last picture stays behind the panel. START stops each game on the handheld, and so do a dark screen and a question of a friend. `cart_step` and `cart_sound` are not called then. The simulator has MENU, START and the switch at the side too. SELECT opens the settings over a game, but not over one that uses `pixels.SELECT`: `docs/buttons.md`.
+Pause: a game need do nothing for it, and never sees MENU. MENU stops the game, and its last picture stays behind the panel. START stops each game on the handheld, and so do a dark screen and a question of a friend. `cart_step` and `cart_sound` are not called then. The simulator has MENU, START and the switch at the side too. SELECT opens the settings over a game, but not over one that uses `pixels.SELECT`: `docs/buttons.md`.
+
+**A pause with a look of its own:** `st.stands` in `cart_show` says for how many seconds the game stands still, and it is 0 while the game runs. Set `st.own_sign = true` in such a picture, and READY? stays away. The rules:
+
+- **Say with words that A goes on.** The sign of the system is gone, so nobody else says it. The buttons are the same in each game, and a game cannot change them: A, B, X, Y, the cross and START go on, and MENU opens the panel.
+- `cart_step` does not run, so take the time for what moves from `stands`. It begins again at each pause.
+- It is also there after a dark screen. After the panel the game goes on by itself in a moment: then `stands` is 0, and the sign of the system with its bar is in front.
+- In a game for two only the one who made the pause has `stands`. The other one sees the words of the system.
+- `cart_scene` of a game on the graphics chip has the same number in `s.stands`: other inks, `s.bars`, another eye. `lab/meadow` makes a poster of it.
+- To look at it: `film ... pause wait:2000 shot:FILE` with `bin/deep`.
 
 ## The sticks
 

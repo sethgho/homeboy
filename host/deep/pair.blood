@@ -135,6 +135,7 @@ fn play_two(move pack: Vec<u8>, seconds: u64, name: brick.Name) needs { brick.Ke
             }
         }
         s.clear()
+        s.stands = p.waits()
         if code == 0 { Cart.view(game, order.seat, mut s); ask(mut code) }
         if code == 0 && !yard.keep_up(mut game, s, mut c) { code = 99 }
         // What it kept the last time stays. The menu comes back, and the log says why.
@@ -144,6 +145,7 @@ fn play_two(move pack: Vec<u8>, seconds: u64, name: brick.Name) needs { brick.Ke
             if Cart.fault() == 0 { p.keep(kept, false) }
         }
         st.clear()
+        st.stands = s.stands
         // As in host/duo: a fault in the words ends no game.
         Cart.look(game, order.seat, mut st)
         if two {

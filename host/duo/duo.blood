@@ -151,6 +151,7 @@ fn run(name: brick.Name) needs { brick.Kernel, brick.Page, Cart, std.sys.Env, st
             if Cart.fault() == 0 { p.keep(kept, false) }
         }
         st.clear()
+        st.stands = p.waits()
         Cart.look(game, order.seat, mut st)
         // The drawing cannot change the game, so one bad picture does not end it. The log says it one time.
         if !told && Cart.fault() != 0 {

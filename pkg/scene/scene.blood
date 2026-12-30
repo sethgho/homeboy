@@ -79,6 +79,8 @@ pub struct Scene {
     pub fade: f32,
     /// A day in the open: day.blood.
     pub sun: Sun, pub sky: Sky, pub inks: Inks, pub field: Field, pub bits: [Bit; 512], pub many_bits: u32,
+    /// As `stands` of the stage: for how many seconds the game stands still, and 0 while it runs. So a pause can have a look of its own, as other inks.
+    pub stands: f32,
     /// How many things did not fit since the start. The right number is 0.
     pub lost: u32,
 }
@@ -93,7 +95,7 @@ pub fn Scene.new() -> Scene {
         sets: [Set { number: 0, at, light: 1.0, held: 0 }; 128], bodies: [Body.two(0, at, STILL, STILL); 16],
         sparks: [Spark { at: NOWHERE, far: 0.0, color: NOWHERE }; 2], puffs: [Puff { at: NOWHERE, to: NOWHERE, wide: 0.0, color: NOWHERE, cover: 0.0 }; 256],
         house: 0, seen: [0; 128], sight: NOWHERE, sight_far: 1.0, far: 30.0, haze: NOWHERE, bars: 0, fine: 1.0, chunk: 0, stark: 0, stark_ink: stage.Vec3 { x: 1.0, y: 1.0, z: 1.0 }, fade: 0.0,
-        sun: NO_SUN, sky: NO_SKY, inks: NO_INKS, field: NO_FIELD, bits: [NO_BIT; 512], many_bits: 0,
+        sun: NO_SUN, sky: NO_SKY, inks: NO_INKS, field: NO_FIELD, bits: [NO_BIT; 512], many_bits: 0, stands: 0.0,
     }
 }
 
@@ -112,6 +114,7 @@ pub fn Scene.clear(mut s: Scene) {
     s.inks = NO_INKS
     s.field = NO_FIELD
     s.many_bits = 0
+    s.stands = 0.0
 }
 
 /// The game sees this cell of its house.

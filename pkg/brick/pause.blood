@@ -30,11 +30,13 @@ pub struct Pause {
     pub still: bool,
     /// How many pictures until it goes on by itself, or 0.
     soon: u32,
+    /// When it began to wait for the player, in milliseconds, or 0.
+    from: u32,
 }
 
 const SOON: u32 = 48
 /// For a host that draws the sign with no buttons, in a film.
-pub const STANDS: Pause = Pause { still: true, soon: 0 }
+pub const STANDS: Pause = Pause { still: true, soon: 0, from: 0 }
 
 /// `start` is true when START went up and did not change the brightness. `pressed` has the buttons that went down just now: the cross and A, B, X and Y go on.
 fn Pause.next(mut p: Pause, dark: bool, rested: bool, soon: bool, start: bool, pressed: u32) {
@@ -45,9 +47,16 @@ fn Pause.next(mut p: Pause, dark: bool, rested: bool, soon: bool, start: bool, p
     } else if p.still && p.soon == 1 { p.still = false } else if start { p.still = !p.still } else if pressed & 255 != 0 { p.still = false }
 }
 
-/// In front of the game that stands still.
+/// For how many seconds it waits for the player. 0 while the game runs, and also in the moment before it goes on by itself: a sign of the game would only flash up there.
+fn Pause.waits(mut p: Pause, now: u32) -> f32 {
+    if !p.still || p.soon > 0 { p.from = 0; return 0.0 }
+    if p.from == 0 { p.from = now | 1 }
+    std.num.max(since(now | 1, p.from), 1).to_f32() / 1000.0
+}
+
+/// In front of the game that stands still. A game may have a sign of its own.
 pub fn Pause.draw(p: Pause, mut st: stage.Stage) {
-    if !p.still { return }
+    if !p.still || st.own_sign && p.soon == 0 { return }
     st.flat_ink(DARK, 0xff181410)
     st.flat_ink(LIGHT, 0xffd2e8f2)
     st.block(0.0, 0.0, 1024.0, 768.0, stage.with(DARK).strong(0.45))
