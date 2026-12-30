@@ -4,7 +4,9 @@ namespace scene
 
 pub const BITS: u64 = 512
 /// A field has at most so many cells on a side.
-pub const CELLS_WIDE: u64 = 512
+pub const CELLS_WIDE: u64 = 2048
+/// The chip has each cell of a field up to so many on a side. Of a larger one it has so many round the eye, and beyond them one dot for 4 by 4 cells.
+pub const PANE: u64 = 512
 /// So many cells of a side are one tile: the chip draws the blades tile by tile.
 pub const TILE: u64 = 8
 
@@ -26,7 +28,7 @@ pub const STANDS: u32 = 512
 /// One of the 8 kinds of what grows. `root` is the color of the ground and of the foot of a blade, `tip` that of its end, both as light, so 0.2 is already bright. `blooms` is how many of 1 carry a flower or an ear of the color `bloom`. `glows` is light of its own, in its own color, that flickers: 0 is none, and 6 is fire.
 @repr(C) @derive(Copy) pub struct Kind { pub root: stage.Vec3, pub tip: stage.Vec3, pub bloom: stage.Vec3, pub blooms: f32, pub glows: f32 }
 
-/// A flat field with real blades. It has `wide` by `deep` cells, `step` metres each, and its corner in the west and south is at `corner`, with `corner.y` as its ground. The field is its own ground: lay no floor there.
+/// A flat field with real blades. It has `wide` by `deep` cells, at most CELLS_WIDE each and in steps of 8, or of 32 when a side has more than PANE. A cell is `step` metres wide, and the corner in the west and south is at `corner`, with `corner.y` as its ground. The field is its own ground: lay no floor there.
 /// With another `number` the host takes the whole map from `cart_field`. A cell of 255 is `tall` metres high. The wind goes along `wind`, and 1 is a storm. `time` is in seconds. A gust is a band across the wind: its middle is at `gust`, it is `gust_wide` metres wide to each side, and `gust_much` stronger: 0 is none. `wind_at` says what the picture has at a place, so that the rules can use the same wind.
 /// `thick` is how many blades there are, from 0.2 to 1, and `blade` how wide one is near by. `through` is how much the sun shines through them when one looks against it, up to 1.
 @repr(C) @derive(Copy) pub struct Field { pub number: u32, pub wide: u32, pub deep: u32, pub step: f32, pub corner: stage.Vec3, pub tall: f32, pub kinds: [Kind; 8], pub wind: stage.Vec3, pub time: f32, pub gust: stage.Vec3, pub gust_wide: f32, pub gust_much: f32, pub thick: f32, pub blade: f32, pub through: f32 }
@@ -88,18 +90,31 @@ pub fn lean_to(x: f32, z: f32) -> u32 {
 /// The part of a map that changed.
 @repr(C) @derive(Copy) pub struct Part { pub x: u32, pub z: u32, pub wide: u32, pub deep: u32 }
 
+/// So many parts of a map may change in one picture before they join.
+pub const PARTS: u64 = 64
 /// What `cart_field` says about the map. With `all` the host has none of it yet, and the game writes every cell. Else it writes the cells that changed since the last time, and says where they are with `add`.
-@repr(C) @derive(Copy) pub struct Mown { pub all: bool, pub many: u32, pub parts: [Part; 16] }
+@repr(C) @derive(Copy) pub struct Mown { pub all: bool, pub many: u32, pub parts: [Part; 64] }
 
-pub fn Mown.new(all: bool) -> Mown { Mown { all, many: 0, parts: [Part { x: 0, z: 0, wide: 0, deep: 0 }; 16] } }
+pub fn Mown.new(all: bool) -> Mown { Mown { all, many: 0, parts: [Part { x: 0, z: 0, wide: 0, deep: 0 }; 64] } }
 
-/// These cells changed. After 16 parts the last one grows, so keep them few and small: the chip gets each cell again.
+/// These cells changed, near the eye or far away. None is lost: a part that lies on or beside another one joins it, and after PARTS each new one joins the one that grows the least. So keep them small.
 pub fn Mown.add(mut m: Mown, x: u32, z: u32, wide: u32, deep: u32) {
     if wide == 0 || deep == 0 { return }
-    if m.many < 16 { m.parts[m.many.to_u64()] = Part { x, z, wide, deep }; m.many = m.many + 1; return }
-    let p = m.parts[15]
-    let (left, low) = (std.num.min(p.x, x), std.num.min(p.z, z))
-    m.parts[15] = Part { x: left, z: low, wide: std.num.max(p.x + p.wide, x + wide) - left, deep: std.num.max(p.z + p.deep, z + deep) - low }
+    let new = Part { x, z, wide, deep }
+    let (best, least) = (0u64, 0xffffffffffffffffu64)
+    for k in 0..std.num.min(m.many.to_u64(), PARTS) {
+        let more = m.parts[k].with(new).cells() - m.parts[k].cells()
+        if more <= new.cells() { m.parts[k] = m.parts[k].with(new); return }
+        if more < least { least = more; best = k }
+    }
+    if m.many.to_u64() < PARTS { m.parts[m.many.to_u64()] = new; m.many = m.many + 1; return }
+    m.parts[best] = m.parts[best].with(new)
+}
+pub fn Part.cells(p: Part) -> u64 { p.wide.to_u64() * p.deep.to_u64() }
+/// The smallest part that has both in it.
+pub fn Part.with(p: Part, q: Part) -> Part {
+    let (x, z) = (std.num.min(p.x, q.x), std.num.min(p.z, q.z))
+    Part { x, z, wide: std.num.max(p.x + p.wide, q.x + q.wide) - x, deep: std.num.max(p.z + p.deep, q.z + q.deep) - z }
 }
 
 /// How strong the wind blows at a place, as the picture has it: about from 0 to 1 for a wind of 1, and more in a gust. It goes along `wind`.
@@ -135,9 +150,11 @@ fn Scene.close_day(mut s: Scene) {
     s.inks.dots = share(s.inks.dots)
     s.field = s.field.whole()
 }
-/// A field as the chip takes it, whatever a game wrote. The blades come in whole tiles.
+/// A field as the chip takes it, whatever a game wrote. The blades come in whole tiles of 8.
 pub fn Field.whole(f: Field) -> Field {
-    let (most, tile) = (CELLS_WIDE.to_u32(), TILE.to_u32())
+    let most = CELLS_WIDE.to_u32()
+    // The map of a large one goes round in the chip, and there the smallest picture has one dot for 32 cells.
+    let tile = if std.num.max(f.wide, f.deep) > PANE.to_u32() { 32u32 } else { TILE.to_u32() }
     let (wide, deep) = (std.num.min(f.wide, most) / tile * tile, std.num.min(f.deep, most) / tile * tile)
     Field { number: if wide == 0 || deep == 0 { 0 } else { f.number }, wide, deep, step: between(f.step, 0.02, 2.0), tall: between(f.tall, 0.01, 10.0), thick: between(f.thick, 0.2, 1.0), blade: between(f.blade, 0.002, 0.2), ..f }
 }

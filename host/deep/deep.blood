@@ -106,11 +106,12 @@ fn Yard.new() -> Yard { Yard { plan: scene.Plan { faces: 0, wide: 0, deep: 0, st
 fn Yard.grow(mut y: Yard, mut game: Vec<u64>, s: scene.Scene, mut c: chip.Chip) -> bool needs { chip.Gl, Cart, std.sys.Stdio } {
     if s.field.number == 0 { return true }
     let f = s.field.whole()
-    if y.cells.is_empty() { y.cells = std.Vec.filled<u16>(scene.CELLS_WIDE * scene.CELLS_WIDE, 0) }
+    let room = std.num.max(f.wide.to_u64() * f.deep.to_u64(), scene.PANE * scene.PANE)
+    if y.cells.len() < room { y.cells = std.Vec.filled<u16>(room, 0) }
     let m = scene.Mown.new(!c.has_field(f))
     Cart.field(mut game, mut m, mut y.cells)
     if faulty() { return false }
-    c.mow(f, m, y.cells)
+    c.mow(f, s.eye.spot, m, y.cells)
     true
 }
 

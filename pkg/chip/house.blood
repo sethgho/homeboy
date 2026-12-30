@@ -260,7 +260,7 @@ fn Chip.wear(c: Chip, surface: u32) needs { Gl } {
 
 /// All that one sees in a house: its faces, the things, the bodies, the stains, and last the soft spots in the air.
 fn Chip.draw_house(mut c: Chip, s: scene.Scene, m: Moment) needs { Gl, Memory, std.sys.Stdio } {
-    for (unit, id) in [(2u32, c.house.light), (3, c.house.side), (4, c.dark), (6, c.day.still)] {
+    for (unit, id) in [(2u32, c.house.light), (3, c.house.side), (4, c.dark), (6, c.day.stills[c.day.still].picture)] {
         Gl.unit(0x84c0 + unit)
         Gl.bind_picture(0x0de1, id)
     }

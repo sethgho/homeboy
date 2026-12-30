@@ -29,7 +29,7 @@ const HEAR: u32 = 4
 /// So many frames of the sound, in two channels, are the number of the job above 16 bits.
 const FILL: u32 = 5
 const READY_TO_HEAR: u32 = 6
-/// The scene is there. It says 1 when it has a field: then the game must say what changed in it, or all of it.
+/// The scene is there. It says how large its field is, the cells of a row above 16 bits and the rows below, and 0 is no field. With one the game must say what changed in it, or all of it.
 const GROWS: u32 = 7
 /// The game said it.
 const GROWN: u32 = 8
@@ -59,10 +59,11 @@ layer Told: std.sys.Stdio needs { Page } {
     c.draw(mut s[0], st[0], art)
 }
 @inline(never) fn grows(s: Vec<scene.Scene>, c: chip.Chip, mut m: Vec<scene.Mown>) -> u32 {
-    m[0] = scene.Mown.new(!c.has_field(s[0].field.whole()))
-    if s[0].field.number == 0 { 0 } else { 1 }
+    let f = s[0].field.whole()
+    m[0] = scene.Mown.new(!c.has_field(f))
+    if f.number == 0 { 0 } else { (f.wide << 16) | f.deep }
 }
-@inline(never) fn grown(mut c: chip.Chip, s: Vec<scene.Scene>, m: Vec<scene.Mown>, cells: Vec<u16>) needs { chip.Gl } { c.mow(s[0].field.whole(), m[0], cells) }
+@inline(never) fn grown(mut c: chip.Chip, s: Vec<scene.Scene>, m: Vec<scene.Mown>, cells: Vec<u16>) needs { chip.Gl } { c.mow(s[0].field.whole(), s[0].eye.spot, m[0], cells) }
 @inline(never) fn open(move pack: Vec<u8>) -> chip.Chip needs { chip.Gl, chip.Memory, std.sys.Stdio } { chip.Chip.open(pack, false, 4) }
 @inline(never) fn mixer_of(pack: [u8]) -> sound.Mixer { sound.Mixer.new(sound.Bank.open(chip.part_of(pack, "sounds"), chip.part_of(pack, "sound"))) }
 
@@ -81,11 +82,11 @@ fn draw_all() -> u32 needs { chip.Gl, chip.Memory, Page, std.sys.Stdio } {
     let faces = std.Vec.filled<scene.Face>(scene.FACES, scene.Face { at: v, along: v, up: v, left: 0.0, top: 0.0, wide: 0.0, high: 0.0, surface: 0, cell: 0, light: 0.0, casts: 0 })
     let points = std.Vec.filled<scene.Point>(scene.POINTS, scene.Point { color: v, x: 0.0, y: 0.0, high: 0.0, open: 0.0 })
     let mown = std.Vec.filled<scene.Mown>(1, scene.Mown.new(true))
-    let cells = std.Vec.filled<u16>(scene.CELLS_WIDE * scene.CELLS_WIDE, 0)
+    let cells: Vec<u16> = []
     let made = std.Vec.filled<i16>(MOST_FRAMES * 2, 0)
     Page.rooms(mut s, std.mem.size_of<scene.Scene>().to_u32(), mut st, std.mem.size_of<stage.Stage>().to_u32(), mut h, std.mem.size_of<sound.Hearing>().to_u32())
     Page.yard(mut plan, std.mem.size_of<scene.Plan>().to_u32(), mut faces, std.mem.size_of<scene.Face>().to_u32(), scene.FACES.to_u32(), mut points, std.mem.size_of<scene.Point>().to_u32(), scene.POINTS.to_u32())
-    Page.field(mut mown, std.mem.size_of<scene.Mown>().to_u32(), mut cells, (scene.CELLS_WIDE * scene.CELLS_WIDE * 2).to_u32())
+    Page.field(mut mown, std.mem.size_of<scene.Mown>().to_u32(), mut cells, 0)
     Page.sound(mut made, MOST_FRAMES.to_u32())
     let said: u32 = 1
     loop {
@@ -102,7 +103,15 @@ fn draw_all() -> u32 needs { chip.Gl, chip.Memory, Page, std.sys.Stdio } {
                 let p = plan[0]
                 if p.wide != 0 && p.deep != 0 && p.wide.to_u64() * p.deep.to_u64() <= scene.POINTS { c.build_house(s[0].house, p, faces, points); said = 1 }
             }
-            GROWS => { said = grows(s, c, mut mown) }
+            GROWS => {
+                said = grows(s, c, mut mown)
+                // Most games have no field, and a large one takes 8 MB: so its room comes with it, and at least that of a small one.
+                let room = if said == 0 { 0u64 } else { std.num.max((said >> 16).to_u64() * (said & 0xffff).to_u64(), scene.PANE * scene.PANE) }
+                if cells.len() < room {
+                    cells = std.Vec.filled<u16>(room, 0)
+                    Page.field(mut mown, std.mem.size_of<scene.Mown>().to_u32(), mut cells, (room * 2).to_u32())
+                }
+            }
             GROWN => { grown(mut c, s, mown, cells) }
             READY_TO_HEAR => {
                 let eye = s[0].eye

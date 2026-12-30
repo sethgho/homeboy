@@ -5,6 +5,11 @@ uniform highp vec4 wind;
 uniform mediump vec4 kinds[24];
 uniform highp sampler2D map;
 uniform mediump sampler2D grain;
+#ifdef LARGE
+// The whole field with one dot for 4 by 4 cells. The map has only those round the eye.
+uniform highp sampler2D whole;
+uniform highp vec4 pane;
+#endif
 in highp vec2 p;
 in highp vec3 look_;
 in highp vec2 cell_;
@@ -19,7 +24,14 @@ void main() {
   vec2 blown = aired(p);
   // The edge between two cells is as rough as grass, and not a line.
   vec4 rough = texture(grain, p * 0.71);
+#ifdef LARGE
+  highp vec2 q = clamp(cell_ * cells + (rough.xy - 0.5) * 1.6, vec2(0.5), cells - 0.5), off = abs(q - pane.xy);
+  highp vec4 m = texture(map, q / 512.0), n = texture(whole, cell_ + (rough.xy - 0.5) * 4.0 / cells);
+  float k = clamp((max(off.x, off.y) - pane.z) * pane.w, 0.0, 1.0);
+  m = vec4(mix(m.rgb, n.rgb, k), k > 0.2 + 0.6 * rough.w ? n.a : m.a);
+#else
   highp vec4 m = texture(map, cell_ + (rough.xy - 0.5) * 1.6 / cells);
+#endif
   int kind = int(m.a * 255.0 + 0.5) * 3;
   vec4 root = kinds[kind], tip = kinds[kind + 1], bloom = kinds[kind + 2];
   float tall = m.r * wind.w, over = clamp(tall * 12.0, 0.0, 1.0), deep = clamp(tall * 6.0, 0.0, 1.0);
