@@ -42,9 +42,9 @@ pub fn open_flat(own: bool, looks: i32) -> Flat needs { Gl, Memory, std.sys.Stdi
         for (name, unit) in [(c"inks", 0i32), (c"type_dots", 1), (c"art_dots", 2), (c"marks", 3)] { Gl.set_int(Gl.place(program, name), unit) }
     }
     f.marks = picture(0x0de1, true, false, false)
-    Gl.picture(0x0de1, 0, 0x8814, 7, FLAT_MARKS, 0, 0x1908, 0x1406, 0)
+    Gl.picture(0x0de1, 0, 0x8814, 7, FLAT_MARKS, 0, 0x1908, 0x1406, .None)
     f.inks = picture(0x0de1, true, false, false)
-    Gl.picture(0x0de1, 0, 0x8058, 16, 256, 0, 0x1908, 0x1401, 0)
+    Gl.picture(0x0de1, 0, 0x8058, 16, 256, 0, 0x1908, 0x1401, .None)
     f.type_dots = bytes_picture(stage.type_dots())
     if own { f.flat_canvas = own_frame(0, 1024, 768); f.canvas = own_frame(looks, 1024, 768) }
     f.works = Gl.error() == 0
@@ -55,7 +55,7 @@ pub fn open_flat(own: bool, looks: i32) -> Flat needs { Gl, Memory, std.sys.Stdi
 fn bytes_picture(bytes: [u8]) -> u32 needs { Gl } {
     let id = picture(0x0de1, true, false, false)
     let lines = (bytes.len() + BYTE_LINE - 1) / BYTE_LINE
-    Gl.picture(0x0de1, 0, 0x8229, BYTE_LINE.to_i32(), std.num.max(lines, 1).to_i32(), 0, 0x1903, 0x1401, 0)
+    Gl.picture(0x0de1, 0, 0x8229, BYTE_LINE.to_i32(), std.num.max(lines, 1).to_i32(), 0, 0x1903, 0x1401, .None)
     Gl.store_how(0x0cf5, 1)
     let whole = bytes.len() / BYTE_LINE
     if whole > 0 { Gl.part_of_bytes(0x0de1, 0, 0, 0, BYTE_LINE.to_i32(), whole.to_i32(), 0x1903, 0x1401, bytes[0..whole * BYTE_LINE]) }

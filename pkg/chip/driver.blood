@@ -86,7 +86,7 @@ pub shareable extern service Gl {
     fn bind_picture(what: u32, picture: u32) = "glBindTexture";
     fn how(what: u32, name: u32, value: i32) = "glTexParameteri";
     fn squeezed(what: u32, level: i32, form: u32, wide: i32, high: i32, edge: i32, size: i32, @ptr data: [u8]) = "glCompressedTexImage2D";
-    fn picture(what: u32, level: i32, inside: i32, wide: i32, high: i32, edge: i32, form: u32, kind: u32, data: u64) = "glTexImage2D";
+    fn picture(what: u32, level: i32, inside: i32, wide: i32, high: i32, edge: i32, form: u32, kind: u32, @ptr data: Option<[u8]>) = "glTexImage2D";
     fn picture_of(what: u32, level: i32, inside: i32, wide: i32, high: i32, edge: i32, form: u32, kind: u32, @ptr data: [u8]) = "glTexImage2D";
     fn levels(what: u32) = "glGenerateMipmap";
     fn drop_pictures(many: i32, @ptr which: [u32]) = "glDeleteTextures";
@@ -179,7 +179,7 @@ fn own_frame(looks: i32, wide: i32, high: i32) -> u32 needs { Gl } {
 /// A picture of our own that a program can read afterwards, with its edges smooth: the frame and the picture. (0, 0) when the driver cannot.
 fn smooth_frame(looks: i32, wide: i32, high: i32) -> (u32, u32) needs { Gl } {
     let to = picture(0x0de1, false, false, false)
-    Gl.picture(0x0de1, 0, 0x8058, wide, high, 0, 0x1908, 0x1401, 0)
+    Gl.picture(0x0de1, 0, 0x8058, wide, high, 0, 0x1908, 0x1401, .None)
     let one = [0u32]
     Gl.frames(1, mut one)
     let frame = one[0]

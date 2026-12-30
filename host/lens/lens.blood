@@ -1,0 +1,102 @@
+/// The graphics chip of the simulated handheld: `chip` as it is on the real one, for a web page that brings the calls of OpenGL ES. They are WebGL 2 there: sim/client/lens.ts.
+/// Blood keeps no value from one exported call to the next. So `lens_run` never ends: it asks the page for the next job, and bin/lens makes it a function that can wait there.
+/// The page puts the scene and the stage of the game into the rooms that this program shows it, because the two have a memory each.
+namespace lens
+
+shareable extern service Page {
+    fn say(text: [u8]) = "lens_say";
+    fn pack_size() -> u32 = "lens_pack_size";
+    fn art_size() -> u32 = "lens_art_size";
+    fn pack(mut to: [u8]) = "lens_pack";
+    fn art(mut to: [u8]) = "lens_art";
+    /// Where the page puts what the game made, and how large each is in bytes.
+    fn rooms(@ptr mut s: [scene.Scene], scene_size: u32, @ptr mut st: [stage.Stage], stage_size: u32, @ptr mut h: [sound.Hearing], hearing_size: u32) = "lens_rooms";
+    fn yard(@ptr mut plan: [scene.Plan], plan_size: u32, @ptr mut faces: [scene.Face], faces_size: u32, many_faces: u32, @ptr mut points: [scene.Point], points_size: u32, many_points: u32) = "lens_yard";
+    fn sound(@ptr mut out: [i16], most: u32) = "lens_sound";
+    /// Waits for the next job, and tells what came out of the last one.
+    fn next(said: u32) -> u32 = "lens_next";
+}
+
+/// The scene is ready for the next picture of the game.
+const CLEAR: u32 = 1
+/// The scene and the stage are there: draw them. It says 1 when the game must make the house first, and then nothing is drawn.
+const DRAW: u32 = 2
+/// The house is there. It says 0 when its plan is not right.
+const HOUSE: u32 = 3
+/// The game said what it hears: from here on that plays.
+const HEAR: u32 = 4
+/// So many frames of the sound, in two channels, are the number of the job above 16 bits.
+const FILL: u32 = 5
+const READY_TO_HEAR: u32 = 6
+
+const MOST_FRAMES: u64 = 4096
+
+/// What the engine says goes to the page.
+layer Told: std.sys.Stdio needs { Page } {
+    fn read_in(mut _into: std.bytes.Bytes) -> u64 { 0 }
+    fn write_out(bytes: [u8]) { Page.say(bytes) }
+    fn write_err_bytes(bytes: [u8]) { Page.say(bytes) }
+    fn eprintln(s: str) { Page.say(std.bytes.of_str(s)) }
+    fn is_tty(_fd: i32) -> bool { false }
+}
+
+@export("lens_run") pub fn run() -> u32 needs { chip.Gl, chip.Memory, Page } {
+    provide { Told } { draw_all() }
+}
+
+// A page gives a program 1 MB for what its functions hold, and `draw_all` never ends. So the large things are made in functions that do, and only their places stay.
+@inline(never) fn a_scene() -> Vec<scene.Scene> { [scene.Scene.new()] }
+@inline(never) fn a_stage() -> Vec<stage.Stage> { [stage.empty()] }
+@inline(never) fn a_hearing() -> Vec<sound.Hearing> { [sound.Hearing.new()] }
+@inline(never) fn clear(mut s: Vec<scene.Scene>) { s[0].clear() }
+@inline(never) fn show(mut c: chip.Chip, mut s: Vec<scene.Scene>, mut st: Vec<stage.Stage>, art: [u8]) needs { chip.Gl } {
+    st[0].close()
+    c.draw(mut s[0], st[0], art)
+}
+@inline(never) fn open(move pack: Vec<u8>) -> chip.Chip needs { chip.Gl, chip.Memory, std.sys.Stdio } { chip.Chip.open(pack, false, 4) }
+@inline(never) fn mixer_of(pack: [u8]) -> sound.Mixer { sound.Mixer.new(sound.Bank.open(chip.part_of(pack, "sounds"), chip.part_of(pack, "sound"))) }
+
+fn draw_all() -> u32 needs { chip.Gl, chip.Memory, Page, std.sys.Stdio } {
+    let pack = std.Vec.filled<u8>(Page.pack_size().to_u64(), 0)
+    Page.pack(mut pack)
+    let art = std.Vec.filled<u8>(Page.art_size().to_u64(), 0)
+    Page.art(mut art)
+    let mixer = mixer_of(pack)
+    let c = open(pack)
+    if !c.works() { return 0 }
+    c.in_time = true
+    let v = stage.vec(0.0, 0.0, 0.0)
+    let (s, st, h) = (a_scene(), a_stage(), a_hearing())
+    let plan = std.Vec.filled<scene.Plan>(1, scene.Plan { faces: 0, wide: 0, deep: 0, step: 1.0, across: 1 })
+    let faces = std.Vec.filled<scene.Face>(scene.FACES, scene.Face { at: v, along: v, up: v, left: 0.0, top: 0.0, wide: 0.0, high: 0.0, surface: 0, cell: 0, light: 0.0, casts: 0 })
+    let points = std.Vec.filled<scene.Point>(scene.POINTS, scene.Point { color: v, x: 0.0, y: 0.0, high: 0.0, open: 0.0 })
+    let made = std.Vec.filled<i16>(MOST_FRAMES * 2, 0)
+    Page.rooms(mut s, std.mem.size_of<scene.Scene>().to_u32(), mut st, std.mem.size_of<stage.Stage>().to_u32(), mut h, std.mem.size_of<sound.Hearing>().to_u32())
+    Page.yard(mut plan, std.mem.size_of<scene.Plan>().to_u32(), mut faces, std.mem.size_of<scene.Face>().to_u32(), scene.FACES.to_u32(), mut points, std.mem.size_of<scene.Point>().to_u32(), scene.POINTS.to_u32())
+    Page.sound(mut made, MOST_FRAMES.to_u32())
+    let said: u32 = 1
+    loop {
+        let job = Page.next(said)
+        said = 0
+        match job & 0xffff {
+            CLEAR => { clear(mut s) }
+            DRAW => {
+                if s[0].house != 0 && s[0].house != c.has_house() { said = 1; continue }
+                show(mut c, mut s, mut st, art)
+                said = s[0].beats() << 8
+            }
+            HOUSE => {
+                let p = plan[0]
+                if p.wide != 0 && p.deep != 0 && p.wide.to_u64() * p.deep.to_u64() <= scene.POINTS { c.build_house(s[0].house, p, faces, points); said = 1 }
+            }
+            READY_TO_HEAR => {
+                let eye = s[0].eye
+                h[0].clear()
+                h[0].ear = sound.Ear { x: eye.spot.x, y: eye.spot.y, z: eye.spot.z, right_x: eye.right.x, right_y: eye.right.y, right_z: eye.right.z, away_x: eye.away.x, away_y: eye.away.y, away_z: eye.away.z }
+            }
+            HEAR => { mixer.hear(h[0]) }
+            FILL => { let frames = std.num.min((job >> 16).to_u64(), MOST_FRAMES); mixer.fill(mut made[0..frames * 2]) }
+            _ => { return 1 }
+        }
+    }
+}

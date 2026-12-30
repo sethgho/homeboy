@@ -1,7 +1,7 @@
 import { z } from "zod";
 import { Air } from "./air";
 import { readCart, type Cart } from "./cart";
-import { Handheld, MENU, SELECT, START, SWITCH } from "./handheld";
+import { type Workshop, Handheld, MENU, SELECT, START, SWITCH } from "./handheld";
 import { MIDDLE, type Sticks } from "./game";
 import { News } from "./news";
 import { Speaker } from "./speaker";
@@ -25,11 +25,17 @@ const air = new Air();
 const speaker = new Speaker();
 const sound = find("#sound", HTMLInputElement);
 sound.addEventListener("input", () => { speaker.on = sound.checked; });
+/** The page asks for these only when somebody plays a game of the graphics chip. A pack stays in the store of the browser as long as it is the same. */
+const workshop: Workshop = {
+  engine: () => bytes("lens.wasm"),
+  pack: (title) => bytes(`packs/${title.toLowerCase().replaceAll(" ", "")}`),
+};
+
 const handhelds = [1, 2].map((number, player) => {
   const box = find(`#handheld-${number}`, HTMLElement);
   const pen = find("canvas", HTMLCanvasElement, box).getContext("2d");
   if (pen === null) throw new Error("no canvas here");
-  const handheld = new Handheld(number, pen, air, speaker);
+  const handheld = new Handheld(number, pen, air, speaker, workshop);
   for (const { name, bit, keys } of BUTTONS) {
     const button = find(`[data-button="${name}"]`, HTMLButtonElement, box);
     const set = (on: boolean): void => {
@@ -80,7 +86,7 @@ readRadio();
 
 async function bytes(path: string): Promise<Uint8Array<ArrayBuffer>> {
   const answer = await fetch(path);
-  if (!answer.ok) throw new Error(`${path}: ${answer.status}`);
+  if (!answer.ok) throw new Error(`${path}: ${answer.status} ${(await answer.text()).slice(0, 200)}`);
   return new Uint8Array(await answer.arrayBuffer());
 }
 
@@ -118,7 +124,7 @@ function tick(now: number): void {
   if (first !== undefined) first.sticks = sticks();
   // The handheld runs at 60 frames in a second, whatever this screen does.
   for (; owed >= STEP; owed -= STEP) {
-    for (const handheld of handhelds) handheld.frame(Math.floor(now), STEP / 1000);
+    for (const handheld of handhelds) handheld.frame(Math.floor(now), STEP / 1000, owed < STEP * 2);
     steps += 1;
   }
   document.body.dataset["steps"] = String(steps);

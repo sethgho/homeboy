@@ -5,6 +5,7 @@ import { Blue } from "./blue";
 import { readCart, titleOf, type Cart } from "./cart";
 import { Game, KEPT, MIDDLE, SAMPLES } from "./game";
 import { Glass, HIGH, WIDE } from "./glass";
+import { Lens } from "./lens";
 import { Program, ShellCalls } from "./program";
 import type { Speaker } from "./speaker";
 
@@ -28,6 +29,8 @@ const FOR_GAMES = 0x7fdff & ~MENU;
 const END = 688;
 
 type Shell = { program: Program<z.infer<typeof ShellCalls>>; state: number; size: number; begun: boolean; stage: number; art: number; samples: number; inbox: number; packet: number; title: number; end: number; gives: number; givesRoom: number };
+/** Where the graphics chip of a game comes from: the engine, and what the workshop made for the game with this title. */
+export type Workshop = { engine: () => Promise<BufferSource>; pack: (title: string) => Promise<Uint8Array> };
 type Playing = { game: Game; slot: number };
 
 export class Handheld implements Ear {
@@ -56,7 +59,7 @@ export class Handheld implements Ear {
   private loading = false;
   private readonly blue = new Blue();
 
-  constructor(readonly number: number, private readonly pen: CanvasRenderingContext2D, private readonly air: Air, private readonly speaker: Speaker) { air.join(this); }
+  constructor(readonly number: number, private readonly pen: CanvasRenderingContext2D, private readonly air: Air, private readonly speaker: Speaker, private readonly workshop: Workshop) { air.join(this); }
 
   get titles(): string[] { return this.shelf.map(titleOf); }
   get playing(): string | undefined { const cart = this.played && this.shelf[this.played.slot]; return cart && titleOf(cart); }
@@ -103,6 +106,7 @@ export class Handheld implements Ear {
     if (old === undefined || played === undefined || titleOf(played) !== titleOf(cart)) return;
     const game = await this.load(cart);
     game.goOnFrom(old.game);
+    old.game.close();
     this.played = { game, slot: old.slot };
   }
 
@@ -111,7 +115,14 @@ export class Handheld implements Ear {
   private async load(cart: Cart): Promise<Game> {
     if (this.glassCode === undefined) throw new Error("no glass");
     const kept = Uint8Array.from({ length: KEPT }, (_, i) => Number(localStorage.getItem(this.kept(cart))?.split(",")[i] ?? 0));
-    return Game.load(cart.code, 1 + Math.floor(Math.random() * 1e9), kept, await Glass.load(this.glassCode));
+    const game = await Game.load(cart.code, 1 + Math.floor(Math.random() * 1e9), kept, await Glass.load(this.glassCode));
+    if (!game.forChip) return game;
+    // Without its chip a game still runs, with its flat things only, and the page says why.
+    try {
+      const [engine, pack] = await Promise.all([this.workshop.engine(), this.workshop.pack(titleOf(cart))]);
+      await game.wear((art, player) => Lens.load(engine, pack, art, player));
+    } catch (error) { this.trouble = `Only the flat things of ${titleOf(cart)} are here: ${error instanceof Error ? error.message : String(error)}`; }
+    return game;
   }
 
   private keep({ game, slot }: Playing): void {
@@ -121,20 +132,22 @@ export class Handheld implements Ear {
   }
 
   /** One picture of the game. A cart that breaks ends, and the menu comes back, as on the handheld. */
-  private oneFrame({ game, slot }: Playing): void {
+  private oneFrame({ game, slot }: Playing, seen: boolean): void {
     try {
       const start = performance.now();
-      game.frame(this.pad & FOR_GAMES, 0, this.sticks);
-      const sound = game.sound();
+      game.frame(this.pad & FOR_GAMES, 0, this.sticks, seen);
+      const both = game.hear();
+      const sound = both ?? game.sound();
       this.costs.push(performance.now() - start);
-      this.pen.drawImage(game.glass.canvas, 0, 0);
-      if (sound !== undefined && !this.quiet) this.speaker.play(this.number, sound);
+      this.pen.drawImage(game.canvas, 0, 0);
+      if (sound !== undefined && !this.quiet) this.speaker.play(this.number, sound, both !== undefined);
       if (++this.count % 60 !== 0) return;
       this.keep({ game, slot });
       this.cost = `${(this.costs.reduce((a, b) => a + b, 0) / this.costs.length).toFixed(2)} ms, at most ${Math.max(...this.costs).toFixed(2)}`;
       this.costs.length = 0;
     } catch (error) {
       this.trouble = `${this.playing ?? "the game"} broke: ${String(error)}`;
+      game.close();
       this.played = undefined;
     }
   }
@@ -151,18 +164,19 @@ export class Handheld implements Ear {
   }
 
   /** The game of this picture, or the last one with READY? in front of it. */
-  private oneTurn(played: Playing, fresh: number, now: number): void {
+  private oneTurn(played: Playing, fresh: number, now: number, seen: boolean): void {
     const went = this.still;
     if ((fresh & START) !== 0) this.still = !this.still; else if ((fresh & GO_ON) !== 0) this.still = false;
     // The press that ends the pause is not one for the game.
-    if (this.still || went) this.pen.drawImage(played.game.glass.canvas, 0, 0); else this.oneFrame(played);
+    if (this.still || went) this.pen.drawImage(played.game.canvas, 0, 0); else this.oneFrame(played, seen);
     if (this.still) this.sign("READY?", 300, "Press A to go on");
     if (now - this.said < 1200 && this.said !== 0) this.sign(this.quiet ? "Sound off" : "Sound on", 24, "The switch on the right side");
   }
 
   hear(packet: Uint8Array<ArrayBuffer>): void { this.heard.push(packet); }
 
-  frame(now: number, seconds: number): void {
+  /** `seen` is false when the next frame comes at once, so that nobody would see this one. */
+  frame(now: number, seconds: number, seen = true): void {
     const shell = this.shell;
     const glass = this.glass;
     if (shell === undefined || glass === undefined) return;
@@ -176,10 +190,10 @@ export class Handheld implements Ear {
     if (this.played !== undefined && (fresh & MENU) !== 0 && rests) {
       shell.program.bytes(shell.title, 16).fill(0).set(new TextEncoder().encode(this.playing ?? ""));
       calls.shell_open(shell.state, now, shell.title, 16);
-      glass.putBehind(this.played.game.glass.picture);
+      glass.putBehind(this.played.game.dots);
     } else if (this.played !== undefined && calls.shell_calls(shell.state, now) === 0 && rests && !this.opensSettings(shell, now, fresh)) {
       // Else there is something to answer, or the panel or the settings are open: the game waits.
-      this.oneTurn(this.played, fresh, now);
+      this.oneTurn(this.played, fresh, now, seen);
       return;
     }
     if (!shell.begun) { calls.shell_begin(shell.state, now, shell.stage); shell.begun = true; }
@@ -196,7 +210,7 @@ export class Handheld implements Ear {
     const slot = (todo >>> 8) & 255;
     if ((todo & 255) === KEEP) calls.shell_look(shell.state, slot, shell.inbox, calls.shell_slot_size(shell.state, slot));
     if ((todo & 255) === KEEP) this.shelf[slot] = readCart(shell.program.bytes(shell.inbox, INBOX).slice(0, calls.shell_slot_size(shell.state, slot) >>> 0));
-    if ((todo & 255) === LEAVE && this.played !== undefined) { this.keep(this.played); this.played = undefined; this.cost = ""; }
+    if ((todo & 255) === LEAVE && this.played !== undefined) { this.keep(this.played); this.played.game.close(); this.played = undefined; this.cost = ""; }
     if ((todo & 255) === PLAY) void this.play(slot);
   }
 

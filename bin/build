@@ -1,22 +1,28 @@
 #!/bin/sh
-# Builds the menu, the glass (which draws a stage) and the carts as WebAssembly for the simulator. With names (`bin/build catch`) it builds only those.
+# Builds the menu, the glass (which draws a stage), the lens (the graphics chip) and the carts as WebAssembly for the simulator. With names (`bin/build catch`) it builds only those.
 # Each cart is built in a folder of its own (bin/own), so builders of other games do not wait and do not break it. The menu and the glass are built here, one at a time, because Blood's store refuses two builds at once.
-# A cart file is the program and then its label: bin/label. A cart with `cart_scene` is for the graphics chip, and the simulator has none.
+# A cart file is the program and then its label: bin/label.
 set -eu
 cd "$(dirname "$0")/.."
 root=$PWD
 export PATH="$HOME/.blood/bin:$PATH" BLOOD_CC="${BLOOD_CC:-clang-19}" BLOOD_WASM_LD="${BLOOD_WASM_LD:-/usr/bin/wasm-ld-19}"
 mkdir -p build/carts build/own
 bin/home
-[ $# -gt 0 ] || set -- shell glass $(ls -d samples/*/ carts/*/ 2> /dev/null | cut -d/ -f2)
+[ $# -gt 0 ] || set -- shell glass lens $(ls -d samples/*/ carts/*/ 2> /dev/null | cut -d/ -f2)
 # Only the glass draws bands, so only it needs eight dots at once. Clang 19 breaks on one function of Blood's library with them.
 wasm() {
   cpu=-mno-simd128; [ "$1" != glass ] || cpu=
-  BLOOD_CPU=$cpu blood build "$1" --target wasm32-unknown-unknown --emit cdylib -o "$root/build/$1.wasm"
+  BLOOD_CPU=$cpu blood build "$1" --target wasm32-unknown-unknown --emit cdylib -o "$root/build/${2:-$1}.wasm"
+}
+# The engine never ends, and a page cannot wait for it. So wasm-opt of Debian's binaryen makes it a program that can sleep in lens_next. The first time this fetches it into .toolchain, and installs nothing.
+sleepy() {
+  tool=.toolchain/usr/bin/wasm-opt
+  [ -x $tool ] || { mkdir -p .toolchain; get=$(mktemp -d); (cd "$get" && apt-get download binaryen > /dev/null); dpkg-deb -x "$get"/binaryen_*.deb .toolchain; rm -r "$get"; }
+  $tool -O2 --enable-bulk-memory --enable-sign-ext --enable-mutable-globals --enable-nontrapping-float-to-int --asyncify --pass-arg=asyncify-imports@env.lens_next --pass-arg=asyncify-ignore-indirect build/lens-awake.wasm -o build/lens.new
+  mv build/lens.new build/lens.wasm
 }
 make() {
-  home=$(bin/where "$1" 2> /dev/null) || { ( flock 9; wasm "$1" ) 9> build/lock; return; }
-  if grep -qs '"cart_scene"' "$home"/*.blood; then echo "$1 is for the graphics chip: bin/deep"; rm -f "build/carts/$1.cart" "build/$1.wasm"; return; fi
+  bin/where "$1" > /dev/null 2>&1 || { ( flock 9; if [ "$1" = lens ]; then wasm lens lens-awake; sleepy; else wasm "$1"; fi ) 9> build/lock; return; }
   (
     flock 9
     own=$(bin/own "$1")
