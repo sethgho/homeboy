@@ -70,6 +70,8 @@ const SPARE: i64 = 3400
 const KEEPS_AT: u32 = 120
 /// The first pictures do not count: the driver still makes its own things.
 const WARM: u32 = 30
+/// At 30 a picture that is in time says nothing about how long the chip took. So one in so many waits for the chip, and the log says when it was done. That picture may be late, because nothing of the next one is made in this time.
+const ASKS_CHIP: u32 = 900
 /// A tap in a film, in steps of the rules: 80 ms.
 const TAP: u64 = 5
 const WORDS: [(str, u32); 15] = [("UP", 1), ("DOWN", 2), ("LEFT", 4), ("RIGHT", 8), ("A", 16), ("B", 32), ("X", 64), ("Y", 128), ("L1", 0x400), ("R1", 0x800), ("L2", 0x1000), ("R2", 0x2000), ("L3", 0x4000), ("R3", 0x8000), ("SELECT", 0x10000)]
@@ -275,10 +277,15 @@ fn play(move pack: Vec<u8>, seconds: u64, name: brick.Name) needs { brick.Kernel
         // The sign of the system for a game that stands still has nothing in front of it.
         if still && (s.stands <= 0.0 || !st.own_sign) { s.many_flecks = 0 }
         p.add_signs(mut st)
+        let told = brick.now_us()
         c.draw(mut s, st, art)
         if start.open { start.did("the first picture") }
         let ready = brick.now_us()
         work += ready - from
+        if pace == scene.THIRTY && !still && shown % ASKS_CHIP == ASKS_CHIP - 1 {
+            chip.finish()
+            say("the chip was done ${ms(brick.now_us() - told)} ms after the first word of the picture${if c.blades() > 0 { ", ${c.blades()} blades" } else { "" }}")
+        }
         if !d.show() { why = "no picture went out"; break }
         let done = brick.now_us()
         if start.open { start.over(c) }

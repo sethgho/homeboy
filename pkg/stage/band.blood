@@ -387,12 +387,36 @@ fn Mark.middle(m: Mark, v: f32) -> (f32, f32) {
     if byte != 0 { px[at] = s.inks[((tones[(byte >> 6).to_u64()] + ((byte & 63) << 4)) & 4095).to_u64()] }
 }
 
+/// As `draw_plain`, for a drawing of size 1.0: one dot of the screen for each dot of the drawing. A flipped one takes the long way.
+@overflow(wrap) fn Stage.draw_one(s: Stage, m: Mark, top: i32, sheet: [u8], mut px: [u32]) -> bool {
+    if m.v.across != 0.0 || m.u.down != 0.0 || m.u.across != 1.0 || m.light.across != 0.0 || m.light.down != 0.0 || m.strength != 256 || m.over { return false }
+    let tone = std.f32.clamp(m.light.base - 0.47 * s.grain + 0.5, 0.0, 15.0).to_i32()
+    if tone != std.f32.clamp(m.light.base + 0.48 * s.grain + 0.5, 0.0, 15.0).to_i32() { return false }
+    let wide = m.wide.to_i32()
+    let start = std.f32.ceil(-(m.u.base + m.half_wide)).to_i32()
+    let (from, to) = (std.num.max(-start, 0), std.num.min(1024 - start, wide))
+    let ink = (m.ink & 255) << 4
+    let tones = [0u32; 4]
+    for i in 0..4 { tones[i] = ink + std.num.max(tone - i.to_i32() * 4, 0).to_u32() }
+    for y in std.num.max(m.top, top)..std.num.min(m.bottom, top + 8) {
+        let v = std.f32.floor(m.v.base + m.v.down * y.to_f32() + m.half_high).to_i32()
+        if v < 0 || v >= m.high.to_i32() { continue }
+        let line = sheet[(v * wide).to_u64()..((v + 1) * wide).to_u64()]
+        let row = (y - top) * 1024 + start
+        for t in from..to {
+            let byte = line[t.to_u64()].to_u32()
+            if byte != 0 { px[(row + t).to_u64()] = s.inks[((tones[(byte >> 6).to_u64()] + ((byte & 63) << 4)) & 4095).to_u64()] }
+        }
+    }
+    true
+}
+
 @overflow(wrap) fn Stage.draw_drawing(s: Stage, m: Mark, top: i32, art: [u8], mut px: [u32]) {
     let from = m.art.to_u64()
     let size = m.wide.to_u64() * m.high.to_u64()
     if from + size > art.len() { return }
     let sheet = art[from..from + size]
-    if s.draw_plain(m, top, sheet, mut px) || s.draw_large(m, top, sheet, mut px) { return }
+    if s.draw_plain(m, top, sheet, mut px) || s.draw_one(m, top, sheet, mut px) || s.draw_large(m, top, sheet, mut px) { return }
     let grain = std.simd.f32x8.splat(s.grain)
     let (wide, high) = (m.wide.to_i32(), m.high.to_i32())
     for y in std.num.max(m.top, top)..std.num.min(m.bottom, top + 8) {

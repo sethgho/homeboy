@@ -274,10 +274,10 @@ test "a glow on glass lights what is behind it" {
 }
 
 /// The same picture the long way: the light of the look changes by nothing that one can see, and so the fast way says no.
-test "a drawing of 3 and of 4 dots is the same on the fast way and on the long one, over each side and both ways round" {
+test "a drawing of 1, 3 and 4 dots is the same on the fast way and on the long one, over each side and both ways round" {
     let art: [u8; 21] = [0, 1, 2, 66, 0, 1, 130, 2, 1, 1, 0, 65, 194, 1, 2, 0, 1, 129, 2, 2, 1]
     let d = Drawing { from: 1, wide: 5, high: 4, frames: 1 }
-    for size in [2.0f32, 3.0, 4.0] {
+    for size in [1.0f32, 2.0, 3.0, 4.0] {
         for flip in [false, true] {
             for side in [0.0f32, 512.0, 1024.0] {
                 for step in -13i32..14 {
@@ -302,7 +302,7 @@ test "a drawing of 3 and of 4 dots is the same on the fast way and on the long o
 test "a large drawing between two dots, and one far over the sides, is at most one dot of the screen from the long way" {
     let art: [u8; 21] = [0, 1, 2, 66, 0, 1, 130, 2, 1, 1, 0, 65, 194, 1, 2, 0, 1, 129, 2, 2, 1]
     let d = Drawing { from: 1, wide: 5, high: 4, frames: 1 }
-    for size in [3.0f32, 4.0] {
+    for size in [1.0f32, 3.0, 4.0] {
         for flip in [false, true] {
             for i in 0u32..60 {
                 let x = -30.0 + i.to_f32() * 18.37
