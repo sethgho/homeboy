@@ -60,10 +60,10 @@ test("art.blood says how large a dot is in the file, so two rows can have one he
   expect(Math.abs(((boxes[0]?.bottom ?? 0) - (boxes[0]?.top ?? 0)) * (scale ?? 0) - 80)).toBeLessThanOrEqual(2 * (scale ?? 0));
 });
 
-test("more art than the compiler takes gets a plain word", () => {
-  const { code, said } = pack(`pin = "feet"\n`, 1200);
+test("more art than a cart may have gets a plain word", () => {
+  const { code, said } = pack(`pin = "feet"\n`, 1700);
   expect(code).toBe(1);
-  expect(said).toContain("4320000 dots, and 4194304 is the most");
+  expect(said).toContain("8670000 dots, and 8388608 is the most");
 });
 
 test("without a pin each pose is in the middle of its box, and there is no line", () => {
