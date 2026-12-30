@@ -11,6 +11,7 @@ pub shareable extern service Egl {
     fn hidden(display: u64, config: u64, @ptr what: [i32]) -> u64 = "eglCreatePbufferSurface";
     fn surface_about(display: u64, surface: u64, what: i32, @ptr mut value: [i32]) -> u32 = "eglQuerySurface";
     fn context(display: u64, config: u64, share: u64, @ptr what: [i32]) -> u64 = "eglCreateContext";
+    fn context_about(display: u64, context: u64, what: i32, @ptr mut value: [i32]) -> u32 = "eglQueryContext";
     fn take(display: u64, draw: u64, read: u64, context: u64) -> u32 = "eglMakeCurrent";
     fn pace(display: u64, beats: i32) -> u32 = "eglSwapInterval";
     fn show(display: u64, surface: u64) -> u32 = "eglSwapBuffers";
@@ -205,8 +206,18 @@ fn smooth_frame(looks: i32, wide: i32, high: i32) -> (u32, u32) needs { Gl } {
 pub fn Driver.is_handheld(d: Driver) -> bool needs { Gl, Memory } { d.context != 0 && text_at(Gl.text(0x1f01)).contains("PowerVR") }
 /// If the driver is there.
 pub fn Driver.works(d: Driver) -> bool { d.context != 0 }
-/// So many beats of the panel for each picture.
-pub fn Driver.pace(d: Driver, beats: i32) needs { Egl } { let _ = Egl.pace(d.display, beats) }
+/// So many beats of the panel for each picture. False when the driver refuses. It may also say yes and take fewer: `most_beats`.
+pub fn Driver.pace(d: Driver, beats: i32) -> bool needs { Egl } { Egl.pace(d.display, beats) != 0 }
+/// How many beats the driver takes at most: EGL_MAX_SWAP_INTERVAL of the way to draw that this context has. -1 when it does not say.
+pub fn Driver.most_beats(d: Driver) -> i32 needs { Egl } {
+    let own = [0i32]
+    let found = [0u64]
+    let many = [0i32]
+    if Egl.context_about(d.display, d.context, 0x3028, mut own) == 0 || Egl.choose(d.display, [0x3028, own[0], 0x3038], mut found, 1, mut many) == 0 || many[0] == 0 { return -1 }
+    let most = [-1i32]
+    let _ = Egl.about(d.display, found[0], 0x303c, mut most)
+    most[0]
+}
 /// Shows the picture, and comes back when the driver can take the next one.
 pub fn Driver.show(d: Driver) -> bool needs { Egl } { Egl.show(d.display, d.surface) != 0 }
 

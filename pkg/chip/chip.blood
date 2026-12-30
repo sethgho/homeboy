@@ -628,6 +628,8 @@ pub fn Ahead.keep(mut a: Ahead) needs { Gl } {
 pub fn Ahead.end(a: Ahead) needs { Gl } { for one in a.ends { if one != 0 { Gl.drop_fence(one) } } }
 /// Waits until the chip is done.
 pub fn finish() needs { Gl } { Gl.finish() }
+/// The chip begins with all that it was told, and nobody waits for it.
+pub fn go_on() needs { Gl } { Gl.flush() }
 pub fn error() -> u32 needs { Gl } { Gl.error() }
 
 /// The picture that the chip drew, line by line from the top, with red first.

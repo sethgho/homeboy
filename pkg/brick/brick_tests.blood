@@ -493,3 +493,43 @@ test "the lights go through seven colors and begin again" {
     for i in 0u32..7 { seen = seen | (1u32 << lamp_of(i * TURN)) }
     assert seen == 0x7f
 }
+
+test "a picture of two beats goes out on each second beat of the screen" {
+    let t = Turns { at: 0, file: -1, strange: 0 }
+    // The first one goes at once.
+    assert t.is_late(2, 5000000) && t.beat_before(5000000) == 5000000
+    t.at = 5000000
+    let next = 5000000 + 2 * BEAT
+    assert !t.is_late(2, 5009000) && !t.is_late(2, next - JUST) && t.is_late(2, next + 1)
+    // The beat of the screen came a little later than ours, and it is the right one.
+    assert t.came(next, next + 40, true) == 0 && t.at == next + 40 && t.strange == 0
+}
+
+test "a late picture does not move the beat, and the next one is not too soon" {
+    let t = Turns { at: 1000000, file: -1, strange: 0 }
+    // Just before its beat, just after it, and half a beat after it.
+    assert t.beat_before(1000000 + 2 * BEAT - 1000) == 1000000 + 2 * BEAT
+    assert t.beat_before(1000000 + 2 * BEAT + 1000) == 1000000 + 2 * BEAT
+    assert t.beat_before(1000000 + 2 * BEAT + BEAT / 2) == 1000000 + 2 * BEAT
+    assert t.beat_before(1000000 + 9 * BEAT + 5) == 1000000 + 9 * BEAT
+}
+
+test "a screen that does not wait is no beat, and our clock has to do" {
+    let t = Turns { at: 1000000, file: -1, strange: 0 }
+    let now = 1000000i64
+    for _ in 0..8 {
+        let next = t.at + 2 * BEAT
+        now = next - BEAT / 2 + 3
+        now += t.came(next, now, true)
+    }
+    let from = now
+    for _ in 0..30 {
+        let next = t.at + 2 * BEAT
+        now = next - BEAT / 2 + 3
+        now += t.came(next, now, true)
+    }
+    assert t.strange >= GIVE_UP && now - from == 60 * BEAT
+    // One that gives an error is none from the first time on.
+    t = Turns { at: 1000000, file: -1, strange: 0 }
+    assert t.came(1000000 + 2 * BEAT, 1000000 + BEAT, false) == BEAT && t.at == 1000000 + 2 * BEAT
+}

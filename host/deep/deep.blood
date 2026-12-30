@@ -213,10 +213,12 @@ fn play(move pack: Vec<u8>, seconds: u64, name: brick.Name) needs { brick.Kernel
     Cart.scene(game, mut s)
     broken = faulty() || broken
     let pace = s.beats()
-    d.pace(pace.to_i32())
+    // The driver takes the next beat, and at 30 we wait for the second one ourselves.
+    let turns = brick.Turns.new()
+    say("the driver takes 1 beat: ${d.pace(1)}, at most ${d.most_beats()}. The screen ${if turns.hears() { "says" } else { "does not say" }} its beat")
     start.did("the game")
     p.begin()
-    let (all, late, count, new, shown) = (0u32, 0u32, 0u32, 0u32, 0u32)
+    let (all, late, soon, count, new, shown) = (0u32, 0u32, 0u32, 0u32, 0u32, 0u32)
     // For `cart_hear`: the news of all steps of this picture.
     let heard: u32 = 0
     let end = brick.now_us() + seconds.to_i64() * 1000000
@@ -229,7 +231,7 @@ fn play(move pack: Vec<u8>, seconds: u64, name: brick.Name) needs { brick.Kernel
         if seconds > 0 && from > end { why = "the time was over"; break }
         // Under the menu, the menu itself hears MENU and stops us.
         if held & brick.MENU != 0 && seconds > 0 { break }
-        if p.calls.rested { new = 0 }
+        if p.calls.rested { new = 0; turns.forget() }
         let still = p.stands_still()
         if !still {
             let at = p.pad.leans()
@@ -250,7 +252,6 @@ fn play(move pack: Vec<u8>, seconds: u64, name: brick.Name) needs { brick.Kernel
         broken = faulty() || broken
         if s.beats() != pace {
             pace = s.beats()
-            d.pace(pace.to_i32())
             new = 0
             say("now ${60 / pace} pictures in a second")
         }
@@ -296,6 +297,11 @@ fn play(move pack: Vec<u8>, seconds: u64, name: brick.Name) needs { brick.Kernel
             chip.finish()
             say("the chip was done ${ms(brick.now_us() - told)} ms after the first word of the picture${if c.blades() > 0 { ", ${c.blades()} blades" } else { "" }}")
         }
+        if pace > 1 {
+            // The chip works while we wait. So a light picture and a heavy one are both ready when their turn comes.
+            chip.go_on()
+            turns.wait(pace.to_i64(), p.is_dark())
+        }
         if !d.show() { why = "no picture went out"; break }
         let done = brick.now_us()
         if start.open { start.over(c) }
@@ -311,6 +317,7 @@ fn play(move pack: Vec<u8>, seconds: u64, name: brick.Name) needs { brick.Kernel
             all += 1
             worst = std.num.max(worst, took)
             if took > pace.to_i64() * brick.BEAT + SPARE { late += 1 }
+            if took < pace.to_i64() * brick.BEAT - SPARE { soon += 1 }
         }
         if done - second >= 1000000 {
             say("$count pictures in ${ms(done - second)} ms, the longest ${ms(most)}, ${ms(work / count.to_i64())} for the rules and to tell the chip")
@@ -318,13 +325,14 @@ fn play(move pack: Vec<u8>, seconds: u64, name: brick.Name) needs { brick.Kernel
         }
     }
     start.keep(mut c, true)
+    turns.close()
     d.close()
     if !broken {
         Cart.keep(game, mut kept)
         if !faulty() { p.keep(kept, true) }
         if store.is_there() { let _ = store.from(game, true) }
     } else if store.loaded && shown < KEEPS_AT { let _ = brick.write_file(store.sign(), std.bytes.of_str("broke\n"), 0o644) }
-    say("it ended by: $why. $all pictures, $late late, the longest ${ms(worst)}, ${s.lost} things did not fit, ${c.unknown()} not in the pack, ${p.speaker.gaps} gaps in the sound${if hears { ", ${ears.told()}" } else { "" }}")
+    say("it ended by: $why. $all pictures, $late late, $soon too soon, the longest ${ms(worst)}, ${s.lost} things did not fit, ${c.unknown()} not in the pack, ${p.speaker.gaps} gaps in the sound${if hears { ", ${ears.told()}" } else { "" }}")
     p.close()
 }
 
