@@ -113,10 +113,34 @@ export class Handheld implements Ear {
 
   private kept(cart: Cart): string { return `kept-${this.number}-${titleOf(cart)}`; }
 
+  /** As on the handheld, at least five seconds lie between two times that a game asks for. */
+  private storeDue = false;
+  private storedAt = 0;
+  /** The store of a game has a letter for each byte. */
+  private stored(cart: Cart): Uint8Array { return Uint8Array.from(localStorage.getItem(`${this.kept(cart)}-store`) ?? "", (letter) => letter.charCodeAt(0)); }
+
+  /** The page keeps the store when the handheld does: at a pause, at the end, and when the game asks. */
+  private store({ game, slot }: Playing): void {
+    const cart = this.shelf[slot];
+    if (cart === undefined) return;
+    this.storeDue = false;
+    this.storedAt = performance.now();
+    // A cart can break here, and a browser has room for some megabytes only.
+    try {
+      const store = game.store();
+      if (store === undefined) return;
+      const name = `${this.kept(cart)}-store`;
+      if (game.declined) { localStorage.setItem(`${name}-old`, localStorage.getItem(name) ?? ""); game.declined = false; }
+      let letters = "";
+      for (let at = 0; at < store.length; at += 8192) letters += String.fromCharCode(...store.subarray(at, at + 8192));
+      localStorage.setItem(name, letters);
+    } catch (error) { this.trouble = `${titleOf(cart)} could not keep its store: ${String(error)}`; }
+  }
+
   private async load(cart: Cart): Promise<Game> {
     if (this.glassCode === undefined) throw new Error("no glass");
     const kept = Uint8Array.from({ length: KEPT }, (_, i) => Number(localStorage.getItem(this.kept(cart))?.split(",")[i] ?? 0));
-    const game = await Game.load(cart.code, 1 + Math.floor(Math.random() * 1e9), kept, await Glass.load(this.glassCode));
+    const game = await Game.load(cart.code, 1 + Math.floor(Math.random() * 1e9), kept, await Glass.load(this.glassCode), undefined, this.stored(cart));
     if (!game.forChip) return game;
     // Without its chip a game still runs, with its flat things only, and the page says why.
     try {
@@ -129,7 +153,7 @@ export class Handheld implements Ear {
   private keep({ game, slot }: Playing): void {
     const cart = this.shelf[slot];
     const kept = game.keep();
-    if (cart !== undefined && kept !== undefined) localStorage.setItem(this.kept(cart), kept.join(","));
+    if (cart !== undefined && kept !== undefined) try { localStorage.setItem(this.kept(cart), kept.join(",")); } catch (error) { this.trouble = `This page has no room for what ${titleOf(cart)} keeps: ${String(error)}`; }
   }
 
   /** One picture of the game. A cart that breaks ends, and the menu comes back, as on the handheld. */
@@ -141,6 +165,8 @@ export class Handheld implements Ear {
       const sound = both ?? game.sound();
       this.costs.push(performance.now() - start);
       this.pen.drawImage(game.canvas, 0, 0);
+      if (game.wantsToStore()) this.storeDue = true;
+      if (this.storeDue && start - this.storedAt >= 5000) this.store({ game, slot });
       if (sound !== undefined && !this.quiet) this.speaker.play(this.number, sound, both !== undefined);
       if (++this.count % 60 !== 0) return;
       this.keep({ game, slot });
@@ -177,7 +203,7 @@ export class Handheld implements Ear {
   private oneTurn(played: Playing, fresh: number, now: number, seen: boolean): void {
     const went = this.still;
     if ((fresh & START) !== 0) this.still = !this.still; else if ((fresh & GO_ON) !== 0) this.still = false;
-    if (this.still && !went) this.stillFrom = now;
+    if (this.still && !went) { this.stillFrom = now; this.store(played); }
     // The press that ends the pause is not one for the game.
     if (this.still) this.oneStill(played, now, seen); else if (went) this.pen.drawImage(played.game.canvas, 0, 0); else this.oneFrame(played, seen);
     if (now - this.said < 1200 && this.said !== 0) this.sign(this.quiet ? "Sound off" : "Sound on", 24, "The switch on the right side");
@@ -221,7 +247,7 @@ export class Handheld implements Ear {
     const slot = (todo >>> 8) & 255;
     if ((todo & 255) === KEEP) calls.shell_look(shell.state, slot, shell.inbox, calls.shell_slot_size(shell.state, slot));
     if ((todo & 255) === KEEP) this.shelf[slot] = readCart(shell.program.bytes(shell.inbox, INBOX).slice(0, calls.shell_slot_size(shell.state, slot) >>> 0));
-    if ((todo & 255) === LEAVE && this.played !== undefined) { this.keep(this.played); this.played.game.close(); this.played = undefined; this.cost = ""; }
+    if ((todo & 255) === LEAVE && this.played !== undefined) { this.keep(this.played); this.store(this.played); this.played.game.close(); this.played = undefined; this.cost = ""; }
     if ((todo & 255) === PLAY) void this.play(slot);
   }
 

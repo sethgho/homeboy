@@ -16,6 +16,7 @@ export const CartCalls = PairCalls.partial().extend({
   cart_art_size: Call.optional(), cart_art: Call.optional(), cart_begin: Call.optional(), cart_sticks: Call.optional(), cart_aims: Call.optional(), cart_mix: Call.optional(), cart_step: Call.optional(),
   cart_scene: Call.optional(), cart_view: Call.optional(), cart_build: Call.optional(), cart_field: Call.optional(), cart_hear: Call.optional(),
   cart_sound: Call.optional(), cart_load: Call.optional(), cart_keep: Call.optional(),
+  cart_store_size: Call.optional(), cart_store_load: Call.optional(), cart_store_keep: Call.optional(), cart_store_now: Call.optional(),
 });
 
 /** The calls of a game for two, or nothing when the cart is another kind. */

@@ -153,6 +153,7 @@ fn play_two(move pack: Vec<u8>, seconds: u64, name: brick.Name) needs { brick.Ke
         st.stands = s.stands
         // As in host/duo: a fault in the words ends no game.
         Cart.look(game, order.seat, mut st)
+        if still && (s.stands <= 0.0 || !st.own_sign) { s.many_flecks = 0 }
         if two {
             let mood = both.mood(now)
             if pair.words(mood, order.seat) is .Some(words) { house.bubble_of(mut st, 300.0, words) }

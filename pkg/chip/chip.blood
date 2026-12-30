@@ -54,7 +54,7 @@ pub struct Chip {
     /// How many dots of the sheet the last picture painted: a line of 1024 takes about 0.17 ms on the handheld.
     pub sheet_dots: u64,
     /// What the workshop says about each surface, and what a pack for a house has more.
-    needs: Vec<u32>, grips: Vec<Grip>, jaws: Vec<Jaw>, rooms: Rooms, house: House, day: Day,
+    needs: Vec<u32>, grips: Vec<Grip>, jaws: Vec<Jaw>, rooms: Rooms, house: House, day: Day, flecks: Flecks,
     pub made: Made,
     /// Where the picture goes. 0 is the surface of the driver.
     canvas: u32,
@@ -152,7 +152,7 @@ pub fn Chip.open(move bytes: Vec<u8>, own: bool, looks: i32) -> Chip needs { Gl,
 /// The same, with the programs that the driver made before. Later `made` of the chip says what there is to keep.
 pub fn Chip.open_with(move bytes: Vec<u8>, own: bool, looks: i32, move made: Made) -> Chip needs { Gl, Memory, std.sys.Stdio } {
     let p = Pack { bytes }
-    let c = Chip { draws: [], kits: [], clips: [], pictures: [], light: 0, side: 0, dust: 0, world: 0, dark: 0, dark_frame: 0, tiny: 0, grid: [], grid_many: [0; 3], grid_at: [0.0; 6], lights: [Light { solid: [NO_SKILL; 8] }; 2], cast: [NO_SKILL; 2], halo: NO_SKILL, sheets: NO_SHEETS, in_time: false, sheet_later: false, sheet_dots: 0, needs: [], grips: [], jaws: [], made, day: no_day(), inks: -1, rooms: Rooms { all: [NO_SKILL; 18], shows: [NO_SKILL; 2], puffs: NO_SKILL }, house: NO_HOUSE, small: 0, small_picture: 0, enlarge: NO_SKILL, flashes: scene.new_flashes(), canvas: 0, flat_canvas: 0, unknown: 0, works: false }
+    let c = Chip { draws: [], kits: [], clips: [], pictures: [], light: 0, side: 0, dust: 0, world: 0, dark: 0, dark_frame: 0, tiny: 0, grid: [], grid_many: [0; 3], grid_at: [0.0; 6], lights: [Light { solid: [NO_SKILL; 8] }; 2], cast: [NO_SKILL; 2], halo: NO_SKILL, sheets: NO_SHEETS, in_time: false, sheet_later: false, sheet_dots: 0, needs: [], grips: [], jaws: [], made, day: no_day(), flecks: no_flecks(), inks: -1, rooms: Rooms { all: [NO_SKILL; 18], shows: [NO_SKILL; 2], puffs: NO_SKILL }, house: NO_HOUSE, small: 0, small_picture: 0, enlarge: NO_SKILL, flashes: scene.new_flashes(), canvas: 0, flat_canvas: 0, unknown: 0, works: false }
     if !p.whole() { say("the pack is not whole"); return c }
     let b = p.bytes.view_of()
     let sets = p.part("sets")
@@ -505,7 +505,7 @@ pub fn Chip.draw(mut c: Chip, mut s: scene.Scene, st: stage.Stage, art: [u8]) ne
     Gl.on(0x0b71)
     Gl.on(0x0b44)
     // A field has a day and a night, and neither may stop the game when it comes. So both are made with the first picture.
-    if own && !c.day.bright && (s.sun.on || s.field.number != 0) { c.make_sun() }
+    if own && !c.day.bright && (s.sun.on || s.field.number != 0) { c.make_sun(); c.make_flecks() }
     if own && s.sun.on { c.rest(s, m.rest) }
     c.shadow(s, m)
     let small = own && c.small != 0
@@ -560,6 +560,7 @@ pub fn Chip.draw(mut c: Chip, mut s: scene.Scene, st: stage.Stage, art: [u8]) ne
     if s.bars > 0 { Gl.off(0x0c11) }
     c.sheet_dots = c.sheets.draw(st, art, !c.in_time, c.in_time && c.sheet_later)
     c.sheet_later = false
+    c.draw_flecks(s, st)
     // Nobody needs the depth any more, so the chip does not write it into memory.
     Gl.forget(0x8d40, 1, [if c.canvas == 0 { 0x1801 } else { 0x8d00 }])
 }

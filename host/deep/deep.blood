@@ -5,7 +5,7 @@
 ///         A   LEFT:500   LEFT+A:300   wait:500   sticks:80,0,-30,0   dice:7
 ///         shot:FILE     the picture, as PPM
 ///         pause         the game stands still, and goes on the next time. Its rules wait, but `wait:500` is time for its sign
-///         kept          the game keeps its numbers, and a new one that loads them must keep the same. The film goes on with the old one
+///         kept          the game keeps its numbers and its store, and a new one that loads them must keep the same. The film goes on with the old one
 ///         time:60       draws 60 pictures and says how long the chip needs for one, and how long the longest of them took
 ///         try:1,20,30,0 four numbers for `cart_try` of the cart, which puts somebody somewhere to look at it. Only a film calls it
 ///         made:FILE     only as the first step: takes the programs of the chip out of FILE, says how long the start took, and writes FILE when some are new
@@ -27,6 +27,11 @@ shareable extern service Cart {
     fn sound(@ptr mut game: [u64], mut out: [i16]) = "cart_sound";
     fn load(@ptr mut game: [u64], kept: [u8]) = "cart_load";
     fn keep(@ptr game: [u64], mut kept: [u8]) = "cart_keep";
+    /// More room than those 64 bytes: store.blood. `store_now` gives another number when the card shall have it.
+    fn store_size() -> u32 = "cart_store_size";
+    fn store_load(@ptr mut game: [u64], store: [u8]) -> u32 = "cart_store_load";
+    fn store_keep(@ptr game: [u64], mut store: [u8]) = "cart_store_keep";
+    fn store_now(@ptr game: [u64]) -> u32 = "cart_store_now";
     fn scene(@ptr game: [u64], mut s: scene.Scene) = "cart_scene";
     /// A house that the game makes itself: scene.Scene.house.
     fn build(@ptr game: [u64], mut plan: scene.Plan, mut faces: [scene.Face], mut points: [scene.Point]) = "cart_build";
@@ -118,6 +123,48 @@ fn Yard.keep_up(mut y: Yard, mut game: Vec<u64>, s: scene.Scene, mut c: chip.Chi
     true
 }
 
+/// The game gets what the card has. A store that it does not take stays under another name, and a version that comes back finds its own there.
+/// When the game breaks on its store, now or soon after the last start, it plays without one, and the card keeps what it has.
+fn Store.into(mut s: Store, mut game: Vec<u64>, kept: [u8]) -> bool needs { brick.Kernel, Cart, std.sys.Stdio } {
+    if !s.is_there() { return true }
+    if brick.size_at(s.sign()) >= 0 {
+        brick.remove(s.sign())
+        say("the game broke with its store the last time, so now it plays without it")
+        s.file = brick.Name.new()
+        return true
+    }
+    let old = s.read()
+    for turn in 0..2 {
+        if old.is_empty() { break }
+        let took = Cart.store_load(mut game, old.view_of()[0..old.len() - STORE_END])
+        if faulty() {
+            say("the game cannot read its store")
+            s.file = brick.Name.new()
+            for i in 0..game.len() { game[i] = 0 }
+            Cart.start(mut game, brick.now_ms() | 1)
+            Cart.load(mut game, kept)
+            return !faulty()
+        }
+        s.loaded = took != 0
+        if s.loaded { break }
+        s.aside = true
+        if turn == 0 { say("the game does not take this store"); old = whole_store(s.old()) }
+    }
+    s.number = Cart.store_now(game)
+    !faulty()
+}
+
+/// The card gets what the game has. False when the cart has a fault.
+fn Store.from(mut s: Store, game: Vec<u64>, ends: bool) -> bool needs { brick.Kernel, Cart, std.sys.Stdio } {
+    let from = brick.now_us()
+    let bytes = s.room()
+    Cart.store_keep(game, mut bytes[0..s.size])
+    if faulty() { return false }
+    s.keep(bytes, brick.now_ms(), ends)
+    say("the store: ${s.size} bytes in ${ms(brick.now_us() - from)} ms")
+    true
+}
+
 /// On the panel. The rules make 60 steps a second at both paces, so a game goes as fast at 30 as at 60.
 fn play(move pack: Vec<u8>, seconds: u64, name: brick.Name) needs { brick.Kernel, chip.Egl, chip.Gl, chip.Memory, Cart, std.sys.Env, std.sys.Stdio } {
     let start = Start.new(name)
@@ -147,6 +194,8 @@ fn play(move pack: Vec<u8>, seconds: u64, name: brick.Name) needs { brick.Kernel
     let kept = p.load()
     Cart.load(mut game, kept)
     broken = faulty() || broken
+    let store = Store.new(name, Cart.store_size())
+    if !broken { broken = !store.into(mut game, kept) }
     Cart.begin(mut game, mut st)
     broken = faulty() || broken
     Cart.scene(game, mut s)
@@ -217,6 +266,14 @@ fn play(move pack: Vec<u8>, seconds: u64, name: brick.Name) needs { brick.Kernel
             if faulty() { broken = true; why = "a fault"; break }
             p.keep(kept, false)
         }
+        if store.is_there() {
+            let number = Cart.store_now(game)
+            broken = faulty()
+            if !broken && store.wants(number, still, brick.now_ms()) { broken = !store.from(game, false) }
+            if broken { why = "a fault"; break }
+        }
+        // The sign of the system for a game that stands still has nothing in front of it.
+        if still && (s.stands <= 0.0 || !st.own_sign) { s.many_flecks = 0 }
         p.add_signs(mut st)
         c.draw(mut s, st, art)
         if start.open { start.did("the first picture") }
@@ -248,7 +305,8 @@ fn play(move pack: Vec<u8>, seconds: u64, name: brick.Name) needs { brick.Kernel
     if !broken {
         Cart.keep(game, mut kept)
         if !faulty() { p.keep(kept, true) }
-    }
+        if store.is_there() { let _ = store.from(game, true) }
+    } else if store.loaded && shown < KEEPS_AT { let _ = brick.write_file(store.sign(), std.bytes.of_str("broke\n"), 0o644) }
     say("it ended by: $why. $all pictures, $late late, the longest ${ms(worst)}, ${s.lost} things did not fit, ${c.unknown()} not in the pack, ${p.speaker.gaps} gaps in the sound${if hears { ", ${ears.told()}" } else { "" }}")
     p.close()
 }
@@ -378,6 +436,19 @@ fn film(move pack: Vec<u8>, a: [str]) needs { chip.Egl, chip.Gl, chip.Memory, Ca
                 Cart.keep(again, mut two)
                 if faulty() { return }
                 for k in 0..64 { if one[k] != two[k] { return say("the game cannot load what it kept: byte $k") } }
+                let size = Cart.store_size()
+                if size > MOST_STORE { return say("the store of the game is too large: $size, and $MOST_STORE fit") }
+                if size > 0 {
+                    let (first, second) = (std.Vec.filled<u8>(size.to_u64(), 0), std.Vec.filled<u8>(size.to_u64(), 0))
+                    let from = brick.now_us()
+                    Cart.store_keep(game, mut first)
+                    let took = brick.now_us() - from
+                    if Cart.store_load(mut again, first) == 0 { return say("the game does not take its own store") }
+                    Cart.store_keep(again, mut second)
+                    if faulty() { return }
+                    for k in 0..size.to_u64() { if first[k] != second[k] { return say("the game cannot load its store: byte $k") } }
+                    say("a store of $size bytes: ${ms(took)} ms to make it")
+                }
             }
             "listen" => { listen_to = rest.clone() }
             "made" => {}

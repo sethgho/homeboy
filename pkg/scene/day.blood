@@ -40,12 +40,32 @@ pub const GLOW: u32 = 3
 /// One of the many small things that fly about: cut grass, petals, seeds, sparks. It is solid, so it costs far less than a puff. `way` goes from its middle to its end, and `turn` is how far it turned round that. `wide` is half of its width. `color` is light, as that of a blade.
 @repr(C) @derive(Copy) pub struct Bit { pub at: stage.Vec3, pub way: stage.Vec3, pub wide: f32, pub turn: f32, pub color: stage.Vec3, pub shape: u32 }
 
+/// As many small things may be in front of the flat things.
+pub const FLECKS: u64 = 64
+/// A small thing in front of all that `cart_show` has, as cut grass that flies into a counter. It is in dots of the panel, from the left and from the top. `way_x` and `way_y` go from its middle to its end, and `wide` is half of its width. `shape` is as in `Bit`, and a GLOW is soft light that hides nothing. `color` is as the screen shows it, up to 1, and `cover` how much one sees of it, up to 1.
+@repr(C) @derive(Copy) pub struct Fleck { pub x: f32, pub y: f32, pub way_x: f32, pub way_y: f32, pub wide: f32, pub color: stage.Vec3, pub cover: f32, pub shape: u32 }
+
 pub const NO_SUN: Sun = Sun { on: false, to: NOWHERE, color: NOWHERE, near: NOWHERE, near_wide: 12.0, place: NOWHERE, place_wide: 0.0, still: 0, edge: 0.0 }
 pub const NO_SKY: Sky = Sky { on: false, low: NOWHERE, top: NOWHERE, glow: NOWHERE, glows: 0.0, disc: 0.0, bands: 0.0 }
 pub const NO_INKS: Inks = Inks { much: 0.0, dark: NOWHERE, middle: NOWHERE, light: NOWHERE, dots: 0.0 }
 pub const NO_KIND: Kind = Kind { root: NOWHERE, tip: NOWHERE, bloom: NOWHERE, blooms: 0.0, glows: 0.0 }
 pub const NO_FIELD: Field = Field { number: 0, wide: 0, deep: 0, step: 0.125, corner: NOWHERE, tall: 0.3, kinds: [NO_KIND; 8], wind: NOWHERE, time: 0.0, gust: NOWHERE, gust_wide: 6.0, gust_much: 0.0, thick: 1.0, blade: 0.016, through: 0.5 }
 const NO_BIT: Bit = Bit { at: NOWHERE, way: NOWHERE, wide: 0.0, turn: 0.0, color: NOWHERE, shape: 0 }
+const NO_FLECK: Fleck = Fleck { x: 0.0, y: 0.0, way_x: 0.0, way_y: 0.0, wide: 0.0, color: NOWHERE, cover: 0.0, shape: 0 }
+
+pub fn Scene.put_fleck(mut s: Scene, fleck: Fleck) {
+    if s.many_flecks.to_u64() == FLECKS { s.lost = s.lost + 1; return }
+    s.flecks[s.many_flecks.to_u64()] = fleck
+    s.many_flecks = s.many_flecks + 1
+}
+
+/// Where a place in the world is on the panel, in dots, and how many dots a metre has there. That number is 0 for what is behind the eye. Say `eye` and `zoom` first.
+pub fn Scene.spot(s: Scene, at: stage.Vec3) -> (f32, f32, f32) {
+    let e = s.eye.into(at)
+    if !(e.z > 0.05) { return (0.0, 0.0, 0.0) }
+    let size = 384.0 / (s.zoom * e.z)
+    (512.0 + e.x * size, 384.0 + e.y * size, size)
+}
 
 pub fn Scene.put_bit(mut s: Scene, bit: Bit) {
     if s.many_bits.to_u64() == BITS { s.lost = s.lost + 1; return }
@@ -101,6 +121,7 @@ fn share(x: f32) -> f32 { if x > 0.0 { std.f32.min(x, 1.0) } else { 0.0 } }
 /// The part of `Scene.close` for all of this.
 fn Scene.close_day(mut s: Scene) {
     s.many_bits = std.num.min(s.many_bits, BITS.to_u32())
+    s.many_flecks = std.num.min(s.many_flecks, FLECKS.to_u32())
     if s.sun.on {
         s.lamp.on = false
         if !(s.sun.to.dot(s.sun.to) > 0.0001) { s.sun.to = stage.vec(0.0, 1.0, 0.0) }

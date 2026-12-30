@@ -30,5 +30,7 @@ for (const name of readdirSync(folder).filter((file) => file.endsWith(".cart")))
     expect(pictures.size).toBeGreaterThan(game.forChip ? 0 : 5);
     const kept = game.keep();
     if (kept !== undefined) expect((await Game.load(cart.code, 1, kept, await Glass.load(glassCode))).keep()).toEqual(kept);
+    const store = game.store();
+    if (store !== undefined) expect((await Game.load(cart.code, 1, kept ?? new Uint8Array(KEPT), await Glass.load(glassCode), undefined, store)).store()).toEqual(store);
   });
 }

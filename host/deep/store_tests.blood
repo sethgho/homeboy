@@ -1,0 +1,79 @@
+namespace deep
+
+fn read_again(name: brick.Name) -> Vec<u8> needs { brick.Kernel } { let s = Store.new(name, 1003); s.read() }
+fn filled(s: Store, b: u8) -> Vec<u8> { let out = s.room(); for i in 0..s.size { out[i] = b }; out }
+
+test "a store comes back whole, and a file that is damaged is none" {
+    let name = a_name("/tmp/homeboy-store-test")
+    let file = a_name("/tmp/homeboy-store-test.store")
+    let part = a_name("/tmp/homeboy-store-test.store.part")
+    provide { brick.Kernel } {
+        brick.remove(file)
+        brick.remove(part)
+        let s = Store.new(name, 1003)
+        assert s.read().is_empty()
+        s.keep(filled(s, 7), 1, true)
+        assert !s.writer.failed && brick.size_at(file) == 1019
+        // A newer game has another size, and gets what the older one kept.
+        let next = Store.new(name, 2000)
+        let old = next.read()
+        assert old.len() == 1019 && old[0] == 7 && old[1002] == 7
+        // The power went before the new file had its name.
+        assert brick.move_file(file, part)
+        assert read_again(name).len() == 1019
+        old[500] = 8
+        assert brick.write_file(file, old, 0o600)
+        brick.remove(part)
+        assert read_again(name).is_empty()
+        brick.remove(file)
+    }
+}
+
+test "the card gets a store at a pause and when the game says so, and not too often" {
+    let name = a_name("/tmp/homeboy-store-test2")
+    let file = a_name("/tmp/homeboy-store-test2.store")
+    provide { brick.Kernel } {
+        brick.remove(file)
+        let s = Store.new(name, 64)
+        assert !s.wants(0, false, 100)
+        assert s.wants(0, true, 200)
+        s.keep(filled(s, 1), 200, true)
+        assert !s.wants(0, true, 9000) && !s.wants(0, false, 9100)
+        assert s.wants(1, false, 9200)
+        s.keep(filled(s, 2), 9200, true)
+        // The next one waits, but it is not lost.
+        assert !s.wants(2, false, 9300) && !s.wants(2, false, 14000) && s.wants(2, false, 14200)
+        s.keep(filled(s, 2), 14200, true)
+        assert s.last == 9200
+        brick.remove(file)
+    }
+}
+
+test "a store that a version did not take gets another name, and a failed write comes again" {
+    let name = a_name("/tmp/homeboy-store-test3")
+    provide { brick.Kernel } {
+        let s = Store.new(name, 64)
+        brick.remove(s.old())
+        s.keep(filled(s, 1), 1, true)
+        let next = Store.new(name, 80)
+        assert !next.read().is_empty()
+        next.aside = true
+        next.keep(filled(next, 2), 9000, true)
+        assert whole_store(next.old())[63] == 1 && whole_store(next.file)[79] == 2
+        // Only the first write does that.
+        next.keep(filled(next, 3), 18000, true)
+        assert whole_store(next.old())[63] == 1 && whole_store(next.file)[79] == 3
+        brick.remove(next.file)
+        brick.remove(next.old())
+        let lost = Store.new(a_name("/tmp/homeboy-no-such-folder/x"), 64)
+        lost.keep(filled(lost, 1), 1000, true)
+        assert lost.writer.failed && !lost.wants(0, false, 7000) && lost.wants(0, false, 61000)
+    }
+}
+
+test "a game with no file and a game that wants too much have no store" {
+    provide { brick.Kernel } {
+        let (none, large) = (Store.new(a_name(""), 64), Store.new(a_name("/tmp/x"), MOST_STORE + 1))
+        assert !none.is_there() && !large.is_there() && !none.wants(3, true, 1)
+    }
+}
