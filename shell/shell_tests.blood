@@ -941,3 +941,16 @@ test "the page What is new has the newest line first, knows which came with this
     s.tell_news(many[0..24], 12)
     assert s.news.lines[0][0] == 108 && s.news.lines[9][0] == 99 && s.news.fresh == 0
 }
+
+test "after the last color of the lights comes the choice of all of them, and then the first one" {
+    let s = blank(1)
+    s.desk.room = Room.Settings
+    s.desk.row = COLOR_ROW
+    s.desk.facts.color = ALL_COLORS - 1
+    let _ = s.step(0, 0)
+    assert s.step(16, pixels.RIGHT) == COLOR | (ALL_COLORS << 8)
+    let _ = s.step(32, 0)
+    assert s.step(48, pixels.RIGHT) == COLOR
+    let _ = s.step(64, 0)
+    assert s.step(80, pixels.LEFT) == COLOR | (ALL_COLORS << 8)
+}

@@ -39,6 +39,8 @@ struct Menu {
     behind: Vec<u32>,
     /// The colored lights are set again after a sleep and after a game, because the stock key program has a use for them too.
     lamps_at: u32,
+    /// The turn that the lights are in, when their colors change: brick.turn_lamps.
+    lamps_turn: u32,
     /// Since when the switch at the side stands where it stands, and when we looked.
     switched: i32, switched_at: u32, switch_seen: u32, kept_quiet_at: u32,
     mic: brick.Mic,
@@ -173,10 +175,25 @@ fn Menu.learn(mut m: Menu, now: u32) needs { brick.Kernel } {
         let one = [0u8; 1]
         m.facts.ears = brick.read_tail(m.own_file("/../ears/tokens.txt"), mut one) == 1
     }
+    m.turn_lamps(now)
+    m.facts.lamp = if m.facts.color == shell.ALL_COLORS { brick.lamp_of(now) } else { m.facts.color }
     m.shell.tell(m.facts)
 }
 
-fn Menu.set_lamps(m: Menu) needs { brick.Kernel } { brick.light_lamps(m.facts.color, m.facts.lights) }
+fn Menu.set_lamps(mut m: Menu) needs { brick.Kernel } {
+    if m.facts.color != shell.ALL_COLORS || m.facts.lights == 0 { return brick.light_lamps(m.facts.color, m.facts.lights) }
+    let now = brick.now_ms()
+    m.lamps_turn = now / brick.TURN
+    brick.turn_lamps(now, m.facts.lights)
+}
+
+/// The next color, when the colors change. The red of the microphone and the red of an empty battery stay.
+fn Menu.turn_lamps(mut m: Menu, now: u32) needs { brick.Kernel } {
+    if m.facts.color != shell.ALL_COLORS || m.facts.lights == 0 || now / brick.TURN == m.lamps_turn || m.mic.hears() { return }
+    m.lamps_turn = now / brick.TURN
+    if brick.Battery.read() is .Some(b) { if b.percent <= 10 && !b.charges { return } }
+    brick.turn_lamps(now, m.facts.lights)
+}
 
 const LISTEN_EVERY: u32 = 250
 /// In milliseconds: when the shelf is quiet after he came there, and how long the ears need to get ready.
@@ -594,6 +611,7 @@ fn Menu.play_one(mut m: Menu, file: brick.Name, title: [u8; 16], order: brick.Pa
         }
         m.talk()
         m.heed_switch(brick.now_ms())
+        m.turn_lamps(brick.now_ms())
         m.say_what_is_new(brick.now_ms(), title)
         if m.shell.calls(brick.now_ms()) {
             if m.answer(child, title, order, mut st) {
@@ -778,7 +796,7 @@ pub fn run(number: u32, kept_folder: str, shelf_folder: str, by_chip: bool, chip
     let m = Menu {
         shell: shell.blank(number), player: brick.Player.open(brick.Name.new()), ear: brick.Ear.open(), radio: brick.Radio.open(number), shelf: [], versions: [],
         shelf_folder: shelf_folder.clone(), kept_folder: kept_folder.clone(), inbox: std.Vec.filled<u8>(INBOX, 0), giving: [], giving_for: 0, writer: brick.Writer.new(), together: 0, battery_at: 0,
-        hand: brick.Hand.open(), facts: shell.Facts { volume: 0, light: 0, lights: 2, color: shell.first_color(number), home: 0, version: [0; 8], ears: false, quiet: brick.is_quiet() }, behind: std.Vec.filled<u32>(786432, 0), lamps_at: 0, switched: -1, switched_at: 0, switch_seen: 0, kept_quiet_at: 0, mic: brick.Mic.new(), air: new_air(), blue: new_air(), read_at: 0, seeks_from: 0, ears_from: 0, pad_at: 0, solid: by_chip, listened_at: 0, heard: [0; 16], heard_size: 0, news_next: 0, runs: 0, newer_at: 0, wants_newer: false, update: [0; 60], update_at: 0, said_update: [0; 60], said_version: 0, said_at: 0, labels: no_labels(), phase: 0, phase_at: brick.now_ms(),
+        hand: brick.Hand.open(), facts: shell.Facts { volume: 0, light: 0, lights: 2, color: shell.first_color(number), lamp: 0, home: 0, version: [0; 8], ears: false, quiet: brick.is_quiet() }, behind: std.Vec.filled<u32>(786432, 0), lamps_at: 0, lamps_turn: 0, switched: -1, switched_at: 0, switch_seen: 0, kept_quiet_at: 0, mic: brick.Mic.new(), air: new_air(), blue: new_air(), read_at: 0, seeks_from: 0, ears_from: 0, pad_at: 0, solid: by_chip, listened_at: 0, heard: [0; 16], heard_size: 0, news_next: 0, runs: 0, newer_at: 0, wants_newer: false, update: [0; 60], update_at: 0, said_update: [0; 60], said_version: 0, said_at: 0, labels: no_labels(), phase: 0, phase_at: brick.now_ms(),
     }
     if !m.player.works() {
         brick.say("no screen or no buttons")
@@ -803,7 +821,7 @@ pub fn run(number: u32, kept_folder: str, shelf_folder: str, by_chip: bool, chip
     let kept = [0u8; 2]
     if brick.read_file(m.own_file("/.lights"), mut kept) == 2 {
         m.facts.lights = std.num.clamp(kept[0], 48, 51).to_u32() - 48
-        m.facts.color = std.num.clamp(kept[1], 48, 55).to_u32() - 48
+        m.facts.color = std.num.clamp(kept[1], 48, 56).to_u32() - 48
     }
     let version = [0u8; 256]
     if brick.read_file(m.own_file("/../programs/version"), mut version) >= 8 { for i in 0..8 { m.facts.version[i] = version[i] } }

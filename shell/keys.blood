@@ -44,7 +44,7 @@ const MM: f32 = 0.04
 
 fn Shell.dress_model(s: Shell, mut st: stage.Stage) {
     let black = is_second(s.link.me)
-    st.color_ink(LAMP, if s.desk.facts.lights == 0 { 0xff90989c } else { LAMPS[(s.desk.facts.color % 8).to_u64()] })
+    st.color_ink(LAMP, if s.desk.facts.lights == 0 { 0xff90989c } else { LAMPS[(s.desk.facts.lamp % 8).to_u64()] })
     for i in 0u32..8 { st.flat_ink(LAMP_INKS + i, LAMPS[i.to_u64()]) }
     st.color_ink(BODY, if black { 0xff3a332e } else { 0xffe6eef2 })
     st.color_ink(CAP, if black { 0xff201b18 } else { 0xffb8c4c8 })

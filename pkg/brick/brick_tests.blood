@@ -458,3 +458,10 @@ test "the volume of the headphones goes from nothing to all of it" {
     p.quiet = true
     assert p.loud(-32768) == 0 && p.loud(32767) == 0
 }
+
+test "the lights go through seven colors and begin again" {
+    assert lamp_of(0) == 0 && lamp_of(TURN - 1) == 0 && lamp_of(TURN) == 3 && lamp_of(TURN * 7) == lamp_of(0)
+    let seen: u32 = 0
+    for i in 0u32..7 { seen = seen | (1u32 << lamp_of(i * TURN)) }
+    assert seen == 0x7f
+}
