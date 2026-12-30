@@ -103,7 +103,11 @@ fn put_line(path: str, words: str) needs { brick.Kernel } {
 fn run(number: u32, kept: str, shelf: str) -> i32 needs { brick.Kernel, brick.Page, chip.Egl, chip.Gl, chip.Memory, std.sys.Env, std.sys.Stdio, std.tasks.Tasks } {
     // HOMEBOY_CHIP_LOOKS: how many looks for each dot, for measures.
     let looks = match std.sys.Env.var("HOMEBOY_CHIP_LOOKS") { .Some(v) => (std.num.parse_u64(v) ?? 2).to_i32(), .None => 2 }
+    // The menu before this one left its last picture on the panel. The driver may move the panel when it opens and when it closes, and it has nothing to show yet.
+    let line = brick.panel_line()
     let d = chip.Driver.open(true, looks, 1024, 768)
+    brick.say("the chip opened, and the panel went from line $line to ${brick.panel_line()}")
+    brick.panel_to(line)
     if !d.works() { brick.say("no driver for the chip"); tell("painted did not open"); return NO_CHIP }
     let s = chip.open_shelf(!d.is_handheld(), 4)
     if !s.works { brick.say("the chip cannot draw the menu"); tell("painted did not open"); d.close(); return NO_CHIP }
@@ -114,7 +118,9 @@ fn run(number: u32, kept: str, shelf: str) -> i32 needs { brick.Kernel, brick.Pa
     let finish = match std.sys.Env.var("HOMEBOY_ROOM_TIMES") { .Some(v) => v == "finish", .None => false }
     let times = Times { on: std.sys.Env.var("HOMEBOY_ROOM_TIMES") is .Some(_), finish, chip_most: 0, chip_all: 0, since: 0, pictures: 0, paint_most: 0, show_most: 0, slow: 0, rested: 0, out: 0 }
     let code = menu.run(number, kept, shelf, true) { seen, label, st, art => picture(mut r, mut times, seen, label, st, art) }
+    let last = brick.panel_line()
     d.close()
+    brick.panel_to(last)
     code
 }
 

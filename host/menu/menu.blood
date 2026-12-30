@@ -831,6 +831,7 @@ pub fn run(number: u32, kept_folder: str, shelf_folder: str, by_chip: bool, chip
         if m.player.calls.stopped {
             // For a new version: the same game is picked then.
             m.note_shelf()
+            m.player.screen.stay(mut m.behind)
             code = 3
             break
         }
@@ -847,7 +848,7 @@ pub fn run(number: u32, kept_folder: str, shelf_folder: str, by_chip: bool, chip
         // The simple way to read the shelf again: start again. Only when no give is on the screen, and nobody reads or writes in the panel.
         if m.player.calls.changed && m.shell.phase() == 0 && m.shell.at_rest() {
             m.note_shelf()
-            m.player.screen.stay()
+            m.player.screen.stay(mut m.behind)
             code = 4
             break
         }
