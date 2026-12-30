@@ -20,7 +20,7 @@ start blood blood test --timeout=90
 start types bun x tsc --noEmit
 start films bin/film-check
 # A game for two takes up to a minute, so each one is a test of its own.
-for cart in $(grep -l '"cart_pair"' samples/*/*.blood carts/*/*.blood 2> /dev/null | cut -d/ -f2 | sort -u); do start "pair-$cart" env CART="$cart" bun test --timeout 30000 sim/test/pair.test.ts; start "twice-$cart" bin/twice "$cart"; done
-for file in $(ls sim/test/*.test.ts crib/test/*.test.ts | grep -v sim/test/pair.test.ts); do start "$(echo "${file%.test.ts}" | sed 's|/test/|-|')" bun test --timeout 30000 "$file"; done
+for cart in $(grep -l '"cart_pair"' samples/*/*.blood carts/*/*.blood 2> /dev/null | cut -d/ -f2 | sort -u); do start "pair-$cart" env CART="$cart" bun test --timeout 30000 ./sim/test/pair.test.ts; start "twice-$cart" bin/twice "$cart"; done
+for file in $(ls sim/test/*.test.ts crib/test/*.test.ts | grep -v sim/test/pair.test.ts); do start "$(echo "${file%.test.ts}" | sed 's|/test/|-|')" bun test --timeout 30000 "./$file"; done
 wait
 [ ! -e build/log/failed ]
