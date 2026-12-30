@@ -26,10 +26,11 @@ make() {
     mv "build/carts/$1.cart.new" "build/carts/$1.cart"
   ) 9> "build/own/$1.lock"
 }
-# Some at a time: each one takes about a core.
-many=0
+# Some at a time: each one takes about a core. One that fails does not stop the others.
+many=0 bad=0
 for name in "$@"; do
   make "$name" & all="${all:-} $!"
-  many=$((many + 1)); [ $((many % 4)) != 0 ] || { for one in $all; do wait "$one"; done; all=; }
+  many=$((many + 1)); [ $((many % 4)) != 0 ] || { for one in $all; do wait "$one" || bad=1; done; all=; }
 done
-for one in ${all:-}; do wait "$one"; done
+for one in ${all:-}; do wait "$one" || bad=1; done
+exit $bad

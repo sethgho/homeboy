@@ -103,7 +103,8 @@ new EventSource("news").addEventListener("message", (event) => {
   const news = News.parse(JSON.parse(String(event.data)));
   state.classList.toggle("bad", !news.ok);
   state.textContent = news.ok ? `Build ${news.turn}, ${news.ms} ms` : news.text;
-  if (news.ok) taken = taken.then(takeBuild);
+  // A page that has nothing yet takes what the last good builds left, so one broken game does not leave the screens black.
+  if (news.ok || !stocked) taken = taken.then(takeBuild);
 });
 
 let before = performance.now();
