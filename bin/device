@@ -33,7 +33,7 @@ tools=$root/usr/lib/llvm-19/bin
 if [ ! -e "$tools/llvm-objcopy" ]; then
   (cd "$root" && apt-get download llvm-19 > /dev/null && dpkg-deb -x llvm-19_*.deb . && rm llvm-19_*.deb)
 fi
-export PATH="$HOME/.blood/bin:$PATH" BLOOD_CPU=generic BLOOD_MUSL_SYSROOT="$root" BLOOD_LLVM_BIN="$tools"
+export PATH="$here/bin/compile:$HOME/.blood/bin:$PATH" BLOOD_CPU=generic BLOOD_MUSL_SYSROOT="$root" BLOOD_LLVM_BIN="$tools"
 out=$here/build/handheld
 mkdir -p "$out/carts" build/arm
 target=aarch64-unknown-linux-musl

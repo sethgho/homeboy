@@ -5,7 +5,7 @@
 set -eu
 cd "$(dirname "$0")/.."
 root=$PWD
-export PATH="$HOME/.blood/bin:$PATH" BLOOD_CC="${BLOOD_CC:-clang-19}" BLOOD_WASM_LD="${BLOOD_WASM_LD:-/usr/bin/wasm-ld-19}"
+export PATH="$PWD/bin/compile:$HOME/.blood/bin:$PATH" BLOOD_CC="${BLOOD_CC:-clang-19}" BLOOD_WASM_LD="${BLOOD_WASM_LD:-/usr/bin/wasm-ld-19}"
 mkdir -p build/carts build/own
 bin/home
 [ $# -gt 0 ] || set -- shell glass lens $(ls -d samples/*/ carts/*/ 2> /dev/null | cut -d/ -f2)

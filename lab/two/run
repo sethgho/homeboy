@@ -3,7 +3,7 @@
 set -eu
 cd "$(dirname "$0")/../.."
 root=$PWD
-export PATH="$HOME/.blood/bin:$PATH"
+export PATH="$PWD/bin/compile:$HOME/.blood/bin:$PATH"
 CHIP=${CHIP:-$HOME/.local/state/homeboy-chip} SYS=${SYS:-$CHIP/sys}
 cc=$root/build/two-cc-$1
 if [ "$1" = here ]; then

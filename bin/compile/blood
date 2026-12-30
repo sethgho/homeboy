@@ -1,0 +1,22 @@
+#!/bin/sh
+# The Blood compiler, so that it cannot fill the memory of the machine. All scripts here call it, because `bin/compile` is first in their PATH, and so should a builder who calls it by hand.
+# One run takes 1 to 2.7 GB. On 2026-12-29 ten of them at one time filled a machine of 20 GB two times, and the kernel ended every program of that session. So at most three run at one time, for all folders together, and the next one waits.
+# Where systemd is, each run also has a room of its own: when it grows over the limit it ends alone, and says so here.
+real=${BLOOD_REAL:-$HOME/.blood/bin/blood}
+case "${1:-}" in build | check | test | run) ;; *) exec "$real" "$@" ;; esac
+most=${BLOOD_ROOM:-4G}
+places=${BLOOD_PLACES:-${XDG_RUNTIME_DIR:-/tmp}/homeboy-compile-$(id -u)}; mkdir -p "$places"
+[ -z "${HOMEBOY_COMPILES:-}" ] || exec "$real" "$@"
+export HOMEBOY_COMPILES=1
+if systemd-run --user --scope -q true 2> /dev/null; then set -- systemd-run --user --scope -q -p "MemoryMax=$most" -p MemorySwapMax=0 "$real" "$@"; else set -- "$real" "$@"; fi
+while :; do
+  for place in 1 2 3; do
+    code=0
+    # 200 says that somebody has this place. The compiler does not get the lock itself, or what it leaves running would keep it.
+    flock -n -o -E 200 "$places/$place" "$@" || code=$?
+    [ $code != 200 ] || continue
+    [ $code != 137 ] || echo "blood was ended: it may have wanted more than $most of memory (BLOOD_ROOM)" >&2
+    exit $code
+  done
+  sleep 0.3
+done

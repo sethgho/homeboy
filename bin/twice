@@ -2,7 +2,7 @@
 # bin/twice NAME: plays the matches of a game for two on this computer, each one two times, and says if the two stay the same. host/twice says what it finds. `bin/game check` and `bin/test` run it for each game for two.
 set -eu
 cd "$(dirname "$0")/.."
-export PATH="$HOME/.blood/bin:$PATH" BLOOD_CC=clang-19
+export PATH="$PWD/bin/compile:$HOME/.blood/bin:$PATH" BLOOD_CC=clang-19
 name=$1 out=$PWD/build/twice/$1
 mkdir -p build/twice build/own
 exec 9> "build/own/$name.lock"; flock 9

@@ -26,7 +26,7 @@ Two handhelds are on the page, with a radio between them that you can make bad, 
 
 `bin/play NAME A wait:1500 shot:game kept` plays a cart with no page, with the steps of `bin/press`. The top of the file has them all.
 
-`bin/test` runs every check. Set `SHOTS=<folder>` to keep pictures.
+`bin/test` runs every check. All scripts call the compiler by `bin/compile/blood`: at most three run at one time, and each one has a limit of 4 GB (`BLOOD_ROOM`). Set `SHOTS=<folder>` to keep pictures.
 
 ## Your home
 

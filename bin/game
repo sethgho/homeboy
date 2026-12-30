@@ -9,7 +9,7 @@
 # Many builders work at the same time in this folder: each one changes only the folder of its game.
 set -eu
 cd "$(dirname "$0")/.."
-export PATH="$HOME/.blood/bin:$HOME/.bun/bin:$PATH"
+export PATH="$PWD/bin/compile:$HOME/.blood/bin:$HOME/.bun/bin:$PATH"
 use() { sed -n '3,6s/^# *//p' "$0" >&2; exit 2; }
 [ $# -ge 2 ] || use
 todo=$1 title=$(echo "$2" | tr a-z A-Z)
