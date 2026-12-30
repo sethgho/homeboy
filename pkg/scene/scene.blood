@@ -9,7 +9,7 @@ pub const BODIES: u64 = 16
 pub const SPARKS: u64 = 2
 pub const PUFFS: u64 = 256
 
-/// A thing that does not bend, or a whole room. `light` is how bright a part of it is that shines by itself, and 1 is as the workshop made it.
+/// A thing that does not bend, or a whole room. `light` is how bright a part of it is that shines by itself, and 1 is as the workshop made it. Of the other parts less than 1 takes only the light that the eye brings with it, so a set does not get dark in the light of the lamp or the sun.
 /// With `held` it is in the hand of a body: 1 is the first body of this picture, and `at` begins at its grip then. With UPRIGHT more it does not turn with the hand, as a lantern that hangs from it.
 @repr(C) @derive(Copy) pub struct Set { pub number: u32, pub at: stage.Place, pub light: f32, pub held: u32 }
 

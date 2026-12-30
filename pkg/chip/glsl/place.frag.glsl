@@ -91,7 +91,8 @@ void main() {
   float open = b.w * mix(w.a, 1.0, clamp(look.w * 1.6 - 0.3, 0.0, 1.0)) * (1.0 - 0.4 * clamp(look.w * 2.0 - 5.6, 0.0, 0.8));
 #endif
   float own = max(1.0 - far * sight.w, 0.0);
-  own = own * own * (0.3 + 0.7 * max(dot(n, l), 0.0)) + 0.055 + glow;
+  // `glow` is below 0 for a set with less light than 1, and no light is less than none.
+  own = max(own * own * (0.3 + 0.7 * max(dot(n, l), 0.0)) + 0.055 + glow, 0.0);
   vec3 sum = base * (c * (k + 0.22) + sight.rgb * own + small.rgb) * open;
 #ifdef SHINE
   vec3 mirror = mix(vec3(0.04), a.rgb, metal);

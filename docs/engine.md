@@ -68,7 +68,7 @@ Two things that lie exactly on each other fight for each dot. Lift one of them a
 
 ## Flat things
 
-`st.block`, `st.disc`, `st.line`, `st.drawing`, `st.tiles`, `st.write`, `st.write_mid` and `st.number`. Each takes a look:
+`st.block`, `st.disc`, `st.line`, `st.drawing`, `st.tiles`, `st.write`, `st.write_mid` and `st.number`. One call writes 64 letters at most, and `stage.bytes` gives as many: the rest is cut without a word. Each takes a look:
 
     stage.with(house.RED).fade(1.0, 0.3).round(12.0).turned(0.2)
 

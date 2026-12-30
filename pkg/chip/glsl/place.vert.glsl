@@ -92,7 +92,7 @@ void main() {
     highp vec3 s = sparks[i * 2].xyz - w.xyz;
     mediump float far = length(s) * sparks[i * 2].w;
     mediump float k = max(1.0 - far, 0.0);
-    sum += sparks[i * 2 + 1].rgb * (k * k * (0.45 + 0.55 * dot(z, s / max(length(s), 0.05))));
+    sum += sparks[i * 2 + 1].rgb * (k * k * max(0.45 + 0.55 * dot(z, s / max(length(s), 0.05)), 0.0));
   }
   small.rgb = sum;
 #ifdef LAMP
