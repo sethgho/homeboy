@@ -22,7 +22,7 @@ fn play_two(move pack: Vec<u8>, seconds: u64, name: brick.Name) needs { brick.Ke
     c.in_time = true
     c.make_small(Cart.bits() != 0, Cart.flecks() != 0)
     start.did("the chip")
-    d.pace(1)
+    let _ = d.pace(1)
     let game = new_game()
     let words = std.num.min((Cart.moving().to_u64() + 7) / 8, game.len())
     let states = std.Vec.filled<u64>(words * pair.STATES.to_u64(), 0)
