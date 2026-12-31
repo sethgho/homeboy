@@ -73,7 +73,7 @@ const SPARE: i64 = 3400
 const KEEPS_AT: u32 = 120
 /// The first pictures do not count: the driver still makes its own things.
 const WARM: u32 = 30
-/// A picture that is in time says nothing about how long the chip took. So one picture of each pause waits for the chip, the one with this number, and the log says when it was done. It is the scene of the game as it stands. Never in play: the picture that waits is late, and a game at 30 had a hitch each 30 seconds (2026-12-30).
+/// A picture that is in time says nothing about how long the chip took. So one picture of each pause waits for the chip, the one with this number, and the log says when it was done. It is the scene of the game as it stands, with the sign of the pause and mostly no flecks. The late pictures of `Player.close` may have it too. Never in play: the picture that waits is late, and a game at 30 had a hitch each 30 seconds (2026-12-30).
 const ASKS_CHIP: u32 = 20
 /// A tap in a film, in steps of the rules: 80 ms.
 const TAP: u64 = 5
