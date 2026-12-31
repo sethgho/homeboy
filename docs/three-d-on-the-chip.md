@@ -179,6 +179,7 @@ True dust, more figures or more faces, mirrors on all surfaces, and more smoke. 
 
 - A game says its pace in its scene: 60 when it says nothing. At 30 the host itself waits for the second beat before a picture goes out (`pkg/brick/turns.blood`), and the chip works on in that time. The driver does not do it: with `eglSwapInterval` at 2 a game had 41 pictures in a second, and its rules went 1.37 times too fast (2026-12-29).
 - At 30 the host does two steps of the rules for each picture.
+- How long the chip took for a picture is in the log one time for each pause ("a picture of the pause: the chip was done ..."). The host never waits for the chip in play, because that picture is late.
 - The host counts late pictures against the pace, not against 16.6 ms. It counts those that came too soon too. The end of the log has both.
 - At 30 more sound waits in the device: 75 ms and not 42, so a sound comes a little later than at 60.
 - The sticks come one time for each picture, so at 30 before two steps.
