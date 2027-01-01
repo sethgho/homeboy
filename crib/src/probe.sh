@@ -31,7 +31,9 @@ fact starts "$(awk '
   BEGIN { named = "-"; number = 0 }
   /^a game starts: [A-Z0-9-]+ [0-9]+$/ { named = $4; number = $5; open = 0 }
   /^the start took [0-9.]+ ms/ { made = there = 0; for (i = 5; i < NF; i++) { if ($i == "made") made = $(i + 1); if ($i == "and") there = $(i + 1) } start[++n] = int($4) "/" made + 0 "/" there + 0; shown[n] = "-"; whose[n] = game(); open = 1 }
-  /^a game hangs/ { open = 0 }
+  # A game that our menu ends can still say so itself. That is no game of its own.
+  /^a game hangs/ { if (open) open = 2 }
+  /^it ended by: / && open == 2 { open = 0; next }
   /^it ended by: / { if (!open) { start[++n] = "0/0/0"; whose[n] = game() } shown[n] = match($0, /[0-9]+ pictures/) ? substr($0, RSTART, RLENGTH) + 0 : 0; open = 0 }
   END { for (i = n > 6 ? n - 5 : 1; i <= n; i++) { printf "%s%s/%s%s", gap, start[i], shown[i], whose[i]; gap = " " } }' $log 2> /dev/null)"
 # The chip of the Wi-Fi took a packet and did not send it in 15 seconds. This counts the last ten minutes, so that the next one is told again. The clock of the kernel's lines stands still in a sleep, and this one does too.

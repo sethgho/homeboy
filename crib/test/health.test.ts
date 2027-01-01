@@ -69,14 +69,14 @@ test("the probe reads a handheld, and what is not there is not in it", async () 
   put("proc/mounts", `/dev/mmcblk1p1 ${root}/mnt/SDCARD exfat ro,relatime 0 0\n`);
   put("dmesg", "blk_update_request: I/O error, dev mmcblk1, sector 5\nInternal error: Oops: 96000005\nOut of memory: Kill process 9\n[54600.290329] [TXRX_ERR] TX confirm timeout(15s).\n");
   put("mnt/SDCARD/homeboy/bad", `${"b".repeat(64)}\n`);
-  put("tmp/handheld/log", `our menu broke with 139\na game hangs\nour menu broke with 1\n${Array.from({ length: 9 }, (_, i) => start(`${i + 1}.5`, i, 0) + ended(i + 100)).join("")}a game starts: NOVACLASH 21\n${start("50.5", 1, 2)}a game hangs\na game starts: HOP 8\n${ended(0)}`);
+  put("tmp/handheld/log", `our menu broke with 139\na game hangs\nour menu broke with 1\n${Array.from({ length: 9 }, (_, i) => start(`${i + 1}.5`, i, 0) + ended(i + 100)).join("")}a game starts: PUCK 21\n${start("50.5", 1, 2)}a game hangs\n${ended(300)}a game starts: HOP 8\n${ended(0)}`);
   unlinkSync(join(root, "tmp/homeboy-talk/up"));
   put("tmp/homeboy-hall", "painted three faults\n");
   rmSync(join(root, "sys/class/thermal"), { recursive: true });
   const poor = readProbe(await probe("half a line"));
   // Only the last six. A game that hangs has no end, and one that gives no picture has no start.
   expect(poor.starts?.map(({ ms, pictures }) => [ms, pictures])).toEqual([[6, 105], [7, 106], [8, 107], [9, 108], [50, undefined], [0, 0]]);
-  expect(poor.starts?.slice(3).map(({ game, version }) => [game, version])).toEqual([[undefined, undefined], ["NOVACLASH", 21], ["HOP", 8]]);
+  expect(poor.starts?.slice(3).map(({ game, version }) => [game, version])).toEqual([[undefined, undefined], ["PUCK", 21], ["HOP", 8]]);
   expect(poor.game).toBeUndefined();
   expect(poor.pictures).toBeUndefined();
   expect(poor.heat).toBeUndefined();
