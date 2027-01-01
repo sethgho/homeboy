@@ -397,12 +397,11 @@ fn Menu.picture(mut m: Menu, pad: u32, mut st: stage.Stage, alone: bool, chip: (
     m.shell.feel(m.player.pad.all(), m.player.pad.leans())
     let todo = m.shell.turn(now, pad)
     if todo & 255 == shell.SUM {
-        if !m.sums.need(mut m.shelf, ((todo >> 8) & 255).to_u64()) { brick.say("the card did not give the whole game, so the friend does not get it") }
+        if !m.sums.need(mut m.shelf, ((todo >> 8) & 255).to_u64()) { brick.say("the card did not give the whole game") }
         m.tell_sums()
         m.shell.go_on(now)
         todo = shell.REST
-    }
-    if alone && m.sums.look(now, mut m.shelf, mut m.writer) { m.tell_sums() }
+    } else if alone && m.sums.look(now, mut m.shelf, mut m.writer) { m.tell_sums() }
     m.listen(now)
     m.use_ears(now, alone)
     m.air.carry(now, mut m.shell)

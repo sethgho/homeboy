@@ -10,7 +10,7 @@ namespace shell
 /// Tells the menu how full the battery is, from 0 to 100, and if it charges.
 @export("shell_battery") pub fn shell_battery(mut s: Shell, percent: u32, charges: bool) { s.show_battery(percent, charges) }
 
-/// Puts a cart on the shelf. `title` is for a cart with no label. Returns 1, or 0 when it is there already or the shelf is full.
+/// Puts a cart on the shelf. `title` is for a cart with no label. Returns 1, or 0 when the shelf is full.
 @export("shell_add") pub fn shell_add(mut s: Shell, title: [u8], cart: [u8]) -> u32 { if s.put(title, cart) { 1 } else { 0 } }
 
 /// Reads the label of a cart that came through the air and is in a slot now.

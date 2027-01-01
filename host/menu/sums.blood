@@ -89,11 +89,13 @@ fn Sums.take(mut s: Sums, mut shelf: Vec<Cart>) -> bool needs { brick.Kernel } {
 fn Sums.need(mut s: Sums, mut shelf: Vec<Cart>, slot: u64) -> bool needs { brick.Kernel } {
     // Two who read the card at once are both slow.
     if !s.rest(mut shelf) { let _ = s.take(mut shelf) }
-    s.at = brick.now_ms()
     if slot >= shelf.len() { return false }
-    if shelf[slot].known[3] != 0 { return true }
-    shelf[slot].known[3] = brick.sum_file(shelf[slot].file, shelf[slot].known[1].to_u64()) { before, piece => link.sum_on(before, piece) }
-    s.unsaved = s.unsaved || shelf[slot].known[3] != 0
+    if shelf[slot].known[3] == 0 {
+        shelf[slot].known[3] = brick.sum_file(shelf[slot].file, shelf[slot].known[1].to_u64()) { before, piece => link.sum_on(before, piece) }
+        s.unsaved = s.unsaved || shelf[slot].known[3] != 0
+    }
+    // The menu reads the game for the friend now, so the rest waits.
+    s.at = brick.now_ms()
     shelf[slot].known[3] != 0
 }
 

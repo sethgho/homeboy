@@ -24,7 +24,7 @@ pub fn Shell.show_battery(mut s: Shell, percent: u32, charges: bool) {
     s.charges = charges
 }
 
-/// False when it is there already or the shelf is full.
+/// False when the shelf is full.
 pub fn Shell.put(mut s: Shell, title: [u8], cart: [u8]) -> bool {
     let name = [0u8; 16]
     for i in 0..std.num.min(title.len(), 16) { name[i] = title[i] }
