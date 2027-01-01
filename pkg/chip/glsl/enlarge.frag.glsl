@@ -28,6 +28,21 @@ vec3 look(highp vec2 p, highp vec2 seed) {
 vec3 look(highp vec2 p, highp vec2 seed) { return texture(color, p).rgb; }
 #endif
 layout(location = 0) out vec4 dot_;
+#ifdef LINES
+// How black, and the way to the next dot of the house. Then the middle of its last dot to the right, of its lowest and of its highest: beyond them nothing is drawn, and that is no sky.
+uniform highp vec3 lines[2];
+// On a flat thing the nearness changes evenly, so the two sides together are twice the middle. Where one thing ends they are not.
+float edge(highp vec2 p) {
+  highp float right = lines[1].x, low = lines[1].y, high = lines[1].z;
+  p = vec2(min(p.x, right), clamp(p.y, low, high));
+  float two = 2.0 * texture(color, p).a;
+  float a = texture(color, vec2(p.x - lines[0].y, p.y)).a + texture(color, vec2(min(p.x + lines[0].y, right), p.y)).a - two;
+  float b = texture(color, vec2(p.x, max(p.y - lines[0].z, low))).a + texture(color, vec2(p.x, min(p.y + lines[0].z, high))).a - two;
+  float most = max(abs(a), abs(b));
+  return lines[0].x * smoothstep(0.010, 0.018, most);
+}
+#endif
+
 void main() {
   vec3 c;
   ivec2 p = ivec2(gl_FragCoord.xy);
@@ -48,6 +63,15 @@ void main() {
     vec3 ink = base < 0.5 ? mix(inks[0].rgb, inks[1].rgb, part) : mix(inks[1].rgb, inks[2].rgb, part);
     c = mix(c, ink, inks[0].a);
   }
+#ifdef LINES
+  float line = edge(glow > 0.0 ? (vec2(p) + 0.5) / vec2(1024.0, 768.0) : at);
+#ifdef RUSH
+  // In the blur there is no line.
+  vec2 off = (rush.xy - at) / rush.xy;
+  line *= 1.0 - smoothstep(0.02, 0.3, rush.z * dot(off, off) * 4.0);
+#endif
+  c *= 1.0 - line;
+#endif
   if (glow == 0.0 && dust == 0.0) { dot_ = vec4(c, 1.0); return; }
   // The print: 16 spots, each a little later than the one before.
   ivec2 q = p & 3;

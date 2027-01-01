@@ -95,6 +95,7 @@ export function callsOf(gl: WebGL2RenderingContext, memory: () => ArrayBuffer): 
     glScissor: (x, y, wide, high) => gl.scissor(n(x), n(y), n(wide), n(high)),
     glClearColor: (r, g, b, a) => gl.clearColor(n(r), n(g), n(b), n(a)),
     glClear: (what) => gl.clear(n(what)),
+    glColorMask: (r, g, b, a) => gl.colorMask(n(r) !== 0, n(g) !== 0, n(b) !== 0, n(a) !== 0),
     glDepthMask: (keep) => gl.depthMask(n(keep) !== 0),
     glBlendFunc: (from, to) => gl.blendFunc(n(from), n(to)),
     glCreateShader: (kind) => shaders.push(gl.createShader(n(kind))) - 1,

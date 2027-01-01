@@ -58,8 +58,12 @@ float glint(vec3 n, vec3 h, float rough) {
 void main() {
   vec4 a = texture(color, picture);
   float long2 = dot(look.xyz, look.xyz), near = inversesqrt(long2), far = long2 * near;
+  // How near it is goes into the fourth number of the picture, which nobody needs: 1 at one metre, less by the same for each doubling, and 0 is the sky. So a step of a sixth of the way is the same step near by and far away. The last step draws its lines from it, and no depth goes into memory.
+  // In `mediump` the driver of a PC (llvmpipe, Mesa 25.2) falls down on this logarithm.
+  highp float away = max(far, 1.0);
+  float here = clamp(1.0 - log2(away) * 0.125, 0.0, 1.0);
 #ifdef SHOWS
-  dot_ = vec4(film(a.rgb * (glow * small.w * max(1.0 - far * haze.w * 0.667, 0.0))) * stays, 1.0);
+  dot_ = vec4(film(a.rgb * (glow * small.w * max(1.0 - far * haze.w * 0.667, 0.0))) * stays, here);
 #else
   vec4 b = texture(relief, picture);
   vec2 r = b.xy * 2.0 - 1.0;
@@ -140,7 +144,7 @@ void main() {
 #ifdef COVER
   dot_ = vec4(seen * a.a, a.a);
 #else
-  dot_ = vec4(seen, 1.0);
+  dot_ = vec4(seen, here);
 #endif
 #endif
 }

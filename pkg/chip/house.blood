@@ -272,6 +272,8 @@ fn Chip.draw_house(mut c: Chip, s: scene.Scene, m: Moment) needs { Gl, Memory, s
             if s.sky.on || s.field.number != 0 || s.many_bits > 0 { c.draw_day(s, m); worn = NOT_WORN }
             Gl.on(0x0be2)
             Gl.mix(1, 0x0303)
+            // What lies on a thing, and what is soft in the air, is as near as what is behind it.
+            Gl.colors(1, 1, 1, 0)
             Gl.on(0x8037)
             Gl.push_back(-1.0, -2.0)
         }

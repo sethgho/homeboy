@@ -17,8 +17,9 @@ test "a new picture is empty and keeps the pace" {
     s.stark = 1
     s.fade = 0.5
     s.rush = 0.5
+    s.lines = 0.5
     s.clear()
-    assert s.stark == 0 && s.fade == 0.0 && s.rush == 0.0
+    assert s.stark == 0 && s.fade == 0.0 && s.rush == 0.0 && s.lines == 0.0
     assert s.many_sets == 0 && !s.lamp.on && s.beats() == 2
     s.pace = 7
     assert s.beats() == 1
@@ -85,12 +86,13 @@ test "hard dots and impact frames keep to what the chip can do" {
     assert s.chunk == 8 && s.stark == 0
 }
 
-test "the blur of a rush stays between none and all, and is none when the game divides by zero" {
+test "the blur of a rush and the black lines stay between none and all, and are none when the game divides by zero" {
     let s = Scene.new()
     for (is, be) in [(0.4f32, 0.4f32), (7.0, 1.0), (-1.0, 0.0), (0.0 / 0.0, 0.0)] {
         s.rush = is
+        s.lines = is
         s.close()
-        assert s.rush == be
+        assert s.rush == be && s.lines == be
     }
 }
 

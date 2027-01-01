@@ -24,5 +24,5 @@ void main() {
   // The distance to the middle of the sun, by the square of the angle.
   highp float off = 2.0 - 2.0 * round_, edge = disc.w * disc.w;
   if (disc.w > 0.0) c = mix(c, vec3(1.0, 0.98, 0.9), 1.0 - smoothstep(edge * 0.96, edge * 1.04, off));
-  dot_ = vec4(c * stays + grain * 0.008, 1.0);
+  dot_ = vec4(c * stays + grain * 0.008, 0.0);
 }
