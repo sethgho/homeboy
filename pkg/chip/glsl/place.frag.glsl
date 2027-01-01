@@ -142,6 +142,8 @@ void main() {
   highp float grain = fract(dot(gl_FragCoord.xy, vec2(0.75487766, 0.56984029)));
   vec3 seen = (film(sum) + mist * lost) * stays + (grain - 0.5) * 0.008;
 #ifdef COVER
+  // Where one sees through it there is nothing, also for what is in the air behind it. This comes after the last look at a picture: before it, the dots beside a hole would not know how fine a picture to take.
+  if (a.a < 0.012) discard;
   dot_ = vec4(seen * a.a, a.a);
 #else
   dot_ = vec4(seen, here);
