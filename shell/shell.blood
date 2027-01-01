@@ -90,9 +90,13 @@ pub const PLAY_VERSION: u32 = 9
 /// The friend must know if he has the very same game, and the sum of the one in the slot is not there yet. The host makes it: `tell_sum`, and then `go_on`.
 pub const SUM: u32 = 21
 
+/// Not when the very same cart is there.
 fn Shell.add(mut s: Shell, slot: Slot) -> bool {
+    for i in 0..s.count.to_u64() { if s.shelf[i].sum == slot.sum && s.shelf[i].size == slot.size { return false } }
+    s.place(slot)
+}
+fn Shell.place(mut s: Shell, slot: Slot) -> bool {
     if s.count.to_u64() >= SLOTS { return false }
-    for i in 0..s.count.to_u64() { if slot.sum != 0 && s.shelf[i].sum == slot.sum && s.shelf[i].size == slot.size { return false } }
     s.shelf[s.count.to_u64()] = slot
     s.count = s.count + 1
     true
@@ -156,7 +160,7 @@ pub fn Shell.tell_sum(mut s: Shell, slot: u32, sum: u32) {
 
 /// The host did what `SUM` asks. Without a sum nothing goes to the friend, and a game that he gives comes whole.
 pub fn Shell.go_on(mut s: Shell, now: u32) {
-    if s.link.phase == link.Phase.Asked { s.says_yes(now) } else if s.link.phase == link.Phase.Idle && s.desk.room == Room.Page && s.shelf[s.pick.to_u64()].sum != 0 { s.meets(now, s.board.act == Act.Together) }
+    if s.link.phase == link.Phase.Asked { s.says_yes(now) } else if s.link.phase == link.Phase.Idle && s.desk.room == Room.Page && s.shelf[s.pick.to_u64()].sum != 0 { s.meets(now, s.board.act == Act.Together) } else { s.play(Tune.Fails, now) }
 }
 
 /// How long both see that the game begins.

@@ -249,6 +249,9 @@ pub fn Writer.sum_all(mut w: Writer, files: [ToSum], into: Name, add: (u32, [u8]
 
 /// Ends the other process in the middle of its work. Only for one that reads: what it writes must come whole.
 pub fn Writer.cut(mut w: Writer) needs { Kernel } {
-    if w.child > 0 { let _ = Kernel.signal(w.child, 9) }
+    if w.child <= 0 { return }
+    let _ = Kernel.signal(w.child, 9)
     let _ = w.ready(true)
+    // That it did not end by itself is what we wanted.
+    w.failed = false
 }

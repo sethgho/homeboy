@@ -31,11 +31,11 @@ pub fn Shell.put(mut s: Shell, title: [u8], cart: [u8]) -> bool {
     s.put_end(name, cart, cart.len().to_u32(), link.sum(cart))
 }
 
-/// As `put`, with only the end of the cart, for a host that knows its size and its sum.
+/// As `put`, with only the end of the cart. The sum is 0 when the host makes it later, so here nothing depends on it: two files with the same cart are both there.
 pub fn Shell.put_end(mut s: Shell, name: [u8; 16], end: [u8], size: u32, sum: u32) -> bool {
     let slot = plain_slot(name, size, sum)
     let _ = slot.look(end)
-    s.add(slot)
+    s.place(slot)
 }
 
 pub fn Shell.look(mut s: Shell, slot: u32, cart: [u8]) -> bool {

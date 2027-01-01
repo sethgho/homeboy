@@ -207,7 +207,8 @@ fn Shell.glide_side(mut s: Shell, now: u32) {
 
 /// `start` is true when START went up after a press of its own.
 fn Shell.step_side(mut s: Shell, now: u32, pad: u32, press: u32, start: bool) -> u32 {
-    s.talk.news = s.talk.news & ~s.on_paper()
+    let read = s.on_paper()
+    if read != NO_GAME { s.talk.news[read.to_u64()] = false }
     let fresh = s.desk.raw & ~s.desk.raw_was
     s.desk.raw_was = s.desk.raw
     if fresh & (pixels.MENU | pixels.HOME) != 0 {

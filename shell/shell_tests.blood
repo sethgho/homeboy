@@ -227,7 +227,7 @@ test "HOME opens the talk, letters make a line, START sends it, and an answer en
     say_all(mut s, 200, false, "me Gg\n")
     assert s.thinks(200)
     say_all(mut s, 300, false, "me Gg\nhomeboy Hi\n")
-    assert !s.thinks(300) && s.talk.news == 0
+    assert !s.thinks(300) && !s.has_news(0) && !s.has_news(HOMEBOY_NEWS)
     s.feel(0, [0; 4])
     let _ = s.turn(316, 0)
     let _ = s.turn(332, pixels.B)
@@ -960,6 +960,9 @@ test "the shelf has 120 places, and a game in each of them is found" {
     for i in 0u32..120 { assert s.add(plain_slot([65 + (i % 26).to_u8(), 65 + (i / 26).to_u8(), 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0], 10 + i, 0)) }
     assert s.count == 120 && !s.add(plain_slot([66; 16], 9, 9))
     for i in 0u32..120 { assert s.find(s.shelf[i.to_u64()].title) == i }
+    // The host looks at the talk of each, and no two share a sign.
+    for i in 0u32..121 { s.news(0, i, false); s.news(16, i, i == 63 || i == 119) }
+    for i in 0u32..121 { assert s.has_news(i) == (i == 63 || i == 119) }
     assert s.find([66; 16]) == NO_GAME
     s.link.title = [66; 16]
     assert s.full()
@@ -1005,5 +1008,13 @@ test "a game with no sum does not go to the friend when the card does not give i
     s.desk.room = Room.Page
     s.board.act = Act.Together
     s.go_on(100)
-    assert s.link.phase == link.Phase.Idle && s.desk.room == Room.Page
+    assert s.link.phase == link.Phase.Idle && s.desk.room == Room.Page && s.tune == Tune.Fails
+}
+
+test "two files with the same cart are both there, with and without their sums" {
+    let end = [7u8; 688]
+    for sum in [0u32, 5] {
+        let s = blank(1)
+        assert s.put_end([65; 16], end, 900, sum) && s.put_end([66; 16], end, 900, sum) && s.count == 2
+    }
 }

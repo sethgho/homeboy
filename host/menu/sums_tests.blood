@@ -51,8 +51,7 @@ test "the shelf comes before the sums, a game stops the one who makes them, and 
         let changed = a_shelf(third, ["ONE", "TWO"])
         third.begin(changed)
         assert changed[0].known[3] == link.sum(one) && changed[1].known[3] == 0 && third.missing
-        third.need(mut changed, 1)
-        third.need(mut changed, 2)
+        assert third.need(mut changed, 1) && !third.need(mut changed, 2)
         assert changed[1].known[3] == link.sum(a_cart(262145, 3)) && third.unsaved
 
         // A game begins while the other process is at a large file: what it had is kept.
@@ -65,15 +64,30 @@ test "the shelf comes before the sums, a game stops the one who makes them, and 
         assert fourth.works
         for _ in 0..2000 { if brick.size_at(sums_here()) == 16 { break }; brick.sleep_us(500) }
         assert fourth.rest(mut large) && !fourth.works && fourth.missing && large[0].known[3] != 0 && large[1].known[3] == 0
+        // After the game it goes on with the rest. Then a player asks at once, and the other process ends.
+        let _ = fourth.look(fourth.at + SUMS_AFTER, mut large, mut w)
+        assert fourth.works && !w.failed
+        assert fourth.need(mut large, 1) && !fourth.works && large[1].known[3] == link.sum(a_cart(20000000, 2))
         fourth.close(mut large, mut w)
-        assert brick.size_at(file) == 16
+        assert brick.size_at(file) == 32
 
         // A file that is not there any more.
+        brick.remove(file)
         let fifth = read_sums(file)
         let gone = a_shelf(fifth, ["BIG"])
         fifth.begin(gone)
         brick.remove(a_file("BIG"))
         assert until_done(mut fifth, mut gone, mut w) == 0 && gone[0].known[3] == 0 && !fifth.missing && !fifth.works
+
+        // One that gives no sum does not make a start write again.
+        assert brick.write_file(file, sums_of(shelf), 0o600)
+        let sixth = read_sums(file)
+        let partly = a_shelf(sixth, ["ONE", "TWO"])
+        partly[0].known = shelf[0].known
+        partly[1].known[3] = 0
+        sixth.old = numbers_of(sums_of(partly))
+        sixth.begin(partly)
+        assert sixth.missing && !sixth.unsaved
         for name in ["ONE", "TWO", "sums"] { brick.remove(a_file(name)) }
         brick.remove(sums_here())
     }

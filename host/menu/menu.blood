@@ -397,7 +397,7 @@ fn Menu.picture(mut m: Menu, pad: u32, mut st: stage.Stage, alone: bool, chip: (
     m.shell.feel(m.player.pad.all(), m.player.pad.leans())
     let todo = m.shell.turn(now, pad)
     if todo & 255 == shell.SUM {
-        m.sums.need(mut m.shelf, ((todo >> 8) & 255).to_u64())
+        if !m.sums.need(mut m.shelf, ((todo >> 8) & 255).to_u64()) { brick.say("the card did not give the whole game, so the friend does not get it") }
         m.tell_sums()
         m.shell.go_on(now)
         todo = shell.REST

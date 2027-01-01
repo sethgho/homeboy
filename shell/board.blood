@@ -209,11 +209,15 @@ fn Shell.on_page(s: Shell) -> bool { s.desk.room == Room.Page || s.in_versions()
 
 /// Where a cartridge goes. One that nobody must see gets small and dark where it is.
 fn Shell.goal(s: Shell, slot: u32) -> Spot {
+    let (row, many) = s.row_of(s.board.tab)
+    s.goal_in(row, many, slot)
+}
+/// The same for somebody who has the row of the open tab: in each picture all games ask, and each row takes a look at all games.
+fn Shell.goal_in(s: Shell, row: [u8; 120], many: u32, slot: u32) -> Spot {
     let now = s.board.spots[slot.to_u64()]
     let tab = s.system_of(slot)
     let picked = slot == s.game() && tab == s.board.tab
     if tab == s.board.leaves { return now }
-    let (row, many) = s.row_of(s.board.tab)
     let at = if tab == s.board.tab { place_in(row, many, slot) } else { NOBODY }
     if at == NOBODY { return Spot { wide: 0.0, light: 0.0, ..now } }
     let (x, y) = s.cell(at)
@@ -263,9 +267,10 @@ fn Shell.glide_board(mut s: Shell) {
         }
     }
     let part = if s.drops != 0 { 0.13 } else { 0.24 }
+    let (row, many) = s.row_of(s.board.tab)
     for i in 0..s.games() {
         let k = i.to_u64()
-        let to = s.goal(i)
+        let to = s.goal_in(row, many, i)
         let at = s.board.spots[k]
         // One that was not there comes up at its place.
         if at.wide < 1.0 { at = if to.wide > 0.0 { Spot { wide: to.wide * 0.6, light: 0.0, ..to } } else { NO_SPOT } }

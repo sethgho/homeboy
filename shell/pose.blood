@@ -109,9 +109,9 @@ pub fn Shell.pose(mut s: Shell, what: str, now: u32, mut st: stage.Stage) {
         for i in 0..60 { s.glide(now) }
     }
     // What is news: the talk with Homeboy, the picked game and the game after it.
-    if what.contains("wrote") { s.talk.news = 1u64 << HOMEBOY_NEWS }
-    if what.contains("sign") { s.talk.news = s.talk.news | (1u64 << s.pick) }
-    if what.contains("next") { s.talk.news = s.talk.news | (1u64 << (s.pick + 1)) }
+    if what.contains("wrote") { s.talk.news[HOMEBOY_NEWS.to_u64()] = true }
+    if what.contains("sign") { s.talk.news[s.pick.to_u64()] = true }
+    if what.contains("next") { s.talk.news[s.pick.to_u64() + 1] = true }
     s.desk.facts = Facts { volume: 8, light: 6, lights: 2, color: if what.contains("lamps") { ALL_COLORS } else { first_color(s.link.me) }, lamp: first_color(s.link.me), home: 0, version: [0; 8], ears: true, quiet: what.contains("quiet") }
     s.desk.spoken_at = now
     for i in 0..90 { s.draw(now, mut st) }

@@ -6,7 +6,7 @@ const MOST_WORDS: u64 = 1000
 /// The name of the talk with Homeboy. Each other talk has the name of its game, with no spaces.
 const HOMEBOY: [u8; 16] = [72, 79, 77, 69, 66, 79, 89, 0, 0, 0, 0, 0, 0, 0, 0, 0]
 /// Its place between the news. The places before it are the slots of the shelf.
-pub const HOMEBOY_NEWS: u32 = 63
+pub const HOMEBOY_NEWS: u32 = 120
 const LETTERS: [str; 4] = ["1234567890", "QWERTYUIOP", "ASDFGHJKL'", "ZXCVBNM,.?"]
 
 /// X in the letters: the player holds it and talks, and then the handheld writes down what he said.
@@ -44,9 +44,9 @@ struct Talk {
     busy: bool,
     /// The three dots, from 0 for away to 1.
     dots: f32,
-    /// One bit for each talk with something that he did not see, and one for each that the host looked at.
-    news: u64,
-    looked: u64,
+    /// The talks with something that he did not see, and those that the host looked at: one for each slot of the shelf, and then the one with Homeboy.
+    news: [bool; 121],
+    looked: [bool; 121],
     /// The crib answers.
     up: bool,
     /// How far up the player looks, in dots.
@@ -62,7 +62,7 @@ struct Talk {
 
 fn new_talk() -> Talk {
     Talk {
-        name: HOMEBOY, said: [0; 4096], said_size: 0, total: 0, loaded: false, high: 0.0, rise: 0.0, words: [0; 1000], count: 0, words_for: HOMEBOY, x: 4, y: 2, waits_from: 0, waits_for: HOMEBOY, busy: false, dots: 0.0, news: 0, looked: 0,
+        name: HOMEBOY, said: [0; 4096], said_size: 0, total: 0, loaded: false, high: 0.0, rise: 0.0, words: [0; 1000], count: 0, words_for: HOMEBOY, x: 4, y: 2, waits_from: 0, waits_for: HOMEBOY, busy: false, dots: 0.0, news: [false; 121], looked: [false; 121],
         up: false, back: 0.0, ear: Ear.Rests, ear_from: 0, bars: [0.0; 40], deaf_at: 0, undo_at: 0,
     }
 }
@@ -159,12 +159,12 @@ pub fn Shell.hear(mut s: Shell, now: u32, up: bool, busy: bool, total: u32, tail
 
 /// The host looks if there is something that he did not see: `place` is a slot of the shelf or `HOMEBOY_NEWS`.
 pub fn Shell.news(mut s: Shell, now: u32, place: u32, there: bool) {
-    let bit = 1u64 << place
-    let first = s.talk.looked & bit == 0
-    s.talk.looked = s.talk.looked | bit
-    if !there { s.talk.news = s.talk.news & ~bit }
-    if !there || s.talk.news & bit != 0 || (s.reads() && s.on_paper() == bit) { return }
-    s.talk.news = s.talk.news | bit
+    let i = place.to_u64()
+    let first = !s.talk.looked[i]
+    s.talk.looked[i] = true
+    if !there { s.talk.news[i] = false }
+    if !there || s.talk.news[i] || (s.reads() && s.on_paper() == place) { return }
+    s.talk.news[i] = true
     // What is there at the start is not new.
     if !first { s.play(Tune.Asks, now) }
 }
@@ -172,13 +172,13 @@ pub fn Shell.news(mut s: Shell, now: u32, place: u32, there: bool) {
 /// He sees the talk on the paper, so nothing in it is news.
 pub fn Shell.reads(s: Shell) -> bool { s.desk.room == Room.Side && !s.link.busy() }
 
-fn Shell.has_news(s: Shell, place: u32) -> bool { s.talk.news & (1u64 << place) != 0 }
+fn Shell.has_news(s: Shell, place: u32) -> bool { s.talk.news[place.to_u64()] }
 
-/// The bit of the talk on the paper.
-fn Shell.on_paper(s: Shell) -> u64 {
-    if s.with_homeboy() { return 1u64 << HOMEBOY_NEWS }
-    for i in 0..s.count { if same_title(talk_of(s.shelf[i.to_u64()].title), s.talk.name) { return 1u64 << i } }
-    0
+/// Whose talk is on the paper: a slot, `HOMEBOY_NEWS`, or NO_GAME.
+fn Shell.on_paper(s: Shell) -> u32 {
+    if s.with_homeboy() { return HOMEBOY_NEWS }
+    for i in 0..s.count { if same_title(talk_of(s.shelf[i.to_u64()].title), s.talk.name) { return i } }
+    NO_GAME
 }
 
 /// Where the line begins that ends at `end`.

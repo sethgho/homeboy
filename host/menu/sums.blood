@@ -33,11 +33,11 @@ fn known_of(list: [u32], file: brick.Name, size: u32, time: u32) -> [u32; 4] {
 /// After the last game of the start is on the shelf.
 fn Sums.begin(mut s: Sums, shelf: Vec<Cart>) needs { brick.Kernel } {
     brick.remove(sums_here())
-    let same = s.old.len() == shelf.len() * 4
-    for i in 0..shelf.len() {
-        if shelf[i].known[3] == 0 { s.missing = true }
-        if same { for k in 0u64..4 { if s.old[i * 4 + k] != shelf[i].known[k] { same = false } } }
-    }
+    for cart in shelf { if cart.known[3] == 0 { s.missing = true } }
+    // The card gets the file only when something in it is new.
+    let now = numbers_of(sums_of(shelf))
+    let same = s.old.len() == now.len()
+    if same { for i in 0..now.len() { if s.old[i] != now[i] { same = false } } }
     s.unsaved = !same
     s.old = []
     s.at = brick.now_ms()
@@ -61,7 +61,7 @@ fn Sums.look(mut s: Sums, now: u32, mut shelf: Vec<Cart>, mut writer: brick.Writ
         s.works = files.len() > 0 && !s.worker.failed
         s.missing = s.works
         s.worker.failed = false
-    } else if s.unsaved && writer.ready(false) {
+    } else if s.unsaved && writer.ready(false) && !writer.failed {
         s.unsaved = false
         writer.write(s.file, sums_of(shelf), 0o644)
     }
@@ -85,12 +85,16 @@ fn Sums.take(mut s: Sums, mut shelf: Vec<Cart>) -> bool needs { brick.Kernel } {
     new
 }
 
-/// A player waits for this one: he plays with his friend, or gives a game.
-fn Sums.need(mut s: Sums, mut shelf: Vec<Cart>, slot: u64) needs { brick.Kernel } {
-    let _ = s.take(mut shelf)
-    if slot >= shelf.len() || shelf[slot].known[3] != 0 { return }
+/// A player waits for this one: he plays with his friend, or gives a game. False when the card does not give it.
+fn Sums.need(mut s: Sums, mut shelf: Vec<Cart>, slot: u64) -> bool needs { brick.Kernel } {
+    // Two who read the card at once are both slow.
+    if !s.rest(mut shelf) { let _ = s.take(mut shelf) }
+    s.at = brick.now_ms()
+    if slot >= shelf.len() { return false }
+    if shelf[slot].known[3] != 0 { return true }
     shelf[slot].known[3] = brick.sum_file(shelf[slot].file, shelf[slot].known[1].to_u64()) { before, piece => link.sum_on(before, piece) }
-    s.unsaved = true
+    s.unsaved = s.unsaved || shelf[slot].known[3] != 0
+    shelf[slot].known[3] != 0
 }
 
 /// Nothing reads the card beside a game. What is not done begins again after it.
