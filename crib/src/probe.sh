@@ -25,12 +25,17 @@ fact hall "$(one $tmp/homeboy-hall)"
 log=$tmp/handheld/log
 fact broke "$(grep -c '^our menu broke' $log 2> /dev/null)"
 fact hung "$(grep -c '^a game hangs' $log 2> /dev/null)"
-# The last six starts of games on the graphics chip, the newest last: how long it took in ms, how many programs of the chip it made, how many were there, and how many pictures the game counted at its end, or `-` with no end: it goes on, or it was killed. An end with no start is 0/0/0: no picture came, or the game is from before this line was in the engine. The log does not name the game.
+# The last six starts of games on the graphics chip, the newest last: how long it took in ms, how many programs of the chip it made, how many were there, and how many pictures the game counted at its end, or `-` with no end: it goes on, or it was killed. An end with no start is 0/0/0: no picture came, or the game is from before this line was in the engine. Then its title and its version, from the line that our menu writes before: `-` and 0 when the menu is from before that line.
 fact starts "$(awk '
-  /^the start took [0-9.]+ ms/ { made = there = 0; for (i = 5; i < NF; i++) { if ($i == "made") made = $(i + 1); if ($i == "and") there = $(i + 1) } start[++n] = int($4) "/" made + 0 "/" there + 0; shown[n] = "-"; open = 1 }
-  /^a game hangs/ { open = 0 }
-  /^it ended by: / { if (!open) start[++n] = "0/0/0"; shown[n] = match($0, /[0-9]+ pictures/) ? substr($0, RSTART, RLENGTH) + 0 : 0; open = 0 }
-  END { for (i = n > 6 ? n - 5 : 1; i <= n; i++) { printf "%s%s/%s", gap, start[i], shown[i]; gap = " " } }' $log 2> /dev/null)"
+  function game() { title = named; version = number; named = "-"; number = 0; return "/" title "/" version }
+  BEGIN { named = "-"; number = 0 }
+  /^a game starts: [A-Z0-9-]+ [0-9]+$/ { named = $4; number = $5; open = 0 }
+  /^the start took [0-9.]+ ms/ { made = there = 0; for (i = 5; i < NF; i++) { if ($i == "made") made = $(i + 1); if ($i == "and") there = $(i + 1) } start[++n] = int($4) "/" made + 0 "/" there + 0; shown[n] = "-"; whose[n] = game(); open = 1 }
+  # A game that our menu ends can still say so itself. That is no game of its own.
+  /^a game hangs/ { if (open) open = 2 }
+  /^it ended by: / && open == 2 { open = 0; next }
+  /^it ended by: / { if (!open) { start[++n] = "0/0/0"; whose[n] = game() } shown[n] = match($0, /[0-9]+ pictures/) ? substr($0, RSTART, RLENGTH) + 0 : 0; open = 0 }
+  END { for (i = n > 6 ? n - 5 : 1; i <= n; i++) { printf "%s%s/%s%s", gap, start[i], shown[i], whose[i]; gap = " " } }' $log 2> /dev/null)"
 # The chip of the Wi-Fi took a packet and did not send it in 15 seconds. This counts the last ten minutes, so that the next one is told again. The clock of the kernel's lines stands still in a sleep, and this one does too.
 clock=$(awk '/^now at/ { printf "%d", $3 / 1e9; exit }' $proc/timer_list 2> /dev/null)
 fact radio "$(dmesg 2> /dev/null | awk -v now="${clock:-0}" -F '[][]' '/TX confirm timeout/ && $2 + 600 > now { n++ } END { print n + 0 }')"

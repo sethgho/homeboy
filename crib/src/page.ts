@@ -40,7 +40,11 @@ export function told(health: Health, store: Store, who: Handheld, now: number): 
   const last = health.last(who);
   const faults = health.troubles().filter((one) => one.who === who).map(({ text, since }) => `\n  FAULT since ${new Date(since).toISOString()}: ${text}`).join("");
   if (last === undefined) return `handheld ${who} (${NAME[who]}): no look has found it yet${faults}`;
-  const starts = last.reading.starts?.map(({ ms, made, there, pictures }) => ms === 0 ? "\n  a game on the chip ended with no first picture, or it is an old one" : `\n  a game on the chip started in ${(ms / 1000).toFixed(1)} s: ${made} programs made, ${there} were there, ${pictures === undefined ? "no end seen" : `${pictures} pictures counted`}`).join("") ?? "";
+  const starts = last.reading.starts?.map(({ ms, made, there, pictures, game, version }) => {
+    const name = `${game ?? "a game on the chip"}${version === undefined ? "" : ` ${version}`}`;
+    if (ms === 0) return `\n  ${name} ended with no first picture, or it has an old engine`;
+    return `\n  ${name} started in ${(ms / 1000).toFixed(1)} s: ${made} programs made, ${there} were there, ${pictures === undefined ? "no end seen" : `${pictures} pictures counted`}`;
+  }).join("") ?? "";
   const drawn = health.drawn(who, now - SHOWN).map(({ game, version, mean, most, late, seconds }) => `\n  ${game}${version === undefined ? "" : ` ${version}`}: ${mean.toFixed(1)} ms a picture, at most ${most.toFixed(1)}, ${late} late in ${seconds} s`).join("");
   return `handheld ${who} (${NAME[who]}): seen ${ago(now - last.at)}${isHere(last.at, now) ? "" : " (off, asleep or on no Wi-Fi)"}; ${numbers(last.reading, store.version(who)?.hash).map(([name, value]) => `${name.toLowerCase()} ${value}`).join("; ")}${faults || "\n  no faults"}${starts}${drawn}`;
 }
