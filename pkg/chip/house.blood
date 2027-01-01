@@ -12,6 +12,8 @@ const REACH: f32 = 10.0
 const FAR: f32 = 4.5
 
 @derive(Copy) struct Mark { cell: u16, casts: bool }
+/// One face on the chip: four corners of seven words.
+const FACE_BYTES: u64 = 112
 /// So many places of the list, for one surface.
 @derive(Copy) struct Run { surface: u32, lamp: bool, first: u32, many: u32 }
 
@@ -20,6 +22,13 @@ const FAR: f32 = 4.5
 
 struct House {
     number: u32, list: u32, points: u32, index: [u32; 3], turn: u64, light: u32, side: u32, ground: [f32; 2], across: u32,
+    /// The plan of this house and its points of light.
+    plan: scene.Plan, of_light: Vec<scene.Point>,
+    /// Another number when it is another house, and the same when only some faces of it changed.
+    line: u32,
+    /// So many pictures were drawn in a house, and where its faces are on the chip.
+    pictures: u32, walls: Walls,
+    /// For each place on the chip.
     marks: Vec<Mark>,
     /// What goes to the chip when the house changes: seven words for each corner.
     words: Vec<u32>,
@@ -30,7 +39,7 @@ struct House {
     air: u32, air_points: u32,
 }
 
-const NO_HOUSE: House = House { number: 0, list: 0, points: 0, index: [0; 3], turn: 0, light: 0, side: 0, ground: [1.0; 2], across: 1, marks: [], words: [], order: [], begins: [], casters: [], out: [], plain: [], runs: [], dark_first: 0, dark_many: 0, air: 0, air_points: 0 }
+const NO_HOUSE: House = House { number: 0, list: 0, points: 0, index: [0; 3], turn: 0, light: 0, side: 0, ground: [1.0; 2], across: 1, plan: scene.Plan { faces: 0, wide: 0, deep: 0, step: 1.0, across: 0 }, of_light: [], line: 0, pictures: 0, walls: NO_WALLS, marks: [], words: [], order: [], begins: [], casters: [], out: [], plain: [], runs: [], dark_first: 0, dark_many: 0, air: 0, air_points: 0 }
 
 const ROOMS: [str; 6] = ["#define WALL\n", "#define WALL\n#define SHINE\n", "#define WALL\n#define COVER\n#define SHINE\n", "#define THING\n#define SHINE\n", "#define MAN\n#define SHINE\n", "#define THING\n#define COVER\n#define SHINE\n"]
 
@@ -62,14 +71,30 @@ fn part8(x: f32) -> u32 { (std.f32.clamp(x, 0.0, 1.0) * 255.0 + 0.5).to_u32() }
 /// A number in 16 bits, as the chip has them. Nothing here is below 0 or above 60000.
 fn half(x: f32) -> u32 { if x < 0.0001 { 0 } else { (std.f32.min(x, 60000.0).to_bits() >> 13) - 0x1c000 } }
 
+/// The seven words for each corner of a face.
+fn put_face(mut words: Vec<u32>, n: u64, f: scene.Face) {
+    let to = n * 28
+    let (at, along, up) = (flipped(f.at), flipped(f.along), flipped(f.up))
+    let (x, y) = (along.one_long(), up.one_long())
+    let z = x.cross(y)
+    let (over, right) = (four(z.x, z.y, z.z, std.f32.clamp(f.light * 0.5, 0.0, 1.0)), four(x.x, x.y, x.z, 1.0))
+    for (a, b) in [(0.0f32, 0.0f32), (1.0, 0.0), (1.0, 1.0), (0.0, 1.0)] {
+        let p = at.plus(along.times(a)).plus(up.times(b))
+        words[to] = p.x.to_bits(); words[to + 1] = p.y.to_bits(); words[to + 2] = p.z.to_bits()
+        words[to + 3] = over
+        words[to + 4] = right
+        words[to + 5] = (f.left + f.wide * a).to_bits(); words[to + 6] = (f.top + f.high * (1.0 - b)).to_bits()
+        to = to + 7
+    }
+}
+
 /// Takes the house that the game just made. `faces` come cell for cell.
-/// A game that breaks walls comes here in the middle of a play. So the memory stays from one time to the next, and what goes to the chip is whole words: a push for each byte took twice as long.
-pub fn Chip.build_house(mut c: Chip, number: u32, plan: scene.Plan, faces: [scene.Face], points: [scene.Point]) needs { Gl } {
+/// A game that breaks walls comes here in the middle of a play. So the memory stays from one time to the next, and only the faces that are new go to the chip: walls.blood.
+pub fn Chip.build_house(mut c: Chip, number: u32, plan: scene.Plan, faces: [scene.Face], points: [scene.Point]) needs { Gl, Memory } {
     let h = c.house
     c.house = NO_HOUSE
     h.number = number
     let many = std.num.min(plan.faces.to_u64(), scene.FACES)
-    let (wide, deep) = (plan.wide.to_u64(), plan.deep.to_u64())
     if h.list == 0 {
         let id = [0u32]
         Gl.lists(1, mut id)
@@ -84,52 +109,92 @@ pub fn Chip.build_house(mut c: Chip, number: u32, plan: scene.Plan, faces: [scen
         h.light = picture(0x0de1, false, false, false)
         h.side = picture(0x0de1, false, false, false)
     }
+    // A house on another ground is another house, also when its faces are the same.
+    let on = plan.across == h.plan.across && plan.wide == h.plan.wide && plan.deep == h.plan.deep && plan.step == h.plan.step
     h.across = std.num.max(plan.across, 1)
     h.ground = [1.0 / (plan.wide.to_f32() * plan.step), 1.0 / (plan.deep.to_f32() * plan.step)]
-    if h.words.len() < many * 28 { h.words = std.Vec.filled<u32>(many * 35, 0) }
-    let to = 0u64
-    h.marks.clear()
+    Gl.bind_buffer(0x8892, h.points)
+    let part = h.walls.take(faces, many, h.pictures)
+    if !(part && h.mend(faces)) { h.fill(faces, many) }
+    if h.walls.other || !on { h.line = h.line + 1 }
+    h.sort(faces, many, c.needs.len())
+    if !(on && h.same_light(points)) { h.lights(plan, points) }
+    h.plan = plan
+    c.house = h
+}
+
+/// The new faces go to places that the chip does not read, so it need not wait for them. False when the driver lost the memory, and then all must go there again.
+fn House.mend(mut h: House, faces: [scene.Face]) -> bool needs { Gl, Memory } {
+    let fresh = h.walls.fresh.len()
+    for n in 0..fresh { put_face(mut h.words, n, faces[h.walls.fresh[n].to_u64()]) }
+    let n = 0u64
+    while n < fresh {
+        // Places that come one after the other go there together.
+        let (first, place) = (n, h.walls.places[h.walls.fresh[n].to_u64()].to_u64())
+        n = n + 1
+        while n < fresh && h.walls.places[h.walls.fresh[n].to_u64()].to_u64() == place + n - first { n = n + 1 }
+        let (from, size) = ((place * FACE_BYTES).to_i64(), (n - first) * FACE_BYTES)
+        // To write, and not in the order of what the chip still has to do.
+        let there = Gl.open_part(0x8892, from, size.to_i64(), 0x22)
+        // A page has no such thing.
+        if there == 0 { Gl.part_words(0x8892, from, size.to_i64(), h.words[first * 28..n * 28]); continue }
+        let _ = Memory.put(there, h.words[first * 28..n * 28], size)
+        if Gl.close_part(0x8892) == 0 { return false }
+    }
+    true
+}
+
+fn House.fill(mut h: House, faces: [scene.Face], many: u64) needs { Gl } {
+    // The driver lost it after `take` gave out the places, so they are not always in a row.
+    if h.words.len() < h.walls.room * 28 { h.words = std.Vec.filled<u32>(h.walls.room * 28, 0) }
+    for i in 0..many { put_face(mut h.words, h.walls.places[i].to_u64(), faces[i]) }
+    Gl.fill_words(0x8892, (h.walls.room * FACE_BYTES).to_i64(), h.words, 0x88e4)
+}
+
+/// All faces of one surface together, by their places.
+fn House.sort(mut h: House, faces: [scene.Face], many: u64, surfaces: u64) {
+    if h.marks.len() < h.walls.room { h.marks = std.Vec.filled<Mark>(h.walls.room, Mark { cell: 0, casts: false }) }
+    if h.order.len() < many { h.order = std.Vec.filled<u16>(h.walls.room, 0) }
+    for i in h.walls.fresh { let f = faces[i.to_u64()]; h.marks[h.walls.places[i.to_u64()].to_u64()] = Mark { cell: cell_of(f), casts: f.casts != 0 } }
     h.casters.clear()
-    let counts = std.Vec.filled<u32>(c.needs.len() + 1, 0)
+    let counts = std.Vec.filled<u32>(surfaces + 1, 0)
     for i in 0..many {
         let f = faces[i]
-        let (at, along, up) = (flipped(f.at), flipped(f.along), flipped(f.up))
-        let (x, y) = (along.one_long(), up.one_long())
-        let z = x.cross(y)
-        let (over, right) = (four(z.x, z.y, z.z, std.f32.clamp(f.light * 0.5, 0.0, 1.0)), four(x.x, x.y, x.z, 1.0))
-        for (a, b) in [(0.0f32, 0.0f32), (1.0, 0.0), (1.0, 1.0), (0.0, 1.0)] {
-            let p = at.plus(along.times(a)).plus(up.times(b))
-            h.words[to] = p.x.to_bits(); h.words[to + 1] = p.y.to_bits(); h.words[to + 2] = p.z.to_bits()
-            h.words[to + 3] = over
-            h.words[to + 4] = right
-            h.words[to + 5] = (f.left + f.wide * a).to_bits(); h.words[to + 6] = (f.top + f.high * (1.0 - b)).to_bits()
-            to = to + 7
-        }
-        h.marks.push(Mark { cell: std.num.min(f.cell, 4095).to_u16(), casts: f.casts != 0 })
-        if f.casts != 0 { h.casters.push(i.to_u16()) }
-        let s = std.num.min(f.surface.to_u64(), c.needs.len() - 1)
+        if f.casts != 0 { h.casters.push(h.walls.places[i]) }
+        let s = std.num.min(f.surface.to_u64(), surfaces - 1)
         counts[s] = counts[s] + 1
     }
-    // All faces of one surface together.
-    h.begins = []
+    h.begins.clear()
     let sum: u32 = 0
     for k in 0..counts.len() { h.begins.push(sum); sum = sum + counts[k]; counts[k] = 0 }
-    if h.order.len() < many { h.order = std.Vec.filled<u16>(many + many / 4, 0) }
     for i in 0..many {
-        let s = std.num.min(faces[i].surface.to_u64(), c.needs.len() - 1)
-        h.order[(h.begins[s] + counts[s]).to_u64()] = i.to_u16()
+        let s = std.num.min(faces[i].surface.to_u64(), surfaces - 1)
+        h.order[(h.begins[s] + counts[s]).to_u64()] = h.walls.places[i]
         counts[s] = counts[s] + 1
     }
     let most = (many + h.casters.len()) * 6 + 6
     if h.out.len() < most { h.out = std.Vec.filled<u16>(most + most / 4, 0) }
     if h.plain.len() < most { h.plain = std.Vec.filled<u16>(most + most / 4, 0) }
-    Gl.bind_buffer(0x8892, h.points)
-    Gl.fill_words(0x8892, (many * 112).to_i64(), h.words, 0x88e4)
-    // The light: how much, and from where. How far it is becomes a number below 1, so that near ones are exact.
-    let much: Vec<u8> = std.Vec.with_capacity(wide * deep * 8)
-    let way: Vec<u8> = std.Vec.with_capacity(wide * deep * 4)
-    for i in 0..wide * deep {
+}
+
+/// If the light is that of the last time. `of_light` has what the chip has.
+fn House.same_light(h: House, points: [scene.Point]) -> bool {
+    for i in 0..h.of_light.len() {
+        let (a, b) = (h.of_light[i], points[i])
+        if !same_spot(a.color, b.color) || a.x != b.x || a.y != b.y || a.high != b.high || a.open != b.open { return false }
+    }
+    true
+}
+
+/// The light: how much, and from where. How far it is becomes a number below 1, so that near ones are exact.
+fn House.lights(mut h: House, plan: scene.Plan, points: [scene.Point]) needs { Gl } {
+    let all = plan.wide.to_u64() * plan.deep.to_u64()
+    let much: Vec<u8> = std.Vec.with_capacity(all * 8)
+    let way: Vec<u8> = std.Vec.with_capacity(all * 4)
+    h.of_light.clear()
+    for i in 0..all {
         let p = points[i]
+        h.of_light.push(p)
         push_u32(mut much, half(p.color.x) | (half(p.color.y) << 16))
         push_u32(mut much, half(p.color.z) | (half(p.open) << 16))
         let d = std.f32.sqrt(p.x * p.x + p.y * p.y)
@@ -140,7 +205,6 @@ pub fn Chip.build_house(mut c: Chip, number: u32, plan: scene.Plan, faces: [scen
     Gl.picture_of(0x0de1, 0, 0x881a, plan.wide.to_i32(), plan.deep.to_i32(), 0, 0x1908, 0x140b, much)
     Gl.bind_picture(0x0de1, h.side)
     Gl.picture_of(0x0de1, 0, 0x8058, plan.wide.to_i32(), plan.deep.to_i32(), 0, 0x1908, 0x1401, way)
-    c.house = h
 }
 
 /// How well the lamp gets to a cell: 0 not at all.
@@ -210,6 +274,7 @@ fn six(mut to: Vec<u16>, at: u64, face: u16) {
 /// The list goes to the chip. It still reads the last ones, so there are three.
 fn House.send(mut h: House) needs { Gl } {
     h.turn = (h.turn + 1) % 3
+    h.pictures = h.pictures.wrapping_add(1)
     Gl.bind_list(h.list)
     Gl.bind_buffer(0x8893, h.index[h.turn])
     let size = (h.dark_first + h.dark_many).to_u64()

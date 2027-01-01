@@ -29,14 +29,14 @@ const LIGHTS: [str; 2] = ["", "#define SUN\n"]
 
 /// One picture of the shadow of what stands, for which sun and which place it is, how the sun sees it, and which things are in it.
 struct Still { picture: u32, frame: u32, for_: StillFor, sees: [f32; 16], stands: Vec<u64> }
-fn no_still() -> Still { Still { picture: 0, frame: 0, for_: StillFor { made: false, still: 0, house: 0, to: v(0.0, 0.0, 0.0), place: v(0.0, 0.0, 0.0), wide: 0.0 }, sees: NO_SHADE, stands: [] } }
-@derive(Copy) struct StillFor { made: bool, still: u32, house: u32, to: stage.Vec3, place: stage.Vec3, wide: f32 }
-fn StillFor.of(s: scene.Scene) -> StillFor { StillFor { made: true, still: s.sun.still, house: s.house, to: s.sun.to, place: s.sun.place, wide: s.sun.place_wide } }
-fn StillFor.same(a: StillFor, b: StillFor) -> bool { a.goes_on(b) && a.to.x == b.to.x && a.to.y == b.to.y && a.to.z == b.to.z && a.place.x == b.place.x && a.place.y == b.place.y && a.place.z == b.place.z }
-/// If the shadow for `a` is still good for some pictures when the game wants the one for `b`: the same things in the same house, the sun not far from where it was, and the place on each axis half as far away as it is wide at most.
+fn no_still() -> Still { Still { picture: 0, frame: 0, for_: StillFor { made: false, still: 0, house: 0, line: 0, to: v(0.0, 0.0, 0.0), place: v(0.0, 0.0, 0.0), wide: 0.0 }, sees: NO_SHADE, stands: [] } }
+@derive(Copy) struct StillFor { made: bool, still: u32, house: u32, line: u32, to: stage.Vec3, place: stage.Vec3, wide: f32 }
+fn StillFor.of(s: scene.Scene, line: u32) -> StillFor { StillFor { made: true, still: s.sun.still, house: s.house, line: if s.house == 0 { 0 } else { line }, to: s.sun.to, place: s.sun.place, wide: s.sun.place_wide } }
+fn StillFor.same(a: StillFor, b: StillFor) -> bool { a.goes_on(b) && a.house == b.house && a.to.x == b.to.x && a.to.y == b.to.y && a.to.z == b.to.z && a.place.x == b.place.x && a.place.y == b.place.y && a.place.z == b.place.z }
+/// If the shadow for `a` is still good for some pictures when the game wants the one for `b`: the same things in the same house, of which some walls may have changed, the sun not far from where it was, and the place on each axis half as far away as it is wide at most.
 fn StillFor.goes_on(a: StillFor, b: StillFor) -> bool {
     let way = b.place.minus(a.place)
-    a.made && a.still == b.still && a.house == b.house && a.wide == b.wide && a.to.dot(b.to) > 0.99 && std.f32.max(std.f32.abs(way.x), std.f32.abs(way.z)) <= a.wide * 0.5
+    a.made && a.still == b.still && a.line == b.line && a.wide == b.wide && a.to.dot(b.to) > 0.99 && std.f32.max(std.f32.abs(way.x), std.f32.abs(way.z)) <= a.wide * 0.5
 }
 
 struct Day {
@@ -113,10 +113,10 @@ fn Still.make(mut t: Still) needs { Gl } {
 }
 
 /// Draws the shadow of what stands, but only what is not in it yet, and says how the sun sees the picture that is ready.
-/// When the place goes on with the eye, or the sun a little, the new picture is made behind the old one, some things in each picture of the game. The old one stays until all of it is there, so no shadow goes away.
+/// When the place goes on with the eye, the sun a little, or a wall breaks, the new picture is made behind the old one, some things in each picture of the game. The old one stays until all of it is there, so no shadow goes away.
 fn Chip.rest(mut c: Chip, s: scene.Scene) -> [f32; 16] needs { Gl } {
     if s.sun.place_wide <= 0.0 { return NO_SHADE }
-    let (want, shown) = (StillFor.of(s), c.day.still)
+    let (want, shown) = (StillFor.of(s, c.house.line), c.day.still)
     let had = c.day.stills[shown].for_
     let full = c.day.stills[shown].stands.len() >= STOOD
     if had.same(want) && !full {
@@ -124,7 +124,8 @@ fn Chip.rest(mut c: Chip, s: scene.Scene) -> [f32; 16] needs { Gl } {
         c.stand(s, shown, 0xffffffff)
         return c.day.stills[shown].sees
     }
-    if !had.goes_on(want) {
+    // A film draws some pictures only, so there all of it comes at once.
+    if !had.goes_on(want) || !c.in_time {
         c.day.making = false
         c.begin_still(want, shown)
         c.stand(s, shown, 0xffffffff)

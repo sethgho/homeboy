@@ -1,0 +1,130 @@
+/// Which faces of a house are new on the chip. A game that breaks a wall gives its whole house again, and nearly all of it is the same: so each face keeps its place on the chip, and only the others go there.
+/// A place that is free again rests for some pictures, because the chip may still read it. So a new face can go to its place at once, and nothing waits.
+namespace chip
+
+/// So many pictures the chip may be behind, and some more.
+const LIES_FREE: u32 = 6
+const NOWHERE: u16 = 0xffff
+
+/// Faces of one cell that come one after the other. `next` is the next such piece of the same cell.
+@derive(Copy) struct Stretch { cell: u16, first: u16, many: u16, next: u16, found: bool }
+@derive(Copy) struct Resting { place: u16, until: u32 }
+
+struct Walls {
+    /// What lies at each place, and how many places the chip has room for.
+    there: Vec<scene.Face>, room: u64, used: u64,
+    /// The place of each face, in the order of the game, now and the last time.
+    places: Vec<u16>, were: Vec<u16>,
+    stretches: Vec<Stretch>, old: Vec<Stretch>, of_cell: Vec<u16>,
+    /// The places that rest, the one that is free first at `front`. It goes round.
+    resting: Vec<Resting>, front: u64, many_resting: u64,
+    /// The faces that the chip does not have yet, by their number in the order of the game.
+    fresh: Vec<u16>, gone: Vec<u16>,
+    /// More than half of the faces are new, so this is another house.
+    other: bool,
+}
+const NO_WALLS: Walls = Walls { there: [], room: 0, used: 0, places: [], were: [], stretches: [], old: [], of_cell: [], resting: [], front: 0, many_resting: 0, fresh: [], gone: [], other: true }
+
+fn cell_of(f: scene.Face) -> u16 { std.num.min(f.cell, 4095).to_u16() }
+fn same_spot(a: stage.Vec3, b: stage.Vec3) -> bool { a.x == b.x && a.y == b.y && a.z == b.z }
+fn same_face(a: scene.Face, b: scene.Face) -> bool {
+    same_spot(a.at, b.at) && same_spot(a.along, b.along) && same_spot(a.up, b.up) && a.left == b.left && a.top == b.top && a.wide == b.wide && a.high == b.high && a.surface == b.surface && a.cell == b.cell && a.light == b.light && a.casts == b.casts
+}
+
+/// Finds a place for each of the first `many` faces. `now` counts the pictures. True when most of the house is there already, and then `fresh` says what must go to the chip; false when all of it must.
+fn Walls.take(mut w: Walls, faces: [scene.Face], many: u64, now: u32) -> bool {
+    w.other = true
+    if w.room == 0 { w.whole(faces, many); return false }
+    std.mem.swap(mut w.places, mut w.were)
+    std.mem.swap(mut w.stretches, mut w.old)
+    w.cut(faces, many)
+    w.places.clear()
+    w.fresh.clear()
+    w.gone.clear()
+    for n in 0..w.old.len() {
+        let i = w.old.len() - 1 - n
+        let cell = w.old[i].cell.to_u64()
+        w.old[i].next = w.of_cell[cell]
+        w.of_cell[cell] = i.to_u16()
+    }
+    for s in w.stretches {
+        let (first, size) = (s.first.to_u64(), s.many.to_u64())
+        let k = w.of_cell[s.cell.to_u64()]
+        let (begin, had) = if k == NOWHERE { (0u64, 0u64) } else { (w.old[k.to_u64()].first.to_u64(), w.old[k.to_u64()].many.to_u64()) }
+        if k != NOWHERE { w.old[k.to_u64()].found = true; w.of_cell[s.cell.to_u64()] = w.old[k.to_u64()].next }
+        // What is the same from the front, and then from the back. The rest in the middle is new.
+        let most = std.num.min(size, had)
+        let head = 0u64
+        while head < most && same_face(faces[first + head], w.there[w.were[begin + head].to_u64()]) { head = head + 1 }
+        let tail = 0u64
+        while tail < most - head && same_face(faces[first + size - 1 - tail], w.there[w.were[begin + had - 1 - tail].to_u64()]) { tail = tail + 1 }
+        for i in 0..head { w.places.push(w.were[begin + i]) }
+        for i in head..size - tail { w.fresh.push((first + i).to_u16()); w.places.push(NOWHERE) }
+        for i in had - tail..had { w.places.push(w.were[begin + i]) }
+        for i in head..had - tail { w.gone.push(w.were[begin + i]) }
+    }
+    for s in w.old {
+        w.of_cell[s.cell.to_u64()] = NOWHERE
+        if !s.found { for i in s.first..s.first + s.many { w.gone.push(w.were[i.to_u64()]) } }
+    }
+    w.other = w.fresh.len() * 2 > many
+    if w.other || many > w.room || w.fresh.len() > w.ready(now) { w.whole(faces, many); return false }
+    for i in w.fresh {
+        let place = w.one(now)
+        w.places[i.to_u64()] = place
+        w.there[place.to_u64()] = faces[i.to_u64()]
+    }
+    for place in w.gone {
+        w.resting[(w.front + w.many_resting) % w.resting.len()] = Resting { place, until: now + LIES_FREE }
+        w.many_resting = w.many_resting + 1
+    }
+    true
+}
+
+/// How many places a new face may take now.
+fn Walls.ready(w: Walls, now: u32) -> u64 {
+    let n = 0u64
+    while n < w.many_resting && w.resting[(w.front + n) % w.resting.len()].until <= now { n = n + 1 }
+    n + w.room - w.used
+}
+fn Walls.one(mut w: Walls, now: u32) -> u16 {
+    if w.many_resting > 0 && w.resting[w.front].until <= now {
+        let place = w.resting[w.front].place
+        w.front = (w.front + 1) % w.resting.len()
+        w.many_resting = w.many_resting - 1
+        return place
+    }
+    w.used = w.used + 1
+    (w.used - 1).to_u16()
+}
+
+/// The pieces of this house.
+fn Walls.cut(mut w: Walls, faces: [scene.Face], many: u64) {
+    w.stretches.clear()
+    let i = 0u64
+    while i < many {
+        let (first, cell) = (i, cell_of(faces[i]))
+        while i < many && cell_of(faces[i]) == cell { i = i + 1 }
+        w.stretches.push(Stretch { cell, first: first.to_u16(), many: (i - first).to_u16(), next: NOWHERE, found: false })
+    }
+}
+
+/// All faces new, one after the other, with some room for those that come later. The chip gets other memory for them, so nothing rests.
+fn Walls.whole(mut w: Walls, faces: [scene.Face], many: u64) {
+    let wants = std.num.min(many + std.num.max(many / 4, 1024), scene.FACES)
+    if many > w.room || many + 256 > w.room && w.room < scene.FACES || w.room > wants * 2 {
+        w.room = wants
+        let v = stage.vec(0.0, 0.0, 0.0)
+        w.there = std.Vec.filled<scene.Face>(w.room, scene.Face { at: v, along: v, up: v, left: 0.0, top: 0.0, wide: 0.0, high: 0.0, surface: 0, cell: 0, light: 0.0, casts: 0 })
+        w.resting = std.Vec.filled<Resting>(w.room, Resting { place: 0, until: 0 })
+        w.of_cell = std.Vec.filled<u16>(4096, NOWHERE)
+    }
+    w.cut(faces, many)
+    w.places.clear()
+    w.fresh.clear()
+    w.gone.clear()
+    for i in 0..many { w.there[i] = faces[i]; w.places.push(i.to_u16()); w.fresh.push(i.to_u16()) }
+    w.used = many
+    w.front = 0
+    w.many_resting = 0
+}

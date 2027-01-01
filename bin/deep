@@ -99,6 +99,9 @@ blood build "$cart" --release --emit staticlib --rt-prefix cart --target $target
 # A cart for two has cart_pair, and it says what is in the picture of each of the two with cart_view.
 two=zero draws=scene
 if grep -qx cart_pair "$lib.has"; then two=one draws=view; fi
+# One that has cart_scene beside them plays as any other cart while he is alone, and as a game for two only when the friend plays.
+both=zero
+if [ "$two" = one ] && grep -qx cart_scene "$lib.has"; then both=one draws="view step"; fi
 for f in size start $draws; do grep -qx "cart_$f" "$lib.has" || { echo "$cart has no cart_$f, so it is no cart for the graphics chip" >&2; exit 1; }; done
 hears=zero; grep -qx cart_hear "$lib.has" && hears=one
 # The programs for small things and flecks are made at the start, and only for a cart that has them. No call says so, so its text does.
@@ -113,9 +116,9 @@ for name in $(sed -n 's/^cart_//p' "$lib.has"); do
 done
 if grep -qx cart_store_size "$lib.has"; then
   for f in load keep; do grep -qx "cart_store_$f" "$lib.has" || { echo "$cart has cart_store_size and no cart_store_$f" >&2; exit 1; }; done
-  [ "$two" = zero ] || { echo "$cart is a game for two, and those have no store yet" >&2; exit 1; }
+  [ "$two$both" != onezero ] || { echo "$cart is a game for two, and only one that also has cart_scene and cart_step has a store" >&2; exit 1; }
 fi
-missing="-Wl,--defsym=cart_two=cart_$two -Wl,--defsym=cart_hears=cart_$hears -Wl,--defsym=cart_bits=cart_$bits -Wl,--defsym=cart_flecks=cart_$flecks"
+missing="-Wl,--defsym=cart_two=cart_$two -Wl,--defsym=cart_both=cart_$both -Wl,--defsym=cart_hears=cart_$hears -Wl,--defsym=cart_bits=cart_$bits -Wl,--defsym=cart_flecks=cart_$flecks"
 for f in $calls; do
   grep -qx "cart_$f" "$lib.has" || missing="$missing -Wl,--defsym=cart_$f=$(case $f in art_size | aims | news | moving | store_size | store_now) echo cart_zero ;; *) echo cart_none ;; esac)"
 done

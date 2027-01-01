@@ -2,7 +2,7 @@
 import type { z } from "zod";
 import { Glass } from "./glass";
 import { isForChip, type Lens, type Player } from "./lens";
-import { CartCalls, pairOf, Program } from "./program";
+import { aloneToo, CartCalls, pairOf, Program } from "./program";
 
 const SMALL = 256 * 192;
 export const KEPT = 64;
@@ -48,13 +48,13 @@ export class Game {
   declined = false;
 
   private constructor(private readonly program: Program<z.infer<typeof CartCalls>>, readonly glass: Glass, readonly size: number, private readonly at: Places, private readonly art: Uint8Array, private readonly seats: Seats) {
-    this.pair = pairOf(program.calls);
+    this.pair = seats.people === 1 && aloneToo(program.calls) ? undefined : pairOf(program.calls);
   }
 
   static async load(code: BufferSource, dice: number, kept: Uint8Array, glass: Glass, seats = ALONE, store: Uint8Array = new Uint8Array()): Promise<Game> {
     const program = await Program.load(code, CartCalls);
     const { calls } = program;
-    const pair = pairOf(calls);
+    const pair = seats.people === 1 && aloneToo(calls) ? undefined : pairOf(calls);
     const size = calls.cart_size() >>> 0;
     const artSize = (calls.cart_art_size?.() ?? 0) >>> 0;
     const artAt = program.room(artSize);
@@ -86,7 +86,7 @@ export class Game {
   /** Gives the game its graphics chip. */
   async wear(make: (art: Uint8Array, player: Player) => Promise<Lens>): Promise<void> {
     const { state, stage } = this.at;
-    this.lens = await make(this.art, { program: this.program, state, stage, side: this.seats.side });
+    this.lens = await make(this.art, { program: this.program, state, stage, side: this.seats.side, paired: this.pair !== undefined });
   }
 
   /** The picture for a page. */
@@ -96,8 +96,11 @@ export class Game {
 
   close(): void { this.lens?.close(); this.lens = undefined; }
 
+  /** True when a game for two is another kind of game for one who is alone. */
+  get forOne(): boolean { return this.forTwo && aloneToo(this.program.calls); }
+
   /** True when the cart is a game for two. */
-  get forTwo(): boolean { return this.pair !== undefined; }
+  get forTwo(): boolean { return pairOf(this.program.calls) !== undefined; }
 
   /** One step of the game and its picture. `other` is the pad of the second player in a game for two. With `seen` false the graphics chip draws nothing, because the next step comes at once. */
   frame(pad: number, other = 0, sticks = MIDDLE, seen = true): void {

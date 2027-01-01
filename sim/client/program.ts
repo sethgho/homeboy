@@ -21,6 +21,8 @@ export const CartCalls = PairCalls.partial().extend({
 
 /** The calls of a game for two, or nothing when the cart is another kind. */
 export function pairOf(calls: z.infer<typeof CartCalls>): z.infer<typeof PairCalls> | undefined { return PairCalls.safeParse(calls).data; }
+/** True when a game for two is played by the other calls while one is alone, as host/deep does it. */
+export function aloneToo(calls: z.infer<typeof CartCalls>): boolean { return calls.cart_scene !== undefined && calls.cart_step !== undefined; }
 
 export class Program<Calls> {
   private constructor(readonly calls: Calls, private readonly memory: WebAssembly.Memory, private readonly alloc: (...given: number[]) => number) {}
