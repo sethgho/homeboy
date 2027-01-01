@@ -523,20 +523,22 @@ pub fn Chip.draw(mut c: Chip, mut s: scene.Scene, st: stage.Stage, art: [u8]) ne
     let (wide, tall) = if small && s.chunk > 1 { let n = s.chunk.to_i32(); ((1023 + n) / n, (767 + n) / n) } else { ((1024.0 * fine).to_i32(), (768.0 * fine).to_i32()) }
     Gl.bind_frame(0x8d40, if small { c.small } else { c.canvas })
     Gl.area(0, 0, wide, tall)
-    // The fourth number says how near it is, and here nothing is. Without a picture of its own for the house it would go to the panel.
-    if own && !small { Gl.colors(1, 1, 1, 0) }
+    // The fourth number says how near it is, and here nothing is.
     Gl.clear_color(0.0, 0.0, 0.0, if small { 0.0 } else { 1.0 })
     Gl.clear(0x4100)
+    // Without a picture of its own for the house that number would go to the panel.
+    if own && !small { Gl.colors(1, 1, 1, 0) }
     // The whole picture is black already, and only the part between the bars is drawn.
     let high = 768 - s.bars.to_i32() * 2
-    if s.bars > 0 { Gl.on(0x0c11); Gl.only(0, (s.bars.to_f32() * fine).to_i32(), wide, (high.to_f32() * fine).to_i32() + 1) }
+    let (low, more) = ((s.bars.to_f32() * fine).to_i32(), (high.to_f32() * fine).to_i32())
+    if s.bars > 0 { Gl.on(0x0c11); Gl.only(0, low, wide, more + 1) }
     if own && s.haze.dot(s.haze) > 0.0 {
         // Clearing keeps to the part between the bars too.
         let stays = 1.0 - s.fade
         Gl.clear_color(s.haze.x * stays, s.haze.y * stays, s.haze.z * stays, if small { 0.0 } else { 1.0 })
         Gl.clear(0x4000)
-        Gl.clear_color(0.0, 0.0, 0.0, 1.0)
     }
+    Gl.clear_color(0.0, 0.0, 0.0, 1.0)
     if own { c.draw_house(s, m); Gl.colors(1, 1, 1, if small { 1 } else { 0 }) }
     if small {
         Gl.forget(0x8d40, 1, [0x8d00])
@@ -552,7 +554,7 @@ pub fn Chip.draw(mut c: Chip, mut s: scene.Scene, st: stage.Stage, art: [u8]) ne
         Gl.use_program(last.program)
         // A program without them has no place for these, and then the driver does nothing.
         Gl.set_threes(c.rush[way], 1, [wide.to_f32() / 2048.0, tall.to_f32() / 1536.0, s.rush * RUN])
-        Gl.set_threes(c.lines[way], 1, [s.lines, 1.0 / 1024.0, 1.0 / 768.0])
+        Gl.set_threes(c.lines[way], 2, [s.lines, 1.0 / 1024.0, 1.0 / 768.0, (wide.to_f32() - 0.5) / 1024.0, (low.to_f32() + 0.5) / 768.0, (std.num.min(low + more, tall - 1).to_f32() + 0.5) / 768.0])
         Gl.set_two(last.cone, wide.to_f32() / 1024.0, tall.to_f32() / 768.0)
         Gl.set_one(last.glow, if s.chunk > 1 { s.chunk.to_f32() } else { 0.0 })
         Gl.set_threes(last.color, 1, [s.stark_ink.x, s.stark_ink.y, s.stark_ink.z])

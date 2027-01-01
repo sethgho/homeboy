@@ -29,15 +29,17 @@ vec3 look(highp vec2 p, highp vec2 seed) { return texture(color, p).rgb; }
 #endif
 layout(location = 0) out vec4 dot_;
 #ifdef LINES
-// How black, and the way to the next dot of the house.
-uniform highp vec3 lines;
+// How black, and the way to the next dot of the house. Then the middle of its last dot to the right, of its lowest and of its highest: beyond them nothing is drawn, and that is no sky.
+uniform highp vec3 lines[2];
 // On a flat thing the nearness changes evenly, so the two sides together are twice the middle. Where one thing ends they are not.
 float edge(highp vec2 p) {
-  highp vec2 x = vec2(lines.y, 0.0), y = vec2(0.0, lines.z);
+  highp float right = lines[1].x, low = lines[1].y, high = lines[1].z;
+  p = vec2(min(p.x, right), clamp(p.y, low, high));
   float two = 2.0 * texture(color, p).a;
-  float a = texture(color, p - x).a + texture(color, p + x).a - two, b = texture(color, p - y).a + texture(color, p + y).a - two;
+  float a = texture(color, vec2(p.x - lines[0].y, p.y)).a + texture(color, vec2(min(p.x + lines[0].y, right), p.y)).a - two;
+  float b = texture(color, vec2(p.x, max(p.y - lines[0].z, low))).a + texture(color, vec2(p.x, min(p.y + lines[0].z, high))).a - two;
   float most = max(abs(a), abs(b));
-  return lines.x * smoothstep(0.010, 0.018, most);
+  return lines[0].x * smoothstep(0.010, 0.018, most);
 }
 #endif
 
