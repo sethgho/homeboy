@@ -73,6 +73,7 @@ pub shareable extern service Gl {
     fn buffers(many: i32, @ptr mut out: [u32]) = "glGenBuffers";
     fn bind_buffer(what: u32, buffer: u32) = "glBindBuffer";
     fn fill_buffer(what: u32, size: i64, @ptr data: [u8], how: u32) = "glBufferData";
+    fn fill_words(what: u32, size: i64, @ptr data: [u32], how: u32) = "glBufferData";
     fn fill_shorts(what: u32, size: i64, @ptr data: [u16], how: u32) = "glBufferData";
     fn fill_floats(what: u32, size: i64, @ptr data: [f32], how: u32) = "glBufferData";
     /// This field has the next number after so many things, and not after each point.
