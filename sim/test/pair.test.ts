@@ -25,9 +25,10 @@ function player(seed: number): () => number {
 for (const name of readdirSync(folder).filter((file) => file.endsWith(".cart") && [undefined, file.slice(0, -5)].includes(process.env.CART))) {
   const cart = readCart(await Bun.file(join(folder, name)).bytes());
   const load = async (seats: Seats): Promise<Game> => Game.load(cart.code, 4321, new Uint8Array(KEPT), await Glass.load(glassCode), seats);
-  if (!(await load({ people: 2, side: 0 })).forTwo) continue;
+  const { forTwo, forOne } = await load({ people: 2, side: 0 });
+  if (!forTwo) continue;
 
-  test.each([1, 2] as const)(`${name}: %d people, two handhelds, and one of them guesses`, async (people) => {
+  test.each(forOne ? [2] as const : [1, 2] as const)(`${name}: %d people, two handhelds, and one of them guesses`, async (people) => {
     const [one, two] = [await load({ people, side: 0 }), await load({ people, side: 1 })];
     const [left, right, wrong] = [player(3), player(4), player(5)];
     expect(one.moving().length).toBeLessThanOrEqual(16384);

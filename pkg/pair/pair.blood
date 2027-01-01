@@ -185,7 +185,7 @@ pub fn Pair.hear(mut p: Pair, ms: u32, packet: [u8]) -> bool {
 /// True when this one must let the friend come nearer: it leaves out one picture, and not often.
 fn Pair.goes_before(p: Pair) -> bool { p.lead - p.their_lead >= 24 && since(p.now, p.slowed) >= 12 }
 
-/// The steps of one picture. Call it one time for each picture, after all packets. `rests` is true while the player here has a pause.
+/// One new step, and those that were wrong. Call it after all packets, one time for each step that a picture has: once at 60 pictures in a second, and two times at 30. `rests` is true while the player here has a pause.
 /// The steps to do are those from the first number up to the second one, without it. Before the first one, the game needs the state that it had there.
 pub fn Pair.turn(mut p: Pair, ms: u32, pad: u32, rests: bool) -> (u32, u32) {
     p.rests = rests

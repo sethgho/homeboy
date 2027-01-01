@@ -23,8 +23,8 @@ type Place = { at: number; size: number; there: number };
 const ROOMS = ["scene", "stage", "hearing", "plan", "faces", "points", "mown", "cells"] as const;
 type Room = (typeof ROOMS)[number];
 
-/** The game that the engine draws: its program, its state, where its stage is, and from which side it looks. */
-export type Player = { program: Program<z.infer<typeof CartCalls>>; state: number; stage: number; side: 0 | 1 };
+/** The game that the engine draws: its program, its state, where its stage is, from which side it looks, and if it plays as a game for two. */
+export type Player = { program: Program<z.infer<typeof CartCalls>>; state: number; stage: number; side: 0 | 1; paired: boolean };
 
 /** True when the graphics chip draws this cart. */
 export const isForChip = (calls: z.infer<typeof CartCalls>): boolean => calls.cart_scene !== undefined || calls.cart_view !== undefined;
@@ -139,10 +139,10 @@ export class Lens {
 
   /** Draws the game as it is now, with its stage in front. `stands` is for how many milliseconds it stands still, or 0. */
   draw(stands = 0): void {
-    const { state, side, program: { calls } } = this.player;
+    const { state, side, paired, program: { calls } } = this.player;
     this.do(CLEAR | (Math.min(stands, 0xffff) << 16));
     const scene = this.carry("scene", "there");
-    if (calls.cart_view !== undefined) calls.cart_view(state, side, scene); else calls.cart_scene?.(state, scene);
+    if (paired && calls.cart_view !== undefined) calls.cart_view(state, side, scene); else calls.cart_scene?.(state, scene);
     this.carry("scene", "here");
     this.carry("stage", "here");
     const field = calls.cart_field === undefined ? 0 : this.do(GROWS);

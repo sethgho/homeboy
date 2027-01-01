@@ -170,3 +170,37 @@ test "a game that never guesses has the same steps on both, and never goes back"
         assert a.pair.mood(100000) == Mood.Plays
     }
 }
+
+/// One picture of a game that has so many steps in each. The packets came before, and only the last state goes out.
+fn Player.pictures(mut p: Player, ms: u32, beats: u32) { for _ in 0..beats { p.picture(ms, false) } }
+
+/// As `match_of`, and each of the two has a picture of its own length, in beats of the panel. The second one is a beat behind.
+fn match_with(mut a: Player, mut b: Player, beats: u32, one: u32, two: u32, loss: u32, most: u32) {
+    let (to_a, to_b, dice) = (air(), air(), 7u32)
+    for i in 0..beats {
+        let ms = i * 1000 / 60
+        if i % one == 0 {
+            to_a.bring(mut a.pair, i, ms)
+            a.pictures(ms, one)
+            if roll(mut dice) % 100 >= loss { to_b.carry(a.pair, i + 1 + roll(mut dice) % most) }
+        }
+        if i > 40 && (i + 1) % two == 0 {
+            to_b.bring(mut b.pair, i, ms)
+            b.pictures(ms, two)
+            if roll(mut dice) % 100 >= loss { to_a.carry(b.pair, i + 1 + roll(mut dice) % most) }
+        }
+    }
+}
+
+test "at 30 pictures in a second each picture has two steps, and the two stay the same and as fast" {
+    for (one, two, loss, most) in [(2u32, 2u32, 0u32, 1u32), (2, 2, 20, 4), (2, 1, 0, 1), (1, 2, 10, 3)] {
+        let a = player(0)
+        let b = player(1)
+        match_with(mut a, mut b, 12000, one, two, loss, most)
+        assert same(a, b)
+        assert a.pair.now > 11300 && b.pair.now > 11300
+        assert a.most <= MOST_BACK && b.most <= MOST_BACK
+        assert a.pair.now < b.pair.now + 6 && b.pair.now < a.pair.now + 6
+        assert !a.pair.apart && !b.pair.apart && a.heard == a.pair.now
+    }
+}

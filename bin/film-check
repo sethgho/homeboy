@@ -30,6 +30,11 @@ for cart in "$@"; do
   if grep -q "has a fault\|driver says\|not whole\|cannot\|not a step\|not four" "$log" || ! grep -q "seconds heard" "$log"; then bad "the film is not right"; continue; fi
   [ "$(cat "$log"-?.ppm | wc -c)" = $((4 * 2359312)) ] || { bad "a picture is missing"; continue; }
   [ "$(sha256sum "$log"-?.ppm | cut -d' ' -f1 | sort -u | wc -l)" -ge 3 ] || { bad "the pictures do not change"; continue; }
+  # One that plays alone by other calls is two games.
+  if grep -q '"cart_scene"' "$home"/*.blood && grep -q '"cart_view"' "$home"/*.blood; then
+    EGL_PLATFORM=surfaceless "build/deep/$cart-here" "$pack" film two friend:RIGHT+A $(echo "$steps" | sed "s|LOG|$log|g" | sed 's/ shot:/ friend:LEFT+B seat:1 shot:/2') > "$log-two" 2>&1 || { log=$log-two; bad "the film for two stopped"; continue; }
+    if grep -q "has a fault\|driver says\|not whole\|cannot\|not a step\|no buttons\|no game for two" "$log-two"; then log=$log-two; bad "the film for two is not right"; continue; fi
+  fi
   rm -f "$log.raw" "$log"-?.ppm
   echo "$cart: $(grep "seconds heard" "$log")"
 done
