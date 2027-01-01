@@ -589,6 +589,10 @@ fn Menu.play_one(mut m: Menu, file: brick.Name, title: [u8; 16], order: brick.Pa
     let own_select = brick.read_tail(file, mut end) != END || shell.keeps_select(end)
     m.said_version = 0
     brick.forget_sign()
+    // The lines of a game in the log do not say which one it is, and the crib reads this one before them: crib/src/probe.sh.
+    let called: Vec<u8> = []
+    for c in shell.talk_of(title) { if c != 0 { called.push(c) } }
+    brick.say("a game starts: ${std.text.from_utf8(called) ?? "-"} ${m.runs}")
     // Only one program can have the sound.
     m.player.speaker.close()
     let child = brick.start(file, kept, order, m.player.pad)
