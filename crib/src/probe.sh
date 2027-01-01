@@ -25,6 +25,11 @@ fact hall "$(one $tmp/homeboy-hall)"
 log=$tmp/handheld/log
 fact broke "$(grep -c '^our menu broke' $log 2> /dev/null)"
 fact hung "$(grep -c '^a game hangs' $log 2> /dev/null)"
+# The last six starts of games on the graphics chip, the newest last: how long it took in ms, how many programs of the chip it made and how many were there, and how many pictures the game had at its end. 0 is a game that has not ended. The log does not name the game.
+fact starts "$(awk '
+  /^the start took [0-9.]+ ms/ { made = there = 0; for (i = 5; i < NF; i++) { if ($i == "made") made = $(i + 1); if ($i == "and") there = $(i + 1) } n++; start[n] = int($4) "/" made + 0 "/" there + 0; shown[n] = 0 }
+  /^it ended by: / && n { if (match($0, /[0-9]+ pictures/)) shown[n] = substr($0, RSTART, RLENGTH) + 0 }
+  END { for (i = n > 6 ? n - 5 : 1; i <= n; i++) { printf "%s%s/%d", gap, start[i], shown[i]; gap = " " } }' $log 2> /dev/null)"
 # The chip of the Wi-Fi took a packet and did not send it in 15 seconds. This counts the last ten minutes, so that the next one is told again. The clock of the kernel's lines stands still in a sleep, and this one does too.
 clock=$(awk '/^now at/ { printf "%d", $3 / 1e9; exit }' $proc/timer_list 2> /dev/null)
 fact radio "$(dmesg 2> /dev/null | awk -v now="${clock:-0}" -F '[][]' '/TX confirm timeout/ && $2 + 600 > now { n++ } END { print n + 0 }')"

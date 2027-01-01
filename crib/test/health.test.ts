@@ -36,7 +36,9 @@ put("mnt/SDCARD/homeboy/shelf/PUCK.run", "");
 put("tmp/homeboy-way", "home\n");
 put("tmp/homeboy-hall", "chip\n");
 put("tmp/homeboy-talk/up", "");
-put("tmp/handheld/log", "our menu starts at 12.1 s\n");
+const start = (ms: string, made: number, there: number): string => `the start took ${ms} ms, the driver 19.08, the game and its house 5.76, the house and the field 50.28, the panel 0.84. The driver made ${made} programs, and ${there} were there\n`;
+const ended = (pictures: number): string => `it ended by: a signal. ${pictures} pictures, 3 late, 0 too soon, the longest 1377.40, 0 things did not fit\n`;
+put("tmp/handheld/log", `our menu starts at 12.1 s\n${start("3973.47", 29, 0)}${ended(21919)}${start("900.10", 5, 29)}`);
 
 /** The real script, as it runs on a handheld. */
 async function probe(before = ""): Promise<string> {
@@ -56,6 +58,7 @@ test("the probe reads a handheld, and what is not there is not in it", async () 
   expect(good).toMatchObject({
     boot: "11-22", up: 4000, battery: 83, power: "Not charging", cell: "Good", heat: 51, memory: 775104, mounted: "rw", programs: VERSION, hall: "chip", way: "home",
     talk: true, net: true, menu: true, broke: 0, hung: 0, radio: 0, game: "PUCK", faults: { card: 0, kernel: 0, memory: 0 }, pictures: { mean: 6.39, most: 11.77, late: 1, seconds: 1 },
+    starts: [{ ms: 3973, made: 29, there: 0, pictures: 21919 }, { ms: 900, made: 5, there: 29, pictures: 0 }],
   });
   expect(good.card).toBeGreaterThan(0);
   expect(faultsOf({ ...good, card: 9e9 }, VERSION)).toEqual([]);
@@ -65,11 +68,13 @@ test("the probe reads a handheld, and what is not there is not in it", async () 
   put("proc/mounts", `/dev/mmcblk1p1 ${root}/mnt/SDCARD exfat ro,relatime 0 0\n`);
   put("dmesg", "blk_update_request: I/O error, dev mmcblk1, sector 5\nInternal error: Oops: 96000005\nOut of memory: Kill process 9\n[54600.290329] [TXRX_ERR] TX confirm timeout(15s).\n");
   put("mnt/SDCARD/homeboy/bad", `${"b".repeat(64)}\n`);
-  put("tmp/handheld/log", "our menu broke with 139\na game hangs\nour menu broke with 1\n");
+  put("tmp/handheld/log", `our menu broke with 139\na game hangs\nour menu broke with 1\n${Array.from({ length: 9 }, (_, i) => start(`${i + 1}.5`, i, 0) + ended(i + 100)).join("")}`);
   unlinkSync(join(root, "tmp/homeboy-talk/up"));
   put("tmp/homeboy-hall", "painted three faults\n");
   rmSync(join(root, "sys/class/thermal"), { recursive: true });
   const poor = readProbe(await probe("half a line"));
+  // Only the last six.
+  expect(poor.starts?.map(({ ms, pictures }) => [ms, pictures])).toEqual([[4, 103], [5, 104], [6, 105], [7, 106], [8, 107], [9, 108]]);
   expect(poor.game).toBeUndefined();
   expect(poor.pictures).toBeUndefined();
   expect(poor.heat).toBeUndefined();
