@@ -26,6 +26,7 @@ The crib has a list for each handheld: the files that it **must have**, each wit
 | did not come at the last 3 visits: ... | A fault, with its reason. The crib goes on with it |
 | is on the card and goes in when nobody plays | Only our own programs: they need a moment with no game |
 | did not work there, so it went back | Only our own programs: `device/guard.sh` took the version before it. It does not go in again |
+| Only handheld 1 was given 12: ... | The newer one was for one handheld only, to see how fast it is there. The other one waits for nothing: `bin/crib deploy <TITLE>` gives it to both |
 | has 12 from his friend | A newer one than the list has. It stays |
 
 ## Who hears of it

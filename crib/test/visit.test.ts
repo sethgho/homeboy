@@ -171,6 +171,16 @@ test("bin/crib deploy says who gets it, and ends with 1 when nobody has the game
   expect(state).toContain("handheld 1 (Sam) has 3, and gets 4 when it is awake on a Wi-Fi. Last visit ");
   expect((await crib("state")).said).toContain(state.trim());
   expect((await crib("talk", "PUCK")).said).toContain("note: Version 4: Two balls");
+  // One handheld alone gets a version, and the other one is not forgotten.
+  expect(state).not.toContain("Only handheld");
+  writeFileSync(join(folder, "build/handheld/carts/PUCK.run"), labeled(5, "five", "Three balls"));
+  await crib("put", "1", "PUCK");
+  const left = (await crib("state")).said;
+  expect(left).toContain("PUCK: wanted 5 since ");
+  expect(left).toMatch(/handheld 2 \(Alex\) .*\. Only handheld 1 was given 5: `bin\/crib deploy PUCK` gives it to both\. Last visit /);
+  expect(left).not.toMatch(/handheld 1 \(Sam\) .*Only handheld/);
+  await crib("deploy", "PUCK");
+  expect((await crib("state", "PUCK")).said).not.toContain("Only handheld");
   const nobody = await crib("deploy", "MAZE");
   expect(nobody.code).toBe(1);
   expect(nobody.said).toContain("no handheld has MAZE");

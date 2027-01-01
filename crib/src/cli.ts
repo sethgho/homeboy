@@ -7,7 +7,7 @@ import { names, release } from "./games";
 import { Hands } from "./hands";
 import { EVERY, Health } from "./health";
 import { ago, told } from "./page";
-import { PROGRAMS, states, told as toldState } from "./state";
+import { leftOut, PROGRAMS, states, told as toldState } from "./state";
 import { waiting } from "./waits";
 import { Handheld, NAME, Store, Title, versionOf } from "./store";
 import { Talk, type Place } from "./talk";
@@ -84,8 +84,8 @@ else if (todo === "news") {
 } else if (todo === "state") {
   const title = who === undefined || who === PROGRAMS ? who : game(who);
   const time = (at: string): string => new Date(at).toLocaleString("sv").slice(5, 16);
-  const all = Handheld.options.flatMap((number) => states(store, number));
-  const open = title === undefined ? [...new Set(all.filter(({ is }) => is !== "has" && is !== "newer").map((one) => one.title))] : [title];
+  const all = Handheld.options.flatMap((number) => states(store, number).map((state) => ({ ...state, left: leftOut(store, number, state.title) !== undefined })));
+  const open = title === undefined ? [...new Set(all.filter(({ is, left }) => left || (is !== "has" && is !== "newer")).map((one) => one.title))] : [title];
   if (title !== undefined && !all.some((one) => one.title === title)) fail(`no handheld must have ${title}`);
   for (const one of open) {
     const wanted = all.filter((state) => state.title === one).map((state) => state.wanted).reduce((a, b) => (a.since ?? "") >= (b.since ?? "") ? a : b);
