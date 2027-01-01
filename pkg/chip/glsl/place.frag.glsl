@@ -57,10 +57,6 @@ float glint(vec3 n, vec3 h, float rough) {
 
 void main() {
   vec4 a = texture(color, picture);
-#ifdef COVER
-  // Where one sees through it there is nothing, also for what is in the air behind it.
-  if (a.a < 0.02) discard;
-#endif
   float long2 = dot(look.xyz, look.xyz), near = inversesqrt(long2), far = long2 * near;
   // How near it is goes into the fourth number of the picture, which nobody needs: 1 at one metre, less by the same for each doubling, and 0 is the sky. So a step of a sixth of the way is the same step near by and far away. The last step draws its lines from it, and no depth goes into memory.
   // In `mediump` the driver of a PC (llvmpipe, Mesa 25.2) falls down on this logarithm.
@@ -146,6 +142,8 @@ void main() {
   highp float grain = fract(dot(gl_FragCoord.xy, vec2(0.75487766, 0.56984029)));
   vec3 seen = (film(sum) + mist * lost) * stays + (grain - 0.5) * 0.008;
 #ifdef COVER
+  // Where one sees through it there is nothing, also for what is in the air behind it. This comes after the last look at a picture: before it, the dots beside a hole would not know how fine a picture to take.
+  if (a.a < 0.012) discard;
   dot_ = vec4(seen * a.a, a.a);
 #else
   dot_ = vec4(seen, here);
