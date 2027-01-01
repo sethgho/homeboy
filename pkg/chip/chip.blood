@@ -264,7 +264,8 @@ pub fn Chip.open_with(move bytes: Vec<u8>, own: bool, looks: i32, move made: Mad
         if !c.rooms.whole() { return c }
         for i in 0u64..2 {
             c.enlarge[i] = skill(mut c.made, if i == 1 { "#define RUSH\n" } else { "" }, ENLARGE_VERT, ENLARGE_FRAG)
-            if c.enlarge[i].program == 0 { return c }
+            // Better no blur than no game.
+            if c.enlarge[i].program == 0 { if i == 0 { return c }; c.enlarge[i] = c.enlarge[0] }
             c.inks[i] = Gl.place(c.enlarge[i].program, c"inks")
         }
         c.rush = Gl.place(c.enlarge[1].program, c"rush")
