@@ -6,6 +6,7 @@ The crib looks at both handhelds every five minutes, and nobody must ask. It use
 - **What it keeps:** 90 days, in `health.sqlite` in the folder of the crib.
 - **A handheld that is off or asleep** is no fault. After seven days with no word from it there is a note.
 - **The times of the pictures** are from five seconds in each look. So a short hitch between two looks is not in them. They count only for the version that is there now. All pictures of a game are in `bin/crib state <TITLE>`: `docs/deploy.md`.
+- **The last six starts of games on the graphics chip** since our menu started: how long each took, how many programs of the chip it made, how many it found on the card, and how many pictures it had at its end. Nobody must read the log of a handheld for that. A start that finds none each time is a fault of the engine: `docs/three-d-on-the-chip.md`.
 - **What it does not read:** the words of a talk, the name of a Wi-Fi, or where the handheld is. It knows which game ran, because a late picture means nothing without that. The page shows what a game costs, and not when somebody played.
 
 ## Faults

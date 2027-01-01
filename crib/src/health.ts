@@ -22,12 +22,16 @@ const Facts = z.object({
   hall: z.string().regex(/^(chip|painted [a-z ]{1,30})$/).optional(),
   way: z.enum(["home", "link"]).optional(), talk: Flag, net: Flag, menu: Flag, broke: Count.default(0), hung: Count.default(0), radio: Count.default(0), game: Title.optional(),
 });
+/** For each start: ms, programs made, programs that were there, pictures at the end or `-`. */
+const Starts = z.array(z.tuple([Count, Count, Count, z.union([z.literal("-"), Count])])).max(6);
 const Seconds = z.array(z.tuple([z.coerce.number(), z.coerce.number(), Count]));
 const Faults = z.tuple([Count, Count, Count]);
 /** What one look at a handheld found. A time of a picture is in milliseconds, and `late` counts the pictures of `seconds` seconds. */
 export type Reading = Omit<z.infer<typeof Facts>, "heat"> & {
   /** Of the game that ran. */
   version?: number;
+  /** The last games on the graphics chip that started since our menu did, the newest last. Without `pictures` it goes on, or it was killed. With 0 `ms` no picture came. */
+  starts?: { ms: number; made: number; there: number; pictures?: number }[];
   heat?: number; faults: { card: number; kernel: number; memory: number }; pictures?: { mean: number; most: number; late: number; seconds: number };
 };
 
@@ -38,8 +42,11 @@ export function readProbe(text: string): Reading {
   const { heat, ...facts } = Facts.parse(Object.fromEntries(lines));
   const [card, kernel, memory] = Faults.parse(lines.find(([word]) => word === "faults")?.[1].split(" "));
   const cost = Seconds.parse(lines.filter(([word]) => word === "cost").map(([, values]) => values.split(" ")));
+  // It is only to be seen, and two lines of the log that ran into each other must not cost the whole reading.
+  const starts = Starts.safeParse((lines.find(([word]) => word === "starts")?.[1] ?? "").split(" ").filter(Boolean).map((one) => one.split("/"))).data ?? [];
   return {
     ...facts,
+    ...(starts.length === 0 ? {} : { starts: starts.map(([ms, made, there, pictures]) => ({ ms, made, there, ...(pictures === "-" ? {} : { pictures }) })) }),
     // A sensor of this kernel can say degrees or thousandths of one.
     ...(heat === undefined ? {} : { heat: Math.round(heat > 1000 ? heat / 1000 : heat) }),
     faults: { card, kernel, memory },
