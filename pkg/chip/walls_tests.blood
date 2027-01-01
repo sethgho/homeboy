@@ -91,6 +91,12 @@ test "the largest house has a place for each face" {
     assert !goes(mut w, mut k, faces, 2)
     faces.truncate(scene.FACES - 1)
     assert goes(mut w, mut k, faces, 3) && w.fresh.is_empty()
+    // No place is free, so all of it goes again, and it is the same house all the same.
     faces[41] = a_face(8, 99998)
-    assert !goes(mut w, mut k, faces, 4)
+    assert !goes(mut w, mut k, faces, 4) && !w.other
+    // A small house gives the room back.
+    faces.truncate(500)
+    let _ = goes(mut w, mut k, faces, 5)
+    for i in 0u64..500 { faces[i] = a_face(7, i.to_u32() + 50) }
+    assert !goes(mut w, mut k, faces, 6) && w.other && w.room < 2000
 }
