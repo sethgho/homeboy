@@ -198,7 +198,7 @@ test "at 30 pictures in a second each picture has two steps, and the two stay th
         let b = player(1)
         match_with(mut a, mut b, 12000, one, two, loss, most)
         assert same(a, b)
-        assert a.pair.now > 11300 && b.pair.now > 11300
+        assert a.pair.now > 11760 && b.pair.now > 11760
         assert a.most <= MOST_BACK && b.most <= MOST_BACK
         assert a.pair.now < b.pair.now + 6 && b.pair.now < a.pair.now + 6
         assert !a.pair.apart && !b.pair.apart && a.heard == a.pair.now

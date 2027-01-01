@@ -467,12 +467,13 @@ fn film(move pack: Vec<u8>, a: [str]) needs { chip.Egl, chip.Gl, chip.Memory, Ca
         let pad: u32 = 0
         match word {
             "wait" => { many = steps(rest, 0) }
-            "dice" => { c.forget_field(); if !starts(mut game, w, (std.num.parse_u64(rest) ?? 1).to_u32()) { return } }
+            "dice" => { c.forget_field(); c.forget_house(); if !starts(mut game, w, (std.num.parse_u64(rest) ?? 1).to_u32()) { return } }
             "two" => {
                 if Cart.two() == 0 { return say("no game for two") }
                 w = Seats { two: true, people: 2, ..w }
                 for k in 0..game.len() { game[k] = 0 }
                 c.forget_field()
+                c.forget_house()
                 if !starts(mut game, w, (std.num.parse_u64(rest) ?? 1).to_u32()) { return }
                 Cart.begin(mut game, mut st)
                 if faulty() { return }

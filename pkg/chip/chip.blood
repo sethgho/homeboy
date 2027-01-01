@@ -82,6 +82,8 @@ fn Chip.map_works(c: Chip) -> bool { c.grid.len() > 0 }
 /// How many blades of grass the last picture had.
 pub fn Chip.blades(c: Chip) -> u32 { c.day.drawn }
 pub fn Chip.has_house(c: Chip) -> u32 { c.house.number }
+/// For a new game in the same program: its house may have the number of the old one.
+pub fn Chip.forget_house(mut c: Chip) { c.house.number = 0 }
 /// So many faces went to the chip with the last house: all of them, or only what changed.
 pub fn Chip.new_faces(c: Chip) -> u64 { c.house.walls.fresh.len() }
 
