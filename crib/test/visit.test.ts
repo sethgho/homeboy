@@ -9,6 +9,7 @@ import { release } from "../src/games";
 import { Store } from "../src/store";
 import { Talk } from "../src/talk";
 import { busyboxTools } from "./busybox";
+import { leftOut, PROGRAMS } from "../src/state";
 
 const hash = (bytes: Uint8Array): string => createHash("sha256").update(bytes).digest("hex");
 const folder = mkdtempSync(join(tmpdir(), "crib-"));
@@ -181,6 +182,11 @@ test("bin/crib deploy says who gets it, and ends with 1 when nobody has the game
   expect(left).not.toMatch(/handheld 1 \(Sam\) .*Only handheld/);
   await crib("deploy", "PUCK");
   expect((await crib("state", "PUCK")).said).not.toContain("Only handheld");
+  // An old version that one of them gets back is for him alone.
+  writeFileSync(join(folder, "build/handheld/carts/PUCK.run"), labeled(4, "four", "Two balls"));
+  await crib("put", "1", "PUCK");
+  expect((await crib("state", "PUCK")).said).not.toContain("Only handheld");
+  await crib("deploy", "PUCK");
   const nobody = await crib("deploy", "MAZE");
   expect(nobody.code).toBe(1);
   expect(nobody.said).toContain("no handheld has MAZE");
@@ -245,11 +251,29 @@ test("a new version of our programs comes one time and waits", async () => {
 
 test("a version that did not work here does not come again, and the crib hears of it", async () => {
   const home = handheld("six");
+  store.update("1", version("echo old"));
+  await Bun.sleep(2);
   const wanted = store.update("2", version("echo bad"));
+  expect(leftOut(store, "1", PROGRAMS)?.who).toBe("2");
   writeFileSync(join(home, "bad"), `${wanted.hash}\n`);
   await visit(home, "2");
+  // So nobody must give it to the other one.
+  expect(leftOut(store, "1", PROGRAMS)).toBeUndefined();
   expect(existsSync(join(home, "new"))).toBe(false);
   expect(store.news("2")?.bad).toBe(wanted.hash);
+});
+
+test("nobody was left out when his friend gave him the game", async () => {
+  const home = handheld("gift");
+  store.put("2", "GIFT", labeled(4, "four"));
+  await Bun.sleep(2);
+  store.put("1", "GIFT", labeled(5, "five"));
+  expect(leftOut(store, "2", "GIFT")).toMatchObject({ who: "1", version: 5 });
+  mkdirSync(join(home, "shelf"), { recursive: true });
+  writeFileSync(join(home, "shelf/GIFT.run"), labeled(5, "five"));
+  await visit(home, "2");
+  expect(leftOut(store, "2", "GIFT")).toBeUndefined();
+  for (const who of ["1", "2"] as const) store.drop(who, "GIFT");
 });
 
 test("a handheld with a strange version still gets a good one", async () => {

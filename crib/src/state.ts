@@ -36,12 +36,15 @@ export function states(store: Store, who: Handheld): State[] {
 
 /** What another handheld was given after this one, when this one was left out. `bin/game deploy TITLE 1` is for a look at how fast it is, and the second step is easy to forget. */
 export function leftOut(store: Store, who: Handheld, title: string): { who: Handheld; version?: number; hash: string } | undefined {
-  const wanted = (one: Handheld): State["wanted"] | undefined => states(store, one).find((state) => state.title === title)?.wanted;
-  const mine = wanted(who);
+  const of = (one: Handheld): State | undefined => states(store, one).find((state) => state.title === title);
+  const mine = of(who);
   if (mine === undefined) return undefined;
   for (const other of Handheld.options) {
-    const its = wanted(other);
-    if (its !== undefined && its.hash !== mine.hash && (its.since ?? "") > (mine.since ?? "")) return { who: other, version: its.version, hash: its.hash };
+    const its = of(other);
+    if (its === undefined || its.wanted.hash === mine.wanted.hash || (its.wanted.since ?? "") <= (mine.wanted.since ?? "")) continue;
+    // An old version that one handheld got back, one that did not work there, and one that his friend gave him already: nobody was left out.
+    if ((its.wanted.version ?? 0) < (mine.wanted.version ?? 0) || its.is === "refused" || mine.has?.hash === its.wanted.hash) continue;
+    return { who: other, version: its.wanted.version, hash: its.wanted.hash };
   }
   return undefined;
 }
