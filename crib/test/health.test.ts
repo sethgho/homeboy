@@ -58,7 +58,7 @@ test("the probe reads a handheld, and what is not there is not in it", async () 
   expect(good).toMatchObject({
     boot: "11-22", up: 4000, battery: 83, power: "Not charging", cell: "Good", heat: 51, memory: 775104, mounted: "rw", programs: VERSION, hall: "chip", way: "home",
     talk: true, net: true, menu: true, broke: 0, hung: 0, radio: 0, game: "PUCK", faults: { card: 0, kernel: 0, memory: 0 }, pictures: { mean: 6.39, most: 11.77, late: 1, seconds: 1 },
-    starts: [{ ms: 3973, made: 29, there: 0, pictures: 21919 }, { ms: 900, made: 5, there: 29, pictures: 0 }],
+    starts: [{ ms: 3973, made: 29, there: 0, pictures: 21919 }, { ms: 900, made: 5, there: 29 }],
   });
   expect(good.card).toBeGreaterThan(0);
   expect(faultsOf({ ...good, card: 9e9 }, VERSION)).toEqual([]);
@@ -68,13 +68,13 @@ test("the probe reads a handheld, and what is not there is not in it", async () 
   put("proc/mounts", `/dev/mmcblk1p1 ${root}/mnt/SDCARD exfat ro,relatime 0 0\n`);
   put("dmesg", "blk_update_request: I/O error, dev mmcblk1, sector 5\nInternal error: Oops: 96000005\nOut of memory: Kill process 9\n[54600.290329] [TXRX_ERR] TX confirm timeout(15s).\n");
   put("mnt/SDCARD/homeboy/bad", `${"b".repeat(64)}\n`);
-  put("tmp/handheld/log", `our menu broke with 139\na game hangs\nour menu broke with 1\n${Array.from({ length: 9 }, (_, i) => start(`${i + 1}.5`, i, 0) + ended(i + 100)).join("")}`);
+  put("tmp/handheld/log", `our menu broke with 139\na game hangs\nour menu broke with 1\n${Array.from({ length: 9 }, (_, i) => start(`${i + 1}.5`, i, 0) + ended(i + 100)).join("")}${start("50.5", 1, 2)}a game hangs\n${ended(0)}`);
   unlinkSync(join(root, "tmp/homeboy-talk/up"));
   put("tmp/homeboy-hall", "painted three faults\n");
   rmSync(join(root, "sys/class/thermal"), { recursive: true });
   const poor = readProbe(await probe("half a line"));
-  // Only the last six.
-  expect(poor.starts?.map(({ ms, pictures }) => [ms, pictures])).toEqual([[4, 103], [5, 104], [6, 105], [7, 106], [8, 107], [9, 108]]);
+  // Only the last six. A game that hangs has no end, and one that gives no picture has no start.
+  expect(poor.starts?.map(({ ms, pictures }) => [ms, pictures])).toEqual([[6, 105], [7, 106], [8, 107], [9, 108], [50, undefined], [0, 0]]);
   expect(poor.game).toBeUndefined();
   expect(poor.pictures).toBeUndefined();
   expect(poor.heat).toBeUndefined();
@@ -85,6 +85,11 @@ test("a version with only the painted menu is no fault, and a word that nobody k
   expect(faultsOf({ ...readProbe(GOOD), programs: VERSION }, VERSION)).toEqual([]);
   expect(faultsOf({ ...readProbe(GOOD.replace("menu 1", "menu 1\nhall painted did not open")), programs: VERSION }, VERSION)).toMatchObject([{ kind: "hall-painted", looks: 2, text: expect.stringContaining("chip: did not open.") }]);
   expect(() => readProbe(GOOD.replace("menu 1", "menu 1\nhall <b>"))).toThrow();
+});
+
+test("a start that cannot be read does not cost the reading", () => {
+  expect(readProbe(GOOD.replace("menu 1", "menu 1\nstarts 900/inf/29/5"))).toMatchObject({ battery: 90 });
+  expect(readProbe(GOOD.replace("menu 1", "menu 1\nstarts 900/inf/29/5")).starts).toBeUndefined();
 });
 
 test("half an answer is no reading", () => { expect(() => readProbe("boot 1\nup 5\nfaults 0 0 0\n")).toThrow("not whole"); });
