@@ -91,7 +91,7 @@ test "the shadow of what stands stays while the place of the sun goes on a littl
     let s = scene.Scene.new()
     s.house = 1
     s.sun = scene.Sun { on: true, to: v(0.6, 0.8, 0.0), place: v(10.0, 0.0, 10.0), place_wide: 40.0, still: 3, ..scene.NO_SUN }
-    let a = StillFor.of(s)
+    let a = StillFor.of(s, 1)
     assert a.same(a) && !no_still().for_.goes_on(a)
     let on = StillFor { place: v(26.0, 0.0, 10.0), ..a }
     assert !a.same(on) && a.goes_on(on)
@@ -100,5 +100,7 @@ test "the shadow of what stands stays while the place of the sun goes on a littl
     assert a.goes_on(StillFor { place: v(a.place.x + 16.0, 0.0, a.place.z - 16.0), ..a })
     // The sun of another hour goes on, and the one of another day does not.
     assert a.goes_on(StillFor { to: v(0.62, 0.7846, 0.0), ..a }) && !a.goes_on(StillFor { to: v(-0.6, 0.8, 0.0), ..a })
-    for b in [StillFor { still: 4, ..a }, StillFor { house: 2, ..a }, StillFor { wide: 41.0, ..a }] { assert !a.goes_on(b) }
+    // A wall broke: the old shadow is good until the new one is there.
+    assert a.goes_on(StillFor { house: 2, ..a }) && !a.same(StillFor { house: 2, ..a })
+    for b in [StillFor { still: 4, ..a }, StillFor { line: 2, ..a }, StillFor { wide: 41.0, ..a }] { assert !a.goes_on(b) }
 }

@@ -76,6 +76,10 @@ pub shareable extern service Gl {
     fn fill_words(what: u32, size: i64, @ptr data: [u32], how: u32) = "glBufferData";
     fn fill_shorts(what: u32, size: i64, @ptr data: [u16], how: u32) = "glBufferData";
     fn fill_floats(what: u32, size: i64, @ptr data: [f32], how: u32) = "glBufferData";
+    fn part_words(what: u32, from: i64, size: i64, @ptr data: [u32]) = "glBufferSubData";
+    /// The place of a part of a buffer, to write into it, or 0. `close_part` says 0 when what was written is lost.
+    fn open_part(what: u32, from: i64, size: i64, how: u32) -> u64 = "glMapBufferRange";
+    fn close_part(what: u32) -> u8 = "glUnmapBuffer";
     /// This field has the next number after so many things, and not after each point.
     fn field_each(at: u32, things: u32) = "glVertexAttribDivisor";
     /// 0 when the depth of what comes now is not to be kept.
@@ -120,6 +124,7 @@ pub shareable extern service Gl {
 pub shareable extern service Memory {
     fn place(@ptr mut of: [u8], from: u64, size: u64) -> u64 = "memcpy";
     fn copy(@ptr mut to: [u8], from: u64, size: u64) -> u64 = "memcpy";
+    fn put(to: u64, @ptr from: [u32], size: u64) -> u64 = "memcpy";
     fn long(text: u64) -> u64 = "strlen";
 }
 

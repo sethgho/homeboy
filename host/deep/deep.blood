@@ -119,7 +119,7 @@ fn Yard.grow(mut y: Yard, mut game: Vec<u64>, s: scene.Scene, mut c: chip.Chip) 
 }
 
 /// When the scene is in another house than the last one, the game makes it and the chip gets it. So it is with the field. False when the cart has a fault.
-fn Yard.keep_up(mut y: Yard, mut game: Vec<u64>, s: scene.Scene, mut c: chip.Chip) -> bool needs { chip.Gl, Cart, std.sys.Stdio } {
+fn Yard.keep_up(mut y: Yard, mut game: Vec<u64>, s: scene.Scene, mut c: chip.Chip) -> bool needs { chip.Gl, chip.Memory, Cart, std.sys.Stdio } {
     if !y.grow(mut game, s, mut c) { return false }
     if s.house == 0 || s.house == c.has_house() { return true }
     if y.faces.is_empty() {
@@ -133,7 +133,7 @@ fn Yard.keep_up(mut y: Yard, mut game: Vec<u64>, s: scene.Scene, mut c: chip.Chi
     let made = brick.now_us()
     if y.plan.wide.to_u64() * y.plan.deep.to_u64() > scene.POINTS || y.plan.wide == 0 || y.plan.deep == 0 { say("the plan of the house is not right"); return false }
     c.build_house(s.house, y.plan, y.faces, y.points)
-    say("a house of ${y.plan.faces} faces: ${ms(made - from)} ms to make it, and ${ms(brick.now_us() - made)} for the chip")
+    say("a house of ${y.plan.faces} faces, ${c.new_faces()} of them new: ${ms(made - from)} ms to make it, and ${ms(brick.now_us() - made)} for the chip")
     true
 }
 

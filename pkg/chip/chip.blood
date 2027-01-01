@@ -82,6 +82,8 @@ fn Chip.map_works(c: Chip) -> bool { c.grid.len() > 0 }
 /// How many blades of grass the last picture had.
 pub fn Chip.blades(c: Chip) -> u32 { c.day.drawn }
 pub fn Chip.has_house(c: Chip) -> u32 { c.house.number }
+/// So many faces went to the chip with the last house: all of them, or only what changed.
+pub fn Chip.new_faces(c: Chip) -> u64 { c.house.walls.fresh.len() }
 
 fn picture(what: u32, sharp: bool, levels: bool, round: bool) -> u32 needs { Gl } {
     let id = [0u32]
@@ -364,6 +366,11 @@ fn Chip.send_joined(c: Chip, k: Kit, leave: u32) needs { Gl } {
     if many > 0 { c.send(k, Draw { first, many, material: 0, need: 0 }) }
 }
 
+fn Chip.all_dark(c: Chip, k: Kit) -> bool {
+    for i in k.first..k.first + k.many { let d = c.draws[i.to_u64()]; if (d.need | c.needs[d.material.to_u64()]) & DARK == 0 { return false } }
+    true
+}
+
 /// What one picture needs and what the game did not say: views, bones, and the light at each figure.
 struct Moment { see: [f32; 16], shade: [f32; 16], rest: [f32; 16], eye: stage.Vec3, lamp: stage.Vec3, to: stage.Vec3, bones: Vec<[f32; 612]>, six: Vec<[f32; 18]> }
 
@@ -448,7 +455,8 @@ fn Chip.shadow(c: Chip, s: scene.Scene, m: Moment) needs { Gl } {
         Gl.set_matrix(c.cast[1].stand, 1, 0, at)
         Gl.set_fours(c.cast[1].bones, 153, m.bones[i])
         Gl.bind_list(kit.list)
-        c.send_joined(kit, 0)
+        // Its black line is only a little wider than the figure. One that has nothing but dark parts throws its shadow all the same.
+        c.send_joined(kit, if c.all_dark(kit) { 0 } else { DARK })
     }
     Gl.off(0x8037)
     Gl.on(0x0b44)

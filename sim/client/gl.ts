@@ -1,6 +1,6 @@
 /** The calls of OpenGL ES 3 that pkg/chip/driver.blood names, on the WebGL 2 of a page. A program names a thing of the chip by a number, and WebGL gives an object, so this keeps both. */
 type Num = number | bigint;
-type Call = (...given: Num[]) => number | void;
+type Call = (...given: Num[]) => Num | void;
 
 const FRAME = 0x8d40;
 const STORE = 0x8d41;
@@ -127,6 +127,9 @@ export function callsOf(gl: WebGL2RenderingContext, memory: () => ArrayBuffer): 
     glGenBuffers: makes(buffers),
     glBindBuffer: (what, buffer) => gl.bindBuffer(n(what), buffers.get(buffer)),
     glBufferData: (what, size, at, how) => gl.bufferData(n(what), bytes(at ?? 0, size ?? 0), n(how)),
+    glBufferSubData: (what, from, size, at) => gl.bufferSubData(n(what), n(from), bytes(at ?? 0, size ?? 0)),
+    // A page cannot write into the memory of the chip. The engine then takes the call above.
+    glMapBufferRange: () => 0n, glUnmapBuffer: () => 1,
     glGenVertexArrays: makes(lists),
     glBindVertexArray: (list) => gl.bindVertexArray(lists.get(list)),
     glVertexAttribPointer: (at, many, kind, whole, step, from) => gl.vertexAttribPointer(n(at), n(many), n(kind), n(whole) !== 0, n(step), n(from)),
