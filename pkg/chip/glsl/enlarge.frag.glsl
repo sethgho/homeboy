@@ -9,11 +9,35 @@ uniform float dust;
 uniform vec3 lampcolor;
 // The inks: dark with how much, middle with how many dots one sees, light.
 uniform vec4 inks[3];
+#ifdef RUSH
+// The middle of the picture in its place, and how far a dot at the edge runs towards it.
+uniform highp vec3 rush;
+// Some looks on the way from this dot to the middle. Each dot begins a little later than the one beside it, so one sees a soft line and not six pictures.
+// `seed` is the dot: with hard squares all of one square is the same.
+vec3 look(highp vec2 p, highp vec2 seed) {
+  highp vec2 way = rush.xy - p;
+  vec2 far = way / rush.xy;
+  float late = fract(52.98 * fract(dot(seed, vec2(0.0671, 0.00584))));
+  way *= rush.z * smoothstep(0.02, 0.9, dot(far, far)) / 6.0;
+  p += way * late;
+  vec3 sum = texture(color, p).rgb;
+  for (int i = 1; i < 6; i++) { p += way; sum += texture(color, p).rgb; }
+  return sum / 6.0;
+}
+#else
+vec3 look(highp vec2 p, highp vec2 seed) { return texture(color, p).rgb; }
+#endif
 layout(location = 0) out vec4 dot_;
 void main() {
   vec3 c;
   ivec2 p = ivec2(gl_FragCoord.xy);
-  if (glow > 0.0) { p = ivec2(gl_FragCoord.xy / glow); c = texelFetch(color, p, 0).rgb; } else c = texture(color, at).rgb;
+  if (glow > 0.0) { p = ivec2(gl_FragCoord.xy / glow);
+#ifdef RUSH
+    c = look((vec2(p) + 0.5) / vec2(1024.0, 768.0), vec2(p));
+#else
+    c = texelFetch(color, p, 0).rgb;
+#endif
+  } else c = look(at, gl_FragCoord.xy);
   if (inks[0].a > 0.0) {
     // A print has two inks at each place, and dots where the one goes into the other. The dots lie in lines at 45 degrees, 6 of the panel apart.
     float tone = dot(c, vec3(0.3, 0.55, 0.15));
