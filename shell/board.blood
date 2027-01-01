@@ -33,13 +33,13 @@ struct Board {
     list: bool,
     /// The games of the tab that he marked, and nothing else.
     only_stars: bool,
-    stars: [bool; 60],
+    stars: [bool; 120],
     /// The color of the label of each game: its place in `rack.COLORS`.
-    colors: [u32; 60],
+    colors: [u32; 120],
     /// Which game each tab had, and which line is the first one that we see, for the grid and for the list.
     picks: [u32; 8],
     lines: [u32; 2],
-    spots: [Spot; 60],
+    spots: [Spot; 120],
     /// The yellow frame of the grid and the yellow line of the list.
     frame_x: f32, frame_y: f32, line_y: f32,
     /// From 0 for the grid to 1 for the list, and from 0 for the shelf to 1 for the page of a game.
@@ -57,7 +57,7 @@ struct Board {
 
 fn new_board() -> Board {
     Board {
-        tab: OURS, leaves: NOBODY, way: 0.0, slide: 0.0, list: false, only_stars: false, stars: [false; 60], colors: [NOBODY; 60], picks: [NOBODY; 8], lines: [0; 2], spots: [NO_SPOT; 60],
+        tab: OURS, leaves: NOBODY, way: 0.0, slide: 0.0, list: false, only_stars: false, stars: [false; 120], colors: [NOBODY; 120], picks: [NOBODY; 8], lines: [0; 2], spots: [NO_SPOT; 120],
         frame_x: 183.0, frame_y: 290.0, line_y: 186.0, mix: 0.0, open: 0.0, scroll: 0.0, act: Act.Play, touched_at: 0, push: 0.0, lean_x: 0.0, lean_y: 0.0, seek: new_seek(),
     }
 }
@@ -89,8 +89,8 @@ fn Shell.shows(s: Shell, tab: u32, slot: u32) -> bool {
 }
 
 /// The games that a tab shows now, in the order of the shelf, and how many.
-fn Shell.row_of(s: Shell, tab: u32) -> ([u8; 60], u32) {
-    let out = [0u8; 60]
+fn Shell.row_of(s: Shell, tab: u32) -> ([u8; 120], u32) {
+    let out = [0u8; 120]
     let many: u32 = 0
     for i in 0..s.games() { if s.shows(tab, i) {
         out[many.to_u64()] = i.to_u8()
@@ -99,7 +99,7 @@ fn Shell.row_of(s: Shell, tab: u32) -> ([u8; 60], u32) {
     (out, many)
 }
 
-fn place_in(row: [u8; 60], many: u32, slot: u32) -> u32 {
+fn place_in(row: [u8; 120], many: u32, slot: u32) -> u32 {
     for i in 0..many { if row[i.to_u64()].to_u32() == slot { return i } }
     NOBODY
 }
@@ -209,11 +209,15 @@ fn Shell.on_page(s: Shell) -> bool { s.desk.room == Room.Page || s.in_versions()
 
 /// Where a cartridge goes. One that nobody must see gets small and dark where it is.
 fn Shell.goal(s: Shell, slot: u32) -> Spot {
+    let (row, many) = s.row_of(s.board.tab)
+    s.goal_in(row, many, slot)
+}
+/// The same for somebody who has the row of the open tab: in each picture all games ask, and each row takes a look at all games.
+fn Shell.goal_in(s: Shell, row: [u8; 120], many: u32, slot: u32) -> Spot {
     let now = s.board.spots[slot.to_u64()]
     let tab = s.system_of(slot)
     let picked = slot == s.game() && tab == s.board.tab
     if tab == s.board.leaves { return now }
-    let (row, many) = s.row_of(s.board.tab)
     let at = if tab == s.board.tab { place_in(row, many, slot) } else { NOBODY }
     if at == NOBODY { return Spot { wide: 0.0, light: 0.0, ..now } }
     let (x, y) = s.cell(at)
@@ -263,9 +267,10 @@ fn Shell.glide_board(mut s: Shell) {
         }
     }
     let part = if s.drops != 0 { 0.13 } else { 0.24 }
+    let (row, many) = s.row_of(s.board.tab)
     for i in 0..s.games() {
         let k = i.to_u64()
-        let to = s.goal(i)
+        let to = s.goal_in(row, many, i)
         let at = s.board.spots[k]
         // One that was not there comes up at its place.
         if at.wide < 1.0 { at = if to.wide > 0.0 { Spot { wide: to.wide * 0.6, light: 0.0, ..to } } else { NO_SPOT } }

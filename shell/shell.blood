@@ -2,7 +2,10 @@
 /// The host around it owns the screen, the radio and the stored carts. It calls in here and does what comes back.
 namespace shell
 
-pub const SLOTS: u64 = 60
+/// The size of an array must be a plain number, so 120 stands in `Shell`, `Board`, `Seek` and the host too, and 122 with the two portraits.
+pub const SLOTS: u64 = 120
+/// A place that no game has. Places go in one byte to the host.
+const NO_GAME: u32 = 255
 
 /// `stand` is the system of the game: its place in `TAB_NAMES`.
 @repr(C) @derive(Copy)
@@ -11,12 +14,12 @@ pub struct Slot { pub title: [u8; 16], shown: [u8; 16], pub size: u32, pub sum: 
 fn plain_slot(title: [u8; 16], size: u32, sum: u32) -> Slot { Slot { title, shown: title, size, sum, version: 1, people: 1, news: [0; 60], icon: NO_ICON, stand: OURS } }
 
 @repr(C) @derive(Copy)
-struct Row { shelf: [Slot; 60], count: u32, pick: u32 }
+struct Row { shelf: [Slot; 120], count: u32, pick: u32 }
 
 @repr(C) @derive(Copy)
 pub struct Shell {
     pub link: link.Link,
-    shelf: [Slot; 60],
+    shelf: [Slot; 120],
     count: u32,
     pick: u32,
     /// The slot that this handheld gives.
@@ -84,21 +87,27 @@ pub const VERSIONS: u32 = 8
 pub const PLAY_TOGETHER: u32 = 13
 /// The slot is one of the versions.
 pub const PLAY_VERSION: u32 = 9
+/// The friend must know if he has the very same game, and the sum of the one in the slot is not there yet. The host makes it: `tell_sum`, and then `go_on`.
+pub const SUM: u32 = 21
 
+/// Not when the very same cart is there.
 fn Shell.add(mut s: Shell, slot: Slot) -> bool {
-    if s.count.to_u64() >= SLOTS { return false }
     for i in 0..s.count.to_u64() { if s.shelf[i].sum == slot.sum && s.shelf[i].size == slot.size { return false } }
+    s.place(slot)
+}
+fn Shell.place(mut s: Shell, slot: Slot) -> bool {
+    if s.count.to_u64() >= SLOTS { return false }
     s.shelf[s.count.to_u64()] = slot
     s.count = s.count + 1
     true
 }
 
-/// Where a game with this title is, or 99.
+/// Where a game with this title is, or NO_GAME.
 fn Shell.find(s: Shell, title: [u8; 16]) -> u32 {
     // The spaces do not count: a title loses them when the game gets a new name.
     let name = with_no_spaces(title)
     for i in 0..s.count { if same_title(with_no_spaces(s.shelf[i.to_u64()].title), name) { return i } }
-    99
+    NO_GAME
 }
 
 /// The host says which game is picked at the start.
@@ -114,7 +123,7 @@ pub fn Shell.picked(s: Shell) -> u32 { if s.desk.room == Room.Versions { s.aside
 /// Puts a cart that a friend gave on the shelf, and picks it. A newer version of a game that is there takes its place, and the host keeps the old one. Returns what the host must do.
 fn Shell.take(mut s: Shell, slot: Slot) -> u32 {
     let i = s.find(slot.title)
-    if i != 99 {
+    if i != NO_GAME {
         s.go_to_game(i)
         // An older one goes beside the others of its game, and the shelf keeps the newest.
         if slot.version < s.shelf[i.to_u64()].version { return KEEP_OLD | (i << 8) }
@@ -129,7 +138,7 @@ fn Shell.take(mut s: Shell, slot: Slot) -> u32 {
 /// The version that the other one gives, against the one here: 0 for a new game, 1 for a newer one, 2 for an older one, and 3 for the same.
 fn Shell.compares(s: Shell) -> u32 {
     let i = s.find(s.link.title)
-    if i == 99 { return 0 }
+    if i == NO_GAME { return 0 }
     let mine = s.shelf[i.to_u64()].version
     if s.link.version > mine { 1 } else if s.link.version < mine { 2 } else { 3 }
 }
@@ -137,7 +146,21 @@ fn Shell.compares(s: Shell) -> u32 {
 /// The very same game is here, so both can play it.
 fn Shell.has_same(s: Shell) -> bool {
     let i = s.find(s.link.title)
-    i != 99 && s.shelf[i.to_u64()].sum == s.link.sum && s.shelf[i.to_u64()].size == s.link.size
+    i != NO_GAME && s.shelf[i.to_u64()].sum == s.link.sum && s.shelf[i.to_u64()].size == s.link.size
+}
+
+fn Shell.says_yes(mut s: Shell, now: u32) { if s.link.play && s.has_same() { s.link.agree() } else { s.link.accept(now) } }
+
+/// The sum of a game, which the host makes after the first picture: the card needs seconds for it. 0 is not known yet.
+pub fn Shell.tell_sum(mut s: Shell, slot: u32, sum: u32) {
+    let i = slot.to_u64()
+    // While the versions are in the row, the games wait beside it.
+    if s.desk.room == Room.Versions { if slot < s.aside.count { s.aside.shelf[i].sum = sum } } else if slot < s.count { s.shelf[i].sum = sum }
+}
+
+/// The host did what `SUM` asks. Without a sum nothing goes to the friend, and a game that he gives comes whole.
+pub fn Shell.go_on(mut s: Shell, now: u32) {
+    if s.link.phase == link.Phase.Asked { s.says_yes(now) } else if s.link.phase == link.Phase.Idle && s.desk.room == Room.Page && s.shelf[s.pick.to_u64()].sum != 0 { s.meets(now, s.board.act == Act.Together) } else { s.play(Tune.Fails, now) }
 }
 
 /// How long both see that the game begins.
@@ -192,7 +215,7 @@ fn Shell.step_versions(mut s: Shell, now: u32, pad: u32, press: u32) -> u32 {
 /// True when the game that a friend gives has no place here.
 fn Shell.full(s: Shell) -> bool {
     if s.count.to_u64() < SLOTS { return false }
-    s.find(s.link.title) == 99
+    s.find(s.link.title) == NO_GAME
 }
 
 fn with_no_spaces(title: [u8; 16]) -> [u8; 16] {
@@ -208,7 +231,7 @@ fn with_no_spaces(title: [u8; 16]) -> [u8; 16] {
 /// What a player reads for a game: its title, or the new name that he gave it.
 fn Shell.shown(s: Shell, title: [u8; 16]) -> [u8; 16] {
     let i = s.find(title)
-    if i == 99 { title } else { s.shelf[i.to_u64()].shown }
+    if i == NO_GAME { title } else { s.shelf[i.to_u64()].shown }
 }
 
 fn same_title(a: [u8; 16], b: [u8; 16]) -> bool {
@@ -341,8 +364,11 @@ fn Shell.step(mut s: Shell, now: u32, pad: u32) -> u32 {
             return if s.desk.room == Room.Page { s.step_page(now, pad, press, start) } else { s.step_shelf(now, pad, press, start) }
         }
         link.Phase.Asked => {
-            if yes && !s.full() { if s.link.play && s.has_same() { s.link.agree() } else { s.link.accept(now) } }
-            if no { s.link.refuse() }
+            if no { s.link.refuse() } else if yes && !s.full() {
+                let i = s.find(s.link.title)
+                if s.link.play && i != NO_GAME && s.shelf[i.to_u64()].sum == 0 && s.shelf[i.to_u64()].size == s.link.size { return SUM | (i << 8) }
+                s.says_yes(now)
+            }
         }
         link.Phase.Taken => if yes || s.link.play {
             let slot = plain_slot(s.link.title, s.link.size, s.link.sum)
@@ -354,7 +380,7 @@ fn Shell.step(mut s: Shell, now: u32, pad: u32) -> u32 {
         link.Phase.Ready => if since(now, s.seen_at) >= SHOW_READY {
             let i = s.find(s.link.title)
             s.link.leave()
-            if i != 99 { return PLAY_TOGETHER | (i << 8) }
+            if i != NO_GAME { return PLAY_TOGETHER | (i << 8) }
         },
         link.Phase.Given | link.Phase.Refused | link.Phase.Has | link.Phase.Newer | link.Phase.Broken | link.Phase.Lost => if yes || no { s.link.leave() },
     }

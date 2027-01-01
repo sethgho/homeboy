@@ -76,15 +76,9 @@ fn Shell.step_page(mut s: Shell, now: u32, pad: u32, press: u32, start: bool) ->
     let slot = s.shelf[s.pick.to_u64()]
     match act {
         Act.Play => s.play_picked(now),
-        Act.Together => {
-            s.gives = s.pick
-            s.link.invite(now, slot.title, slot.size, slot.sum, slot.version)
-            s.go_to(now, Room.Shelf)
-        }
-        Act.Give => {
-            s.gives = s.pick
-            s.link.give(now, slot.title, slot.size, slot.sum, slot.version)
-            s.go_to(now, Room.Shelf)
+        Act.Together | Act.Give => {
+            if slot.sum == 0 { return SUM | (s.pick << 8) }
+            s.meets(now, act == Act.Together)
         }
         Act.Versions => return VERSIONS | (s.pick << 8),
         Act.Star => return s.mark_star(),
@@ -96,6 +90,14 @@ fn Shell.step_page(mut s: Shell, now: u32, pad: u32, press: u32, start: bool) ->
         }
     }
     REST
+}
+
+/// Asks the friend to play the picked game, or gives it to him.
+fn Shell.meets(mut s: Shell, now: u32, play: bool) {
+    let slot = s.shelf[s.pick.to_u64()]
+    s.gives = s.pick
+    if play { s.link.invite(now, slot.title, slot.size, slot.sum, slot.version) } else { s.link.give(now, slot.title, slot.size, slot.sum, slot.version) }
+    s.go_to(now, Room.Shelf)
 }
 
 /// The page of the next game or of the one before.

@@ -137,7 +137,7 @@ test "a new phase plays its tune to the end" {
 
 test "a full shelf takes only another build of a game that it has" {
     let s = started()
-    for i in 2..60 { s.add(plain_slot([70 + i.to_u8(); 16], 50, 10 + i.to_u32())) }
+    for i in 2..120 { s.add(plain_slot([70 + i.to_u8(); 16], 50, 10 + i.to_u32())) }
     s.link.phase = link.Phase.Asked
     s.link.title = [33u8; 16]
     s.step(0, 0)
@@ -227,7 +227,7 @@ test "HOME opens the talk, letters make a line, START sends it, and an answer en
     say_all(mut s, 200, false, "me Gg\n")
     assert s.thinks(200)
     say_all(mut s, 300, false, "me Gg\nhomeboy Hi\n")
-    assert !s.thinks(300) && s.talk.news == 0
+    assert !s.thinks(300) && !s.has_news(0) && !s.has_news(HOMEBOY_NEWS)
     s.feel(0, [0; 4])
     let _ = s.turn(316, 0)
     let _ = s.turn(332, pixels.B)
@@ -953,4 +953,68 @@ test "after the last color of the lights comes the choice of all of them, and th
     assert s.step(48, pixels.RIGHT) == COLOR
     let _ = s.step(64, 0)
     assert s.step(80, pixels.LEFT) == COLOR | (ALL_COLORS << 8)
+}
+
+test "the shelf has 120 places, and a game in each of them is found" {
+    let s = blank(1)
+    for i in 0u32..120 { assert s.add(plain_slot([65 + (i % 26).to_u8(), 65 + (i / 26).to_u8(), 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0], 10 + i, 0)) }
+    assert s.count == 120 && !s.add(plain_slot([66; 16], 9, 9))
+    for i in 0u32..120 { assert s.find(s.shelf[i.to_u64()].title) == i }
+    // The host looks at the talk of each, and no two share a sign.
+    for i in 0u32..121 { s.news(0, i, false); s.news(16, i, i == 63 || i == 119) }
+    for i in 0u32..121 { assert s.has_news(i) == (i == 63 || i == 119) }
+    assert s.find([66; 16]) == NO_GAME
+    s.link.title = [66; 16]
+    assert s.full()
+    s.pick_at(119)
+    s.board.stars[119] = true
+    let st = stage.empty()
+    for i in 0u32..40 { let _ = s.turn(i * 16, 0); s.draw(i * 16, mut st) }
+    assert s.picked() == 119
+    assert s.turn(1000, pixels.A) == REST && s.desk.room == Room.Page
+}
+
+test "the host makes a sum that is not there before a friend hears of the game, on both handhelds" {
+    let a = blank(1)
+    let b = blank(2)
+    let game = [7u8; 900]
+    for i in 0..2 { if i == 0 { assert a.put([68, 79], game) } else { assert b.put([68, 79], game) } }
+    a.shelf[0].people = 2
+    let good = a.shelf[0].sum
+    a.tell_sum(0, 0)
+    b.tell_sum(0, 0)
+    let (asked_a, asked_b, first, second) = (0u32, 0u32, REST, REST)
+    let now: u32 = 100
+    for i in 0u32..400 {
+        now = now + 16
+        carry(now, mut a, mut b)
+        carry(now, mut b, mut a)
+        let todo = a.turn(now, if (i >= 20 && i < 24) || (i >= 30 && i < 34) { pixels.A } else { 0 })
+        if todo & 255 == SUM { assert todo >> 8 == 0 && a.link.phase == link.Phase.Idle; asked_a += 1; a.tell_sum(0, good); a.go_on(now) }
+        if todo & 255 == PLAY_TOGETHER { first = todo }
+        let other = b.turn(now, if i > 150 && i % 8 < 4 && b.link.phase == link.Phase.Asked { pixels.A } else { 0 })
+        if other & 255 == SUM { assert b.link.phase == link.Phase.Asked; asked_b += 1; b.tell_sum(0, good); b.go_on(now) }
+        if other & 255 == PLAY_TOGETHER { second = other }
+        assert b.link.phase != link.Phase.Taking
+    }
+    assert asked_a == 1 && asked_b == 1 && first == PLAY_TOGETHER && second == PLAY_TOGETHER
+}
+
+test "a game with no sum does not go to the friend when the card does not give it" {
+    let s = blank(1)
+    let game = [7u8; 900]
+    assert s.put([68, 79], game)
+    s.tell_sum(0, 0)
+    s.desk.room = Room.Page
+    s.board.act = Act.Together
+    s.go_on(100)
+    assert s.link.phase == link.Phase.Idle && s.desk.room == Room.Page && s.tune == Tune.Fails
+}
+
+test "two files with the same cart are both there, with and without their sums" {
+    let end = [7u8; 688]
+    for sum in [0u32, 5] {
+        let s = blank(1)
+        assert s.put_end([65; 16], end, 900, sum) && s.put_end([66; 16], end, 900, sum) && s.count == 2
+    }
 }

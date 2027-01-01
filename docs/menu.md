@@ -28,6 +28,10 @@ A picture of the menu is one list of marks (`stage.Stage`) and one list of cartr
 
 The program `room` draws with the chip. When the chip does not open, or fails three times in ten minutes, `device/run.sh` starts the painted menu, `shell`, for the rest of that version. The page of the settings with the model of the handheld and everything over a game that waits are always painted. `/tmp/homeboy-hall` says who draws: `chip`, or `painted` and why.
 
+The shelf has 120 places (`shell.SLOTS`), and a game that finds none is not there, with no word. Blood takes only a plain number as the size of an array, so the number stands in more than one file.
+
+Before the first picture the menu reads only the end of each game. `device/run.sh` waits 8 seconds for that picture and then takes the painted menu. On 2027-01-01 forty new games, some 600 MB, took longer than that. Two handhelds compare the sum of a whole game before they play it or give it, so `host/menu/sums.blood` makes the sums later, in another process, and keeps them in `kept/.sums`. That process rests while a game runs. A player who asks his friend before the sum is there waits for that one sum. How long the largest game takes there is not measured, and after 6 seconds the friend is lost.
+
 The menu starts again for a new version and when something new is on the shelf, and the chip needs about a second to open. Until then the last picture stays on the panel: `Screen.stay` puts it on a page of ours, and `panel_to` holds the panel there while the driver closes and opens. The log says where the driver moved the panel to.
 
 The menu draws only when something moves. Five seconds after the last press all of it stands still.

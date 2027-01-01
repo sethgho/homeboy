@@ -12,9 +12,9 @@ const SECOND: u64 = shell.SLOTS
 const FIRST: u64 = shell.SLOTS + 1
 const NO_SLOT: u64 = 999
 
-struct Labels { done: [bool; 62], slot: u64, pieces: brick.Pieces }
+struct Labels { done: [bool; 122], slot: u64, pieces: brick.Pieces }
 
-fn no_labels() -> Labels { Labels { done: [false; 62], slot: NO_SLOT, pieces: brick.no_pieces() } }
+fn no_labels() -> Labels { Labels { done: [false; 122], slot: NO_SLOT, pieces: brick.no_pieces() } }
 
 fn Menu.label_file(m: Menu, slot: u64) -> brick.Name {
     let name = m.own_file("/../room/")

@@ -77,7 +77,7 @@ fn Shell.draw_title(s: Shell, many: u32, strong: f32, mut st: stage.Stage) {
 }
 
 /// The names of the list, beside the small cartridges.
-fn Shell.draw_list_words(s: Shell, row: [u8; 60], many: u32, strong: f32, mut st: stage.Stage) {
+fn Shell.draw_list_words(s: Shell, row: [u8; 120], many: u32, strong: f32, mut st: stage.Stage) {
     let part = std.f32.clamp(s.board.mix * 2.0 - 1.0, 0.0, 1.0) * strong
     if part <= 0.0 { return }
     let slid = s.slid()

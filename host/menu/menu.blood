@@ -11,7 +11,8 @@ const HANGS_AFTER: u32 = 5000
 
 /// Only the end of a cart stays in memory: what `brick.sort_of` reads, and the label.
 const END: u64 = 688
-struct Cart { file: brick.Name, end: [u8; 688] }
+/// `known` is what `.sums` has of it: sums.blood.
+struct Cart { file: brick.Name, end: [u8; 688], known: [u32; 4] }
 
 struct Menu {
     shell: shell.Shell,
@@ -29,6 +30,7 @@ struct Menu {
     giving: Vec<u8>,
     giving_for: u32,
     writer: brick.Writer,
+    sums: Sums,
     /// The slot of the game that both play next, plus 1, or 0.
     together: u64,
     battery_at: u32,
@@ -348,7 +350,7 @@ fn Menu.change(mut m: Menu, what: u32, more: u32) needs { brick.Kernel } {
         if brick.write_line(c"/tmp/homeboy-talk/say", line[0..size]) { m.shell.sent(brick.now_ms()) }
     }
     if what == shell.NOTE {
-        let text = [0u8; 1024]
+        let text = [0u8; 4096]
         let size = m.shell.shelf_note(mut text)
         m.writer.write(m.own_file("/.menu"), text[0..size], 0o644)
     }
@@ -394,6 +396,12 @@ fn Menu.picture(mut m: Menu, pad: u32, mut st: stage.Stage, alone: bool, chip: (
     m.look_for_update(now)
     m.shell.feel(m.player.pad.all(), m.player.pad.leans())
     let todo = m.shell.turn(now, pad)
+    if todo & 255 == shell.SUM {
+        if !m.sums.need(mut m.shelf, ((todo >> 8) & 255).to_u64()) { brick.say("the card did not give the whole game") }
+        m.tell_sums()
+        m.shell.go_on(now)
+        todo = shell.REST
+    } else if alone && m.sums.look(now, mut m.shelf, mut m.writer) { m.tell_sums() }
     m.listen(now)
     m.use_ears(now, alone)
     m.air.carry(now, mut m.shell)
@@ -467,10 +475,10 @@ fn Menu.find_versions(mut m: Menu, slot: u64) needs { brick.Kernel } {
     m.versions = []
     let newest = shell.version_of(m.shelf[slot].end)
     let label = [0u8; 688]
-    // The row has 60 places, so the last ones count.
-    let count: u32 = 0
+    // The row has `shell.SLOTS` places, so the last ones count.
+    let count: u64 = 1
     let from = newest
-    while from > 1 && count < 59 {
+    while from > 1 && count < shell.SLOTS {
         from = from - 1
         if brick.read_tail(m.older_name(slot, from), mut label) == END { count = count + 1 }
     }
@@ -519,7 +527,8 @@ fn Menu.keep(mut m: Menu, slot: u32) needs { brick.Kernel, std.sys.Stdio } {
     m.writer.write_over(file, m.inbox[0..size], 0o755, aside)
     brick.say("slot $slot goes on the card, $size bytes")
     m.forget_label(slot.to_u64())
-    let cart = Cart { file, end: end_of(m.inbox[0..size]) }
+    // With no time it is not in the file of the sums: the card has it only later.
+    let cart = Cart { file, end: end_of(m.inbox[0..size]), known: [link.sum(file.view_of()), size.to_u32(), 0, m.shell.link.sum] }
     if slot.to_u64() < m.shelf.len() { m.shelf[slot.to_u64()] = cart } else { m.shelf.push(cart) }
     // The painter has only the color, and the slot was new to it a moment ago.
     if slot.to_u64() < SECOND { m.learn_color(slot.to_u64()) }
@@ -581,6 +590,7 @@ fn Menu.play(mut m: Menu, file: brick.Name, title: [u8; 16], order: brick.PairOr
 
 /// The cart has the screen and the buttons. When a friend asks something the cart rests, the menu has the screen until the question is over, and the cart goes on.
 fn Menu.play_one(mut m: Menu, file: brick.Name, title: [u8; 16], order: brick.PairOrder, mut st: stage.Stage) needs { brick.Kernel, brick.Page, std.tasks.Tasks, std.sys.Stdio } {
+    if m.sums.rest(mut m.shelf) { m.tell_sums() }
     let _ = m.writer.ready(true)
     let kept = m.kept_name(file)
     m.runs = version_in(file)
@@ -647,6 +657,7 @@ fn Menu.play_one(mut m: Menu, file: brick.Name, title: [u8; 16], order: brick.Pa
     m.player.screen.forget()
     m.player.speaker = brick.Speaker.open()
     m.lamps_at = 0
+    m.sums.at = brick.now_ms()
 }
 
 /// The menu has the screen while the game stands still. True when the game must end.
@@ -762,44 +773,30 @@ fn line_of(text: [u8], word: [u8]) -> u32 {
     NO_LINE
 }
 
-/// Puts a cart of the card on the shelf. Its sum needs all of it, and a shelf of old games has some hundred MB. So the sums are in a file: for each cart its name, its size, its time and its sum, as four numbers. `next` is that file for the next start.
-fn Menu.stock(mut m: Menu, file: brick.Name, sums: [u32], mut next: Vec<u32>) needs { brick.Kernel } {
+/// Puts a cart of the card on the shelf. Only its end comes from the card now: `sums.blood` says why.
+fn Menu.stock(mut m: Menu, file: brick.Name) needs { brick.Kernel } {
     let (size, time) = brick.size_and_time(file)
     if size <= 0 || size > INBOX.to_i64() { return }
-    let name = link.sum(file.view_of())
-    let known = [name, size.to_u32(), time, 0]
-    let found = false
-    for i in 0..sums.len() / 4 { if sums[i * 4] == name && sums[i * 4 + 1] == known[1] && sums[i * 4 + 2] == time {
-        known[3] = sums[i * 4 + 3]
-        found = true
-    } }
     let end = [0u8; 688]
-    if found && brick.read_tail(file, mut end) != END { found = false }
-    if !found {
-        if brick.read_file(file, mut m.inbox) != size.to_u64() { return }
-        end = end_of(m.inbox[0..size.to_u64()])
-        known[3] = link.sum(m.inbox[0..size.to_u64()])
-    }
+    // A file that is shorter than a label has none.
+    if size >= END.to_i64() && brick.read_tail(file, mut end) != END { return }
+    let known = known_of(m.sums.old, file, size.to_u32(), time)
     let title = [0u8; 16]
     let stem = file.stem()
     for i in 0..std.num.min(stem.len(), 16) { title[i] = stem[i] }
     if !m.shell.put_end(title, end, known[1], known[3]) { return }
-    m.shelf.push(Cart { file, end })
-    for number in known { next.push(number) }
-}
-
-fn bytes_of(numbers: [u32]) -> Vec<u8> {
-    let out: Vec<u8> = []
-    for n in numbers { for k in 0u32..4 { out.push(((n >> (k * 8)) & 255).to_u8()) } }
-    out
+    m.shelf.push(Cart { file, end, known })
 }
 
 /// The menu from its start to its end. With `by_chip` the function `chip` draws the pages on the graphics chip, or says no.
 pub fn run(number: u32, kept_folder: str, shelf_folder: str, by_chip: bool, chip: (Seen, [u32], stage.Stage, [u8]) -> Went) -> i32 needs { brick.Kernel, brick.Page, std.sys.Env, std.sys.Stdio, std.tasks.Tasks } {
     let args = std.os.args()
+    let sums_file = brick.Name.new()
+    sums_file.text(kept_folder)
+    sums_file.text("/.sums")
     let m = Menu {
         shell: shell.blank(number), player: brick.Player.open(brick.Name.new()), ear: brick.Ear.open(), radio: brick.Radio.open(number), shelf: [], versions: [],
-        shelf_folder: shelf_folder.clone(), kept_folder: kept_folder.clone(), inbox: std.Vec.filled<u8>(INBOX, 0), giving: [], giving_for: 0, writer: brick.Writer.new(), together: 0, battery_at: 0,
+        shelf_folder: shelf_folder.clone(), kept_folder: kept_folder.clone(), inbox: std.Vec.filled<u8>(INBOX, 0), giving: [], giving_for: 0, writer: brick.Writer.new(), sums: read_sums(sums_file), together: 0, battery_at: 0,
         hand: brick.Hand.open(), facts: shell.Facts { volume: 0, light: 0, lights: 2, color: shell.first_color(number), lamp: 0, home: 0, version: [0; 8], ears: false, quiet: brick.is_quiet() }, behind: std.Vec.filled<u32>(786432, 0), lamps_at: 0, lamps_turn: 0, switched: -1, switched_at: 0, switch_seen: 0, kept_quiet_at: 0, mic: brick.Mic.new(), air: new_air(), blue: new_air(), read_at: 0, seeks_from: 0, ears_from: 0, pad_at: 0, solid: by_chip, listened_at: 0, heard: [0; 16], heard_size: 0, news_next: 0, runs: 0, newer_at: 0, wants_newer: false, update: [0; 60], update_at: 0, said_update: [0; 60], said_version: 0, said_at: 0, labels: no_labels(), phase: 0, phase_at: brick.now_ms(),
     }
     if !m.player.works() {
@@ -807,18 +804,13 @@ pub fn run(number: u32, kept_folder: str, shelf_folder: str, by_chip: bool, chip
         return 1
     }
     m.player.screen.for_menu()
-    let sums = [0u32; 256]
-    let had = brick.read_file(m.own_file("/.sums"), mut m.inbox)
-    had = if had <= 1024 { had } else { 0 }
-    for i in 0..had / 4 { sums[i] = m.inbox[i * 4].to_u32() | (m.inbox[i * 4 + 1].to_u32() << 8) | (m.inbox[i * 4 + 2].to_u32() << 16) | (m.inbox[i * 4 + 3].to_u32() << 24) }
-    let next: Vec<u32> = []
     for i in 3..args.len() {
         let file = brick.Name.new()
         file.text(args[i])
-        m.stock(file, sums[0..had / 4], mut next)
+        m.stock(file)
     }
-    if next.len() > 0 { let _ = brick.write_file(m.own_file("/.sums"), bytes_of(next), 0o644) }
-    let kept_shelf = [0u8; 1024]
+    m.sums.begin(m.shelf)
+    let kept_shelf = [0u8; 4096]
     m.shell.tell_shelf_note(kept_shelf[0..brick.read_file(m.own_file("/.menu"), mut kept_shelf)])
     let _ = m.find_place()
     m.learn_colors()
@@ -898,7 +890,7 @@ pub fn run(number: u32, kept_folder: str, shelf_folder: str, by_chip: bool, chip
             if next < m.shelf.len() { m.play(m.shelf[next].file, m.shell.slot_title(next.to_u32()), brick.PairOrder { seat: (number + 1) % 2, session: m.shell.link.session() }, mut st) }
         }
     }
-    let _ = m.writer.ready(true)
+    m.sums.close(mut m.shelf, mut m.writer)
     // The stock menu comes next, and it does not know the switch.
     if code == 0 && m.facts.quiet { brick.set_quiet(false, m.player.volume()) }
     m.player.close()

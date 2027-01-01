@@ -26,7 +26,7 @@ pub struct Racks {
     said: [Said; 48],
     said_sum: u64,
     /// The drawn labels: one picture for each game of the shelf, and the two portraits after them. 0 when it has not come.
-    labels: [u32; 62],
+    labels: [u32; 122],
     /// The front of glsl/rack.frag.glsl, drawn one time at the start: its parts F and M, and P.
     front_fixed: [u32; 4], front_more: [u32; 4],
     numbers: Vec<f32>,
@@ -39,7 +39,7 @@ pub struct Racks {
 const GROUND: [f32; 3] = [0.106, 0.051, 0.122]
 
 pub fn open_racks() -> Racks needs { Gl, Memory, std.sys.Stdio } {
-    let r = Racks { body: 0, letters: 0, places: [-1; 9], letter_places: [-1; 5], forms: [Form { list: 0, buffer: 0, body: 0, shadow_from: 0, shadow: 0 }; 4], face: 0, letter_list: 0, letter_buffer: 0, said: [Said { from: 0, many: 0 }; 48], said_sum: 0, labels: [0; 62], front_fixed: [0; 4], front_more: [0; 4], numbers: [], leave: 0, works: false }
+    let r = Racks { body: 0, letters: 0, places: [-1; 9], letter_places: [-1; 5], forms: [Form { list: 0, buffer: 0, body: 0, shadow_from: 0, shadow: 0 }; 4], face: 0, letter_list: 0, letter_buffer: 0, said: [Said { from: 0, many: 0 }; 48], said_sum: 0, labels: [0; 122], front_fixed: [0; 4], front_more: [0; 4], numbers: [], leave: 0, works: false }
     r.body = build("#define BAKE 0\n", RACK_VERT, RACK_FRAG)
     r.letters = build("", RACK_VERT, LETTERS_FRAG)
     if r.body == 0 || r.letters == 0 { return r }
@@ -112,8 +112,10 @@ fn bake_front(form: u32) -> (u32, u32) needs { Gl, Memory, std.sys.Stdio } {
     (two[0], two[1])
 }
 
-/// The place of a label among `labels`, or 62 for none.
-fn label_place(slot: u32) -> u64 { if slot == rack.TWO { 60 } else if slot == rack.ONE { 61 } else if slot < 60 { slot.to_u64() } else { 62 } }
+/// The places for labels: 120 games, as many as the shelf has (`shell.SLOTS`), and the two portraits.
+const PLACES: u64 = 122
+/// The place of a label among `labels`, or PLACES for none.
+fn label_place(slot: u32) -> u64 { if slot == rack.TWO { PLACES - 2 } else if slot == rack.ONE { PLACES - 1 } else if slot < 120 { slot.to_u64() } else { PLACES } }
 
 /// The ASTC kind with square blocks of this size, or 0. The numbers of the drawing go to the panel as they are: a kind for sRGB would make them darker.
 fn astc_kind(block: u32) -> u32 { match block { 4 => 0x93b0, 5 => 0x93b2, 6 => 0x93b4, 8 => 0x93b7, _ => 0 } }
@@ -121,7 +123,7 @@ fn astc_kind(block: u32) -> u32 { match block { 4 => 0x93b0, 5 => 0x93b2, 6 => 0
 /// A label as bin/labels makes it: 8 numbers (LABEL, the color, wide, high, the block of ASTC, how many levels, 0, 0), then each level, the largest first. It takes the place of the label that the slot had. False when the numbers are not a label.
 pub fn Racks.take_label(mut r: Racks, slot: u32, words: [u32]) -> bool needs { Gl } {
     let at = label_place(slot)
-    if at >= 62 || words.len() < 8 || words[0] != 0x4c424c48 { return false }
+    if at >= PLACES || words.len() < 8 || words[0] != 0x4c424c48 { return false }
     let (wide, high, block, levels) = (words[2], words[3], words[4], words[5])
     let kind = astc_kind(block)
     if kind == 0 || levels == 0 || levels > 12 || wide == 0 || high == 0 || wide > 2048 || high > 2048 { return false }
@@ -445,8 +447,8 @@ pub fn Racks.draw_bodies(mut r: Racks, k: rack.Rack) needs { Gl } {
         let color = color_of(c)
         Gl.set_three(r.places[3], color[0], color[1], color[2])
         Gl.set_one(r.places[5], c.light)
-        let label = r.labels[std.num.min(label_place(c.slot), 61)]
-        let labelled = label != 0 && label_place(c.slot) < 62
+        let label = r.labels[std.num.min(label_place(c.slot), PLACES - 1)]
+        let labelled = label != 0 && label_place(c.slot) < PLACES
         Gl.set_one(r.places[7], if labelled { 1.0 } else { 0.0 })
         if labelled {
             Gl.unit(0x84c5)

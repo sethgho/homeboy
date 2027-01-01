@@ -56,7 +56,7 @@ fn get_head(bytes: [u8]) -> Option<Head> {
 pub fn sum(bytes: [u8]) -> u32 { sum_on(0, bytes) }
 
 /// The sum of what came before and of `bytes`. So a long cart is never summed in one go, which would hold a picture up.
-fn sum_on(before: u32, bytes: [u8]) -> u32 {
+pub fn sum_on(before: u32, bytes: [u8]) -> u32 {
     let crc = before ^ 4294967295
     for i in 0..bytes.len() {
         crc = crc ^ bytes[i].to_u32()
