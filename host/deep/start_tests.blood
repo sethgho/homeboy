@@ -3,6 +3,33 @@ namespace deep
 fn a_name(text: str) -> brick.Name { let n = brick.Name.new(); n.text(text); n }
 
 test "the programs lie beside the folder of what the games keep, and a game that keeps nothing has none" {
-    assert programs_at(a_name("/mnt/SDCARD/homeboy/kept/LAWNZADDY")).same(a_name("/mnt/SDCARD/homeboy/programs"))
+    assert programs_at(a_name("/mnt/SDCARD/homeboy/kept/LAWNZADDY")).same(a_name("/mnt/SDCARD/homeboy/chip-programs"))
     assert programs_at(a_name("")).is_empty() && programs_at(a_name("kept/X")).is_empty() && programs_at(a_name("/X")).is_empty()
+}
+
+test "the programs of a start that did not go well are made again, and a good start gives them back" {
+    // The names of the files are made from a game in a folder of our home: /tmp/kept/GAME.
+    let (game, file, sign) = (a_name("/tmp/kept/homeboy-start-test"), a_name("/tmp/chip-programs"), a_name("/tmp/chip-programs.tried"))
+    let half = a_name("/tmp/chip-programs.tried.part")
+    provide { brick.Kernel } {
+        brick.remove(file); brick.remove(sign); brick.remove(half)
+        let some = [1u8, 2, 3]
+        assert brick.write_file(file, some, 0o600)
+        let first = Start.new(game)
+        assert first.programs().len() == 3 && brick.size_at(sign) >= 0
+        // It broke before it took the sign away.
+        assert Start.new(game).programs().is_empty() && brick.size_at(file) < 0
+        // The handheld froze and was switched off before the sign had its name.
+        brick.remove(sign)
+        assert brick.write_file(file, some, 0o600) && brick.write_file(half, some, 0o600)
+        assert Start.new(game).programs().is_empty() && brick.size_at(file) < 0
+        brick.remove(half)
+        // No picture came, and the game could still say so.
+        assert brick.write_file(file, some, 0o600)
+        brick.remove(sign)
+        let dark = Start.new(game)
+        assert dark.programs().len() == 3
+        dark.distrust()
+        assert brick.size_at(file) < 0 && brick.size_at(sign) < 0 && dark.file.is_empty()
+    }
 }
