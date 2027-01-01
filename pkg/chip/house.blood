@@ -116,7 +116,7 @@ pub fn Chip.build_house(mut c: Chip, number: u32, plan: scene.Plan, faces: [scen
     Gl.bind_buffer(0x8892, h.points)
     let part = h.walls.take(faces, many, h.pictures)
     if !(part && h.mend(faces)) { h.fill(faces, many) }
-    if !(part && on) { h.line = h.line + 1 }
+    if h.walls.other || !on { h.line = h.line + 1 }
     h.sort(faces, many, c.needs.len())
     if !(on && h.same_light(points)) { h.lights(plan, points) }
     h.plan = plan

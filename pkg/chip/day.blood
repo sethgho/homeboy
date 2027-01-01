@@ -124,7 +124,8 @@ fn Chip.rest(mut c: Chip, s: scene.Scene) -> [f32; 16] needs { Gl } {
         c.stand(s, shown, 0xffffffff)
         return c.day.stills[shown].sees
     }
-    if !had.goes_on(want) {
+    // A film draws some pictures only, so there all of it comes at once.
+    if !had.goes_on(want) || !c.in_time {
         c.day.making = false
         c.begin_still(want, shown)
         c.stand(s, shown, 0xffffffff)
