@@ -10,3 +10,4 @@ R2 finds a game in 2 seconds now, and looks in all tabs
 DELETE GAME asks twice with care, so a slip deletes nothing
 SELECT, then What is new: all that the updates brought
 Settings, Color: the lights can go through all colors
+After many new games the menu comes at once. 120 fit now

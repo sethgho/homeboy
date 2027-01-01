@@ -50,7 +50,7 @@ fn Shell.put_given(s: Shell, mut out: rack.Rack) {
         })
     }
     let i = s.find(s.link.title)
-    let known = i != 99
+    let known = i != NO_GAME
     let slot = if known { s.shelf[i.to_u64()] } else { plain_slot(s.link.title, s.link.size, s.link.sum) }
     let name = capitals(slot.shown)
     let short = [0u8; 16]
@@ -129,7 +129,7 @@ fn Shell.draw_compared(s: Shell, x: f32, y: f32, mut st: stage.Stage) {
     say(mut st, face.MONO, x, y, 21.0, "VERSION", ink)
     let after = x + face.MONO.wide(stage.bytes("VERSION "), 21.0)
     st.words(face.MONO, after, y, 21.0, number_of(s.link.version), ink)
-    if i == 99 { return }
+    if i == NO_GAME { return }
     let next = after + face.MONO.wide(number_of(s.link.version), 21.0)
     say(mut st, face.MONO, next, y, 21.0, " / YOU HAVE", ink)
     st.words(face.MONO, next + face.MONO.wide(stage.bytes(" / YOU HAVE "), 21.0), y, 21.0, number_of(s.shelf[i.to_u64()].version), ink)

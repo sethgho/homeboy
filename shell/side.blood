@@ -314,5 +314,5 @@ fn Shell.draw_rows(s: Shell, x: f32, mut st: stage.Stage) {
 
 fn Shell.game_has_news(s: Shell) -> bool {
     let i = s.find(s.side.title)
-    i != 99 && s.has_news(i)
+    i != NO_GAME && s.has_news(i)
 }

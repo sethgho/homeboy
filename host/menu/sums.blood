@@ -1,0 +1,117 @@
+/// The sums of the games. Two handhelds play or give a game only when both know its sum, and for that the card must give all of it. Some games have 50 MB, and after an update forty of them can be new: that is half a minute. So the menu shows its first picture without them, and then another process makes them. They are in the file `.sums` for the next start.
+namespace menu
+
+/// The process begins this long after the first picture or after a game, and we look for what it has so often.
+const SUMS_AFTER: u32 = 1500
+const SUMS_EACH: u32 = 300
+const SUMS_HERE: str = "/tmp/homeboy-sums"
+
+/// `file` is `.sums`, and `old` is what it had at the start: for each game the sum of its name, its size, its time and its sum. `missing` is false when nothing can be done for those that are still not known.
+struct Sums { file: brick.Name, old: Vec<u32>, worker: brick.Writer, works: bool, missing: bool, unsaved: bool, at: u32 }
+
+fn read_sums(file: brick.Name) -> Sums needs { brick.Kernel } {
+    let bytes = [0u8; 1920]
+    let had = brick.read_file(file, mut bytes)
+    Sums { file, old: if had <= bytes.len() && had % 16 == 0 { numbers_of(bytes[0..had]) } else { [] }, worker: brick.Writer.new(), works: false, missing: false, unsaved: false, at: 0 }
+}
+
+fn sums_here() -> brick.Name { let name = brick.Name.new(); name.text(SUMS_HERE); name }
+
+fn numbers_of(bytes: [u8]) -> Vec<u32> {
+    let out: Vec<u32> = []
+    for i in 0..bytes.len() / 4 { out.push(bytes[i * 4].to_u32() | (bytes[i * 4 + 1].to_u32() << 8) | (bytes[i * 4 + 2].to_u32() << 16) | (bytes[i * 4 + 3].to_u32() << 24)) }
+    out
+}
+
+/// What is known of a file: its name, its size and its time, and its sum when it is the same file as in `list`.
+fn known_of(list: [u32], file: brick.Name, size: u32, time: u32) -> [u32; 4] {
+    let known = [link.sum(file.view_of()), size, time, 0]
+    for i in 0..list.len() / 4 { if list[i * 4] == known[0] && list[i * 4 + 1] == size && list[i * 4 + 2] == time { known[3] = list[i * 4 + 3] } }
+    known
+}
+
+/// After the last game of the start is on the shelf.
+fn Sums.begin(mut s: Sums, shelf: Vec<Cart>) needs { brick.Kernel } {
+    brick.remove(sums_here())
+    let same = s.old.len() == shelf.len() * 4
+    for i in 0..shelf.len() {
+        if shelf[i].known[3] == 0 { s.missing = true }
+        if same { for k in 0u64..4 { if s.old[i * 4 + k] != shelf[i].known[k] { same = false } } }
+    }
+    s.unsaved = !same
+    s.old = []
+    s.at = brick.now_ms()
+}
+
+/// In each picture of the menu, but not in one over a game. True when a sum is new.
+fn Sums.look(mut s: Sums, now: u32, mut shelf: Vec<Cart>, mut writer: brick.Writer) -> bool needs { brick.Kernel } {
+    if brick.since(now, s.at) < (if s.works { SUMS_EACH } else { SUMS_AFTER }) { return false }
+    if s.works {
+        s.at = now
+        let over = s.worker.ready(false)
+        // A file that the card did not give now waits for the next start.
+        if over { s.works = false; s.missing = false }
+        return s.take(mut shelf)
+    }
+    if s.missing {
+        s.at = now
+        let files: Vec<brick.ToSum> = []
+        for cart in shelf { if cart.known[3] == 0 && cart.known[1] != 0 { files.push(brick.ToSum { file: cart.file, known: cart.known }) } }
+        if files.len() > 0 { s.worker.sum_all(files, sums_here()) { before, piece => link.sum_on(before, piece) } }
+        s.works = files.len() > 0 && !s.worker.failed
+        s.missing = s.works
+        s.worker.failed = false
+    } else if s.unsaved && writer.ready(false) {
+        s.unsaved = false
+        writer.write(s.file, sums_of(shelf), 0o644)
+    }
+    false
+}
+
+/// Takes what the other process has until now. True when something is new.
+fn Sums.take(mut s: Sums, mut shelf: Vec<Cart>) -> bool needs { brick.Kernel } {
+    let bytes = [0u8; 1920]
+    let had = brick.read_file(sums_here(), mut bytes)
+    if had == 0 || had > bytes.len() { return false }
+    let list = numbers_of(bytes[0..had])
+    let new = false
+    for i in 0..shelf.len() {
+        let was = shelf[i].known
+        if was[3] != 0 || was[1] == 0 { continue }
+        shelf[i].known = known_of(list, shelf[i].file, was[1], was[2])
+        if shelf[i].known[3] != 0 { new = true }
+    }
+    s.unsaved = s.unsaved || new
+    new
+}
+
+/// A player waits for this one: he plays with his friend, or gives a game.
+fn Sums.need(mut s: Sums, mut shelf: Vec<Cart>, slot: u64) needs { brick.Kernel } {
+    let _ = s.take(mut shelf)
+    if slot >= shelf.len() || shelf[slot].known[3] != 0 { return }
+    shelf[slot].known[3] = brick.sum_file(shelf[slot].file, shelf[slot].known[1].to_u64()) { before, piece => link.sum_on(before, piece) }
+    s.unsaved = true
+}
+
+/// Nothing reads the card beside a game. What is not done begins again after it.
+fn Sums.rest(mut s: Sums, mut shelf: Vec<Cart>) -> bool needs { brick.Kernel } {
+    if !s.works { return false }
+    s.worker.cut()
+    s.works = false
+    s.take(mut shelf)
+}
+
+/// Before the menu ends. It begins again soon when something new is on the shelf, and then it must not make the same sums again.
+fn Sums.close(mut s: Sums, mut shelf: Vec<Cart>, mut writer: brick.Writer) needs { brick.Kernel } {
+    let _ = s.rest(mut shelf)
+    let _ = writer.ready(true)
+    if s.unsaved { let _ = brick.write_file(s.file, sums_of(shelf), 0o644) }
+}
+
+fn sums_of(shelf: Vec<Cart>) -> Vec<u8> {
+    let out: Vec<u8> = []
+    for cart in shelf { if cart.known[3] != 0 && cart.known[2] != 0 { for n in cart.known { for k in 0u32..4 { out.push(((n >> (k * 8)) & 255).to_u8()) } } } }
+    out
+}
+
+fn Menu.tell_sums(mut m: Menu) { for i in 0..m.shelf.len() { if m.shelf[i].known[3] != 0 { m.shell.tell_sum(i.to_u32(), m.shelf[i].known[3]) } } }

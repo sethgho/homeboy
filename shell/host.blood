@@ -4,8 +4,8 @@ namespace shell
 /// A menu with an empty shelf. `me` is the number of the handheld.
 pub fn blank(me: u32) -> Shell {
     Shell {
-        link: link.Link.new(me), shelf: [plain_slot([0; 16], 0, 0); 60], count: 0, pick: 0, gives: 0, was: 0, seen: link.Phase.Idle, seen_at: 0,
-        battery: NO_BATTERY, charges: false, born: 0, away: 0.0, flown_now: 0.0, drops: 0, gone: false, art: [0u8; 482456], solid: false, board: new_board(), sound: sound.Sound.new(), tune: Tune.None, tune_at: 0, tune_next: 0, moved_at: 0, again_after: 0, desk: new_desk(), talk: new_talk(), side: new_side(), wifi: new_wifi(), blue: new_blue(), news: new_news(), now: 0, aside: Row { shelf: [plain_slot([0; 16], 0, 0); 60], count: 0, pick: 0 },
+        link: link.Link.new(me), shelf: [plain_slot([0; 16], 0, 0); 120], count: 0, pick: 0, gives: 0, was: 0, seen: link.Phase.Idle, seen_at: 0,
+        battery: NO_BATTERY, charges: false, born: 0, away: 0.0, flown_now: 0.0, drops: 0, gone: false, art: [0u8; 482456], solid: false, board: new_board(), sound: sound.Sound.new(), tune: Tune.None, tune_at: 0, tune_next: 0, moved_at: 0, again_after: 0, desk: new_desk(), talk: new_talk(), side: new_side(), wifi: new_wifi(), blue: new_blue(), news: new_news(), now: 0, aside: Row { shelf: [plain_slot([0; 16], 0, 0); 120], count: 0, pick: 0 },
     }
 }
 

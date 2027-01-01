@@ -1,0 +1,80 @@
+namespace menu
+
+/// All of this is one test, because the two processes have one file in /tmp.
+fn a_file(text: str) -> brick.Name { let n = brick.Name.new(); n.text("/tmp/homeboy-sums-test-$text"); n }
+fn a_cart(size: u64, with: u8) -> Vec<u8> { let out = std.Vec.filled<u8>(size, with); for i in 0..size { out[i] = ((i * 7 + with.to_u64()) % 251).to_u8() }; out }
+fn a_shelf(s: Sums, names: [str]) -> Vec<Cart> needs { brick.Kernel } {
+    let out: Vec<Cart> = []
+    for name in names {
+        let (size, time) = brick.size_and_time(a_file(name))
+        out.push(Cart { file: a_file(name), end: [0; 688], known: known_of(s.old, a_file(name), size.to_u32(), time) })
+    }
+    out
+}
+/// Plays the pictures of the menu until nothing is to do. Returns how often a sum was new.
+fn until_done(mut s: Sums, mut shelf: Vec<Cart>, mut w: brick.Writer) -> u32 needs { brick.Kernel } {
+    let new: u32 = 0
+    for _ in 0..800 {
+        if s.look(s.at + SUMS_AFTER, mut shelf, mut w) { new += 1 }
+        if !s.works && !s.missing && !s.unsaved { break }
+        brick.sleep_us(5000)
+    }
+    let _ = w.ready(true)
+    new
+}
+
+test "the shelf comes before the sums, a game stops the one who makes them, and a file that does not come makes no work without an end" {
+    provide { brick.Kernel } {
+        let file = a_file("sums")
+        brick.remove(file)
+        let w = brick.Writer.new()
+        let (one, two) = (a_cart(700000, 1), a_cart(262144, 2))
+        assert brick.write_file(a_file("ONE"), one, 0o600) && brick.write_file(a_file("TWO"), two, 0o600)
+        let first = read_sums(file)
+        let shelf = a_shelf(first, ["ONE", "TWO"])
+        first.begin(shelf)
+        assert shelf[0].known[3] == 0 && shelf[1].known[3] == 0 && first.missing
+        // Not with the first picture.
+        assert !first.look(first.at + 100, mut shelf, mut w) && !first.works
+        assert until_done(mut first, mut shelf, mut w) > 0
+        assert shelf[0].known[3] == link.sum(one) && shelf[1].known[3] == link.sum(two)
+
+        // The next start has them, and there is nothing to do or to write.
+        let next = read_sums(file)
+        let again = a_shelf(next, ["ONE", "TWO"])
+        next.begin(again)
+        assert again[0].known[3] == link.sum(one) && again[1].known[3] == link.sum(two) && !next.missing && !next.unsaved
+
+        // One game changes: only its sum is not known, and a player who waits for it gets it at once.
+        assert brick.write_file(a_file("TWO"), a_cart(262145, 3), 0o600)
+        let third = read_sums(file)
+        let changed = a_shelf(third, ["ONE", "TWO"])
+        third.begin(changed)
+        assert changed[0].known[3] == link.sum(one) && changed[1].known[3] == 0 && third.missing
+        third.need(mut changed, 1)
+        third.need(mut changed, 2)
+        assert changed[1].known[3] == link.sum(a_cart(262145, 3)) && third.unsaved
+
+        // A game begins while the other process is at a large file: what it had is kept.
+        assert brick.write_file(a_file("BIG"), a_cart(20000000, 2), 0o600)
+        brick.remove(file)
+        let fourth = read_sums(file)
+        let large = a_shelf(fourth, ["ONE", "BIG"])
+        fourth.begin(large)
+        let _ = fourth.look(fourth.at + SUMS_AFTER, mut large, mut w)
+        assert fourth.works
+        for _ in 0..2000 { if brick.size_at(sums_here()) == 16 { break }; brick.sleep_us(500) }
+        assert fourth.rest(mut large) && !fourth.works && fourth.missing && large[0].known[3] != 0 && large[1].known[3] == 0
+        fourth.close(mut large, mut w)
+        assert brick.size_at(file) == 16
+
+        // A file that is not there any more.
+        let fifth = read_sums(file)
+        let gone = a_shelf(fifth, ["BIG"])
+        fifth.begin(gone)
+        brick.remove(a_file("BIG"))
+        assert until_done(mut fifth, mut gone, mut w) == 0 && gone[0].known[3] == 0 && !fifth.missing && !fifth.works
+        for name in ["ONE", "TWO", "sums"] { brick.remove(a_file(name)) }
+        brick.remove(sums_here())
+    }
+}

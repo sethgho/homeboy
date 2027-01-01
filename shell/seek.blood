@@ -25,13 +25,13 @@ struct Seek {
     /// The words that he said, and which games they fit. With no words all games are there.
     words: [u8; 40],
     count: u32,
-    found: [bool; 60],
+    found: [bool; 120],
     /// Nothing was heard, or nothing fits, since when.
     deaf_at: u32,
     no_such: bool,
 }
 
-fn new_seek() -> Seek { Seek { ear: Ear.Rests, from: 0, stays: false, voice_at: 0, loudest: 0.0, bars: [0.0; 40], words: [0; 40], count: 0, found: [false; 60], deaf_at: 0, no_such: false } }
+fn new_seek() -> Seek { Seek { ear: Ear.Rests, from: 0, stays: false, voice_at: 0, loudest: 0.0, bars: [0.0; 40], words: [0; 40], count: 0, found: [false; 120], deaf_at: 0, no_such: false } }
 
 fn Shell.seeks(s: Shell) -> bool { s.board.seek.ear != Ear.Rests }
 
@@ -93,7 +93,7 @@ fn Shell.sought(mut s: Shell, now: u32, words: [u8]) {
     let best: u32 = NOBODY
     let least: u32 = NOBODY
     let tab = s.board.tab
-    let far = [NOBODY; 60]
+    let far = [NOBODY; 120]
     for i in 0..s.count {
         far[i.to_u64()] = how_far(text, s.shelf[i.to_u64()])
         let all = if far[i.to_u64()] == NOBODY { NOBODY } else { far[i.to_u64()] + (if s.system_of(i) == tab { 0 } else { OTHER_TAB }) }

@@ -204,3 +204,51 @@ pub fn remove(name: Name) needs { Kernel } {
         try { let _ = Kernel.unlink(std.ffi.CStr.from_bytes(name.view_of())?) } catch { _ => {} }
     }
 }
+
+/// A file whose sum nobody knows yet: `known` is the sum of its name, its size, the time of its last change, and its own sum, which is 0 until then.
+@derive(Copy)
+pub struct ToSum { pub file: Name, pub known: [u32; 4] }
+
+/// The sum of a whole file, or 0 when the card does not give all `size` bytes. `add` takes the sum of what came before and the next piece.
+pub fn sum_file(name: Name, size: u64, add: (u32, [u8]) -> u32) -> u32 needs { Kernel } {
+    let piece = std.Vec.filled<u8>(0x40000, 0)
+    let (sum, at) = (0u32, 0u64)
+    provide { std.mem.Arena } {
+        try {
+            let file = Kernel.open(std.ffi.CStr.from_bytes(name.view_of())?, OWN, 0)
+            while file >= 0 && at < size {
+                let got = Kernel.read_at(file, mut piece, at.to_i64())
+                if got <= 0 { break }
+                sum = add(sum, piece[0..got.to_u64()])
+                at = at + got.to_u64()
+            }
+            if file >= 0 { let _ = Kernel.close(file) }
+        } catch { _ => {} }
+    }
+    if at == size { sum } else { 0 }
+}
+
+/// The card needs seconds for the sums of large files, so another process makes them. After each one it writes all that it has into `into`: 16 bytes for each file, as `known`. It ends with us.
+pub fn Writer.sum_all(mut w: Writer, files: [ToSum], into: Name, add: (u32, [u8]) -> u32) needs { Kernel } {
+    let _ = w.ready(true)
+    let child = Kernel.fork()
+    if child == 0 {
+        let _ = Kernel.about_me(1, 9, 0, 0, 0)
+        place(0, 0)
+        let done: Vec<u8> = []
+        for one in files {
+            let sum = sum_file(one.file, one.known[1].to_u64(), add)
+            if sum == 0 { continue }
+            for n in [one.known[0], one.known[1], one.known[2], sum] { for k in 0u32..4 { done.push(((n >> (k * 8)) & 255).to_u8()) } }
+            let _ = write_file(into, done, 0o600)
+        }
+        Kernel.leave(0)
+    }
+    if child > 0 { w.child = child } else { w.failed = true }
+}
+
+/// Ends the other process in the middle of its work. Only for one that reads: what it writes must come whole.
+pub fn Writer.cut(mut w: Writer) needs { Kernel } {
+    if w.child > 0 { let _ = Kernel.signal(w.child, 9) }
+    let _ = w.ready(true)
+}
