@@ -34,6 +34,21 @@ export function states(store: Store, who: Handheld): State[] {
   return [...games, { title: PROGRAMS, wanted: { hash: programs.hash, since: programs.since }, has: news?.programs === undefined ? undefined : { hash: news.programs, since: news.programsSince }, ...is }];
 }
 
+/** What another handheld was given after this one, when this one was left out. `bin/game deploy TITLE 1` is for a look at how fast it is, and the second step is easy to forget. */
+export function leftOut(store: Store, who: Handheld, title: string): { who: Handheld; version?: number; hash: string } | undefined {
+  const of = (one: Handheld): State | undefined => states(store, one).find((state) => state.title === title);
+  const mine = of(who);
+  if (mine === undefined) return undefined;
+  for (const other of Handheld.options) {
+    const its = of(other);
+    if (its === undefined || its.wanted.hash === mine.wanted.hash || (its.wanted.since ?? "") <= (mine.wanted.since ?? "")) continue;
+    // An old version that one handheld got back, one that did not work there, and one that his friend gave him already: nobody was left out.
+    if ((its.wanted.version ?? 0) < (mine.wanted.version ?? 0) || its.is === "refused" || mine.has?.hash === its.wanted.hash) continue;
+    return { who: other, version: its.wanted.version, hash: its.wanted.hash };
+  }
+  return undefined;
+}
+
 /** One line for each handheld that must have it. */
 export function told(store: Store, title: string, time: (at: string) => string): string[] {
   return Handheld.options.flatMap((who) => {
@@ -54,6 +69,8 @@ export function told(store: Store, title: string, time: (at: string) => string):
     }[is];
     const cost = store.costs(who)[title];
     const played = cost === undefined ? "" : `. Version ${cost.version} there: ${(cost.mean / 1000).toFixed(1)} ms a picture, at most ${(cost.most / 1000).toFixed(1)}, ${cost.late} late of ${cost.pictures}`;
-    return [`handheld ${who} (${NAME[who]}) ${what}. Last visit ${news === undefined ? "never" : time(news.at)}${played}`];
+    const left = leftOut(store, who, title);
+    const behind = left === undefined ? "" : `. Only handheld ${left.who} was given ${left.version !== undefined && left.version === wanted.version ? `the newer build of ${name(left)}` : name(left)}: \`bin/crib deploy ${title}\` gives it to both`;
+    return [`handheld ${who} (${NAME[who]}) ${what}${behind}. Last visit ${news === undefined ? "never" : time(news.at)}${played}`];
   });
 }
