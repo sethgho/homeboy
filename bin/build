@@ -8,7 +8,8 @@ root=$PWD
 export PATH="$PWD/bin/compile:$HOME/.blood/bin:$PATH" BLOOD_CC="${BLOOD_CC:-clang-19}" BLOOD_WASM_LD="${BLOOD_WASM_LD:-/usr/bin/wasm-ld-19}"
 mkdir -p build/carts build/own
 bin/home
-[ $# -gt 0 ] || set -- shell glass lens $(ls -d samples/*/ carts/*/ 2> /dev/null | cut -d/ -f2)
+# A cart has a package.blood. A folder without one is something that the carts share.
+[ $# -gt 0 ] || set -- shell glass lens $(ls samples/*/package.blood carts/*/package.blood 2> /dev/null | cut -d/ -f2)
 # Only the glass draws bands, so only it needs eight dots at once. Clang 19 breaks on one function of Blood's library with them.
 wasm() {
   cpu=-mno-simd128; [ "$1" != glass ] || cpu=
