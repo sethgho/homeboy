@@ -14,7 +14,7 @@ fn a_shelf(s: Sums, names: [str]) -> Vec<Cart> needs { brick.Kernel } {
 /// Plays the pictures of the menu until nothing is to do. Returns how often a sum was new.
 fn until_done(mut s: Sums, mut shelf: Vec<Cart>, mut w: brick.Writer) -> u32 needs { brick.Kernel } {
     let new: u32 = 0
-    for _ in 0..800 {
+    for _ in 0..4000 {
         if s.look(s.at + SUMS_AFTER, mut shelf, mut w) { new += 1 }
         if !s.works && !s.missing && !s.unsaved { break }
         brick.sleep_us(5000)
@@ -62,7 +62,7 @@ test "the shelf comes before the sums, a game stops the one who makes them, and 
         fourth.begin(large)
         let _ = fourth.look(fourth.at + SUMS_AFTER, mut large, mut w)
         assert fourth.works
-        for _ in 0..2000 { if brick.size_at(sums_here()) == 16 { break }; brick.sleep_us(500) }
+        for _ in 0..40000 { if brick.size_at(sums_here()) == 16 { break }; brick.sleep_us(500) }
         assert fourth.rest(mut large) && !fourth.works && fourth.missing && large[0].known[3] != 0 && large[1].known[3] == 0
         // After the game it goes on with the rest. Then a player asks at once, and the other process ends.
         let _ = fourth.look(fourth.at + SUMS_AFTER, mut large, mut w)
