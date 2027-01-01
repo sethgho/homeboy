@@ -19,7 +19,7 @@ struct Robot { x: f32, z: f32, way: f32 }
 @repr(C) @derive(Copy)
 struct Game {
     cells: [u16; 4194304], wide: u64, loaded: bool, nod: f32, pace: f32, strip: u32, robots: [Robot; 60], time: f32, x: f32, z: f32, way: f32, row: u32, told: scene.Mown,
-    turn: f32, high: f32, back: f32, leaves: u32, sun_turn: f32, sun_high: f32, stick: [f32; 2], next: u64, chaff: [Chaff; 480], dice: u32, eaten: u32, steps: u32, thick: f32, fine: f32, slow: bool,
+    turn: f32, high: f32, back: f32, leaves: u32, sun_turn: f32, sun_high: f32, stick: [f32; 2], next: u64, chaff: [Chaff; 480], dice: u32, eaten: u32, steps: u32, thick: f32, fine: f32, slow: bool, rush: f32,
 }
 
 fn v(x: f32, y: f32, z: f32) -> stage.Vec3 { stage.vec(x, y, z) }
@@ -141,6 +141,7 @@ fn cut(mut g: Game, x: f32, z: f32, way: f32) {
         g.x = std.f32.clamp(b.to_f32(), 9.0, 247.0); g.z = std.f32.clamp(c.to_f32(), 1.0, 247.0)
     }
     if what == 5 { g.nod = a.to_f32() * 0.0174533; g.pace = b.to_f32() * 0.01 }
+    if what == 6 { g.rush = a.to_f32() * 0.01 }
     if what == 2 { g.sun_turn = a.to_f32() * 0.0174533; g.sun_high = b.to_f32() * 0.0174533 }
 }
 
@@ -247,6 +248,7 @@ fn near(x: f32) -> f32 { std.f32.floor(x / 16.0 + 0.5) * 16.0 }
     s.house = 1 + (g.leaves & 64)
     s.far = if g.wide == WORLD { 170.0 } else { 90.0 }
     s.fine = g.fine
+    s.rush = g.rush
     s.pace = if g.slow { scene.THIRTY } else { scene.SIXTY }
     s.haze = v(0.86, 0.66, 0.44)
     let look = v(std.f32.sin(g.turn), 0.0, std.f32.cos(g.turn))

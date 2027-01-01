@@ -75,6 +75,8 @@ pub struct Scene {
     pub chunk: u32,
     /// An impact frame, as in a drawn fight: 1 makes all that is light `stark_ink` and all else black, and 2 the other way round. 0 is none. Only a house has it. The chip shows at most three in a second, and leaves the rest out: see `Flashes`.
     pub stark: u32, pub stark_ink: stage.Vec3,
+    /// How fast the eye rushes on, from 0 to 1: the house is blurred from the middle of the picture outwards, and the middle stays sharp. Only a house has it. The flat things in front stay sharp.
+    pub rush: f32,
     /// How much of a house is lost in black, up to 1.
     pub fade: f32,
     /// A day in the open: day.blood.
@@ -96,7 +98,7 @@ pub fn Scene.new() -> Scene {
         pace: SIXTY, eye: at, zoom: 0.52, lamp: NO_LAMP, lost: 0, many_sets: 0, many_bodies: 0, many_sparks: 0, many_puffs: 0,
         sets: [Set { number: 0, at, light: 1.0, held: 0 }; 128], bodies: [Body.two(0, at, STILL, STILL); 16],
         sparks: [Spark { at: NOWHERE, far: 0.0, color: NOWHERE }; 2], puffs: [Puff { at: NOWHERE, to: NOWHERE, wide: 0.0, color: NOWHERE, cover: 0.0 }; 256],
-        house: 0, seen: [0; 128], sight: NOWHERE, sight_far: 1.0, far: 30.0, haze: NOWHERE, bars: 0, fine: 1.0, chunk: 0, stark: 0, stark_ink: stage.Vec3 { x: 1.0, y: 1.0, z: 1.0 }, fade: 0.0,
+        house: 0, seen: [0; 128], sight: NOWHERE, sight_far: 1.0, far: 30.0, haze: NOWHERE, bars: 0, fine: 1.0, chunk: 0, stark: 0, stark_ink: stage.Vec3 { x: 1.0, y: 1.0, z: 1.0 }, rush: 0.0, fade: 0.0,
         sun: NO_SUN, sky: NO_SKY, inks: NO_INKS, field: NO_FIELD, bits: [NO_BIT; 512], many_bits: 0, flecks: [NO_FLECK; 64], many_flecks: 0, stands: 0.0,
     }
 }
@@ -110,6 +112,7 @@ pub fn Scene.clear(mut s: Scene) {
     s.seen = [0; 128]
     s.lamp = NO_LAMP
     s.stark = 0
+    s.rush = 0.0
     s.fade = 0.0
     s.sun = NO_SUN
     s.sky = NO_SKY
@@ -172,6 +175,8 @@ pub fn Scene.close(mut s: Scene) {
     s.many_puffs = std.num.min(s.many_puffs, PUFFS.to_u32())
     for i in 0..s.many_sparks.to_u64() { s.sparks[i].far = std.f32.max(s.sparks[i].far, 0.1) }
     s.fade = std.f32.clamp(s.fade, 0.0, 1.0)
+    // A number that is none must not come to the chip.
+    s.rush = if s.rush > 0.0 { std.f32.min(s.rush, 1.0) } else { 0.0 }
     s.bars = std.num.min(s.bars, 300)
     s.fine = std.f32.clamp(s.fine, 0.5, 1.0)
     s.chunk = std.num.min(s.chunk, 8)
