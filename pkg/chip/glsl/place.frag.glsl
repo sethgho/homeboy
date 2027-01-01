@@ -58,8 +58,10 @@ float glint(vec3 n, vec3 h, float rough) {
 void main() {
   vec4 a = texture(color, picture);
   float long2 = dot(look.xyz, look.xyz), near = inversesqrt(long2), far = long2 * near;
+  // How near it is goes into the fourth number of the picture, which nobody needs: 1 at one metre, and 0 is the sky. The last step draws its lines from it, and no depth goes into memory.
+  float here = inversesqrt(max(far, 1.0));
 #ifdef SHOWS
-  dot_ = vec4(film(a.rgb * (glow * small.w * max(1.0 - far * haze.w * 0.667, 0.0))) * stays, 1.0);
+  dot_ = vec4(film(a.rgb * (glow * small.w * max(1.0 - far * haze.w * 0.667, 0.0))) * stays, here);
 #else
   vec4 b = texture(relief, picture);
   vec2 r = b.xy * 2.0 - 1.0;
@@ -140,7 +142,7 @@ void main() {
 #ifdef COVER
   dot_ = vec4(seen * a.a, a.a);
 #else
-  dot_ = vec4(seen, 1.0);
+  dot_ = vec4(seen, here);
 #endif
 #endif
 }

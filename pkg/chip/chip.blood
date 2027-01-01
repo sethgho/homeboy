@@ -62,8 +62,8 @@ pub struct Chip {
     flat_canvas: u32,
     /// A house is drawn a little smaller, and this makes it as large as the panel: the frame, its picture and the program. 0 when the driver cannot.
     small: u32, small_picture: u32,
-    /// The last step of a house, and the one that also blurs.
-    enlarge: [Skill; 2], inks: [i32; 2], rush: i32,
+    /// The last step of a house: as it is, with the blur, with lines, and with both.
+    enlarge: [Skill; 4], inks: [i32; 4], rush: [i32; 4], lines: [i32; 4],
     flashes: scene.Flashes,
     /// How many sets, bodies and clips the game named that the pack does not have, since the start. The right number is 0.
     unknown: u32,
@@ -157,7 +157,7 @@ pub fn Chip.open(move bytes: Vec<u8>, own: bool, looks: i32) -> Chip needs { Gl,
 /// The same, with the programs that the driver made before. Later `made` of the chip says what there is to keep.
 pub fn Chip.open_with(move bytes: Vec<u8>, own: bool, looks: i32, move made: Made) -> Chip needs { Gl, Memory, std.sys.Stdio } {
     let p = Pack { bytes }
-    let c = Chip { draws: [], kits: [], clips: [], pictures: [], light: 0, side: 0, dust: 0, world: 0, dark: 0, dark_frame: 0, tiny: 0, grid: [], grid_many: [0; 3], grid_at: [0.0; 6], lights: [Light { solid: [NO_SKILL; 8] }; 2], cast: [NO_SKILL; 2], halo: NO_SKILL, sheets: NO_SHEETS, in_time: false, sheet_later: false, sheet_dots: 0, needs: [], grips: [], jaws: [], made, day: no_day(), flecks: no_flecks(), inks: [-1; 2], rush: -1, rooms: Rooms { all: [NO_SKILL; 18], shows: [NO_SKILL; 2], puffs: NO_SKILL }, house: NO_HOUSE, small: 0, small_picture: 0, enlarge: [NO_SKILL; 2], flashes: scene.new_flashes(), canvas: 0, flat_canvas: 0, unknown: 0, works: false }
+    let c = Chip { draws: [], kits: [], clips: [], pictures: [], light: 0, side: 0, dust: 0, world: 0, dark: 0, dark_frame: 0, tiny: 0, grid: [], grid_many: [0; 3], grid_at: [0.0; 6], lights: [Light { solid: [NO_SKILL; 8] }; 2], cast: [NO_SKILL; 2], halo: NO_SKILL, sheets: NO_SHEETS, in_time: false, sheet_later: false, sheet_dots: 0, needs: [], grips: [], jaws: [], made, day: no_day(), flecks: no_flecks(), inks: [-1; 4], rush: [-1; 4], lines: [-1; 4], rooms: Rooms { all: [NO_SKILL; 18], shows: [NO_SKILL; 2], puffs: NO_SKILL }, house: NO_HOUSE, small: 0, small_picture: 0, enlarge: [NO_SKILL; 4], flashes: scene.new_flashes(), canvas: 0, flat_canvas: 0, unknown: 0, works: false }
     if !p.whole() { say("the pack is not whole"); return c }
     let b = p.bytes.view_of()
     let sets = p.part("sets")
@@ -262,12 +262,13 @@ pub fn Chip.open_with(move bytes: Vec<u8>, own: bool, looks: i32, move made: Mad
     if map.size == 0 {
         c.rooms = make_rooms(mut c.made)
         if !c.rooms.whole() { return c }
-        for i in 0u64..2 {
-            c.enlarge[i] = skill(mut c.made, if i == 1 { "#define RUSH\n" } else { "" }, ENLARGE_VERT, ENLARGE_FRAG)
+        for (i, steps) in [(0u64, ""), (1, "#define RUSH\n"), (2, "#define LINES\n"), (3, "#define RUSH\n#define LINES\n")] {
+            c.enlarge[i] = skill(mut c.made, steps, ENLARGE_VERT, ENLARGE_FRAG)
             if c.enlarge[i].program == 0 { return c }
             c.inks[i] = Gl.place(c.enlarge[i].program, c"inks")
+            c.rush[i] = Gl.place(c.enlarge[i].program, c"rush")
+            c.lines[i] = Gl.place(c.enlarge[i].program, c"lines")
         }
-        c.rush = Gl.place(c.enlarge[1].program, c"rush")
         let two = smooth_frame(4, 1024, 768)
         c.small = two.0
         c.small_picture = two.1
@@ -521,7 +522,9 @@ pub fn Chip.draw(mut c: Chip, mut s: scene.Scene, st: stage.Stage, art: [u8]) ne
     let (wide, tall) = if small && s.chunk > 1 { let n = s.chunk.to_i32(); ((1023 + n) / n, (767 + n) / n) } else { ((1024.0 * fine).to_i32(), (768.0 * fine).to_i32()) }
     Gl.bind_frame(0x8d40, if small { c.small } else { c.canvas })
     Gl.area(0, 0, wide, tall)
-    Gl.clear_color(0.0, 0.0, 0.0, 1.0)
+    // The fourth number says how near it is, and here nothing is. Without a picture of its own for the house it would go to the panel.
+    if own && !small { Gl.colors(1, 1, 1, 0) }
+    Gl.clear_color(0.0, 0.0, 0.0, if small { 0.0 } else { 1.0 })
     Gl.clear(0x4100)
     // The whole picture is black already, and only the part between the bars is drawn.
     let high = 768 - s.bars.to_i32() * 2
@@ -529,11 +532,11 @@ pub fn Chip.draw(mut c: Chip, mut s: scene.Scene, st: stage.Stage, art: [u8]) ne
     if own && s.haze.dot(s.haze) > 0.0 {
         // Clearing keeps to the part between the bars too.
         let stays = 1.0 - s.fade
-        Gl.clear_color(s.haze.x * stays, s.haze.y * stays, s.haze.z * stays, 1.0)
+        Gl.clear_color(s.haze.x * stays, s.haze.y * stays, s.haze.z * stays, if small { 0.0 } else { 1.0 })
         Gl.clear(0x4000)
         Gl.clear_color(0.0, 0.0, 0.0, 1.0)
     }
-    if own { c.draw_house(s, m) }
+    if own { c.draw_house(s, m); Gl.colors(1, 1, 1, if small { 1 } else { 0 }) }
     if small {
         Gl.forget(0x8d40, 1, [0x8d00])
         Gl.bind_frame(0x8d40, c.canvas)
@@ -543,10 +546,12 @@ pub fn Chip.draw(mut c: Chip, mut s: scene.Scene, st: stage.Stage, art: [u8]) ne
         if s.bars > 0 { Gl.on(0x0c11); Gl.only(0, s.bars.to_i32(), 1024, high) }
         Gl.off(0x0b71)
         Gl.off(0x0b44)
-        let blurs = s.rush > 0.0
-        let (last, inks) = if blurs { (c.enlarge[1], c.inks[1]) } else { (c.enlarge[0], c.inks[0]) }
+        let way = (if s.rush > 0.0 { 1u64 } else { 0 }) + (if s.lines > 0.0 { 2 } else { 0 })
+        let (last, inks) = (c.enlarge[way], c.inks[way])
         Gl.use_program(last.program)
-        if blurs { Gl.set_threes(c.rush, 1, [wide.to_f32() / 2048.0, tall.to_f32() / 1536.0, s.rush * RUN]) }
+        // A program without them has no place for these, and then the driver does nothing.
+        Gl.set_threes(c.rush[way], 1, [wide.to_f32() / 2048.0, tall.to_f32() / 1536.0, s.rush * RUN])
+        Gl.set_threes(c.lines[way], 1, [s.lines, 1.0 / 1024.0, 1.0 / 768.0])
         Gl.set_two(last.cone, wide.to_f32() / 1024.0, tall.to_f32() / 768.0)
         Gl.set_one(last.glow, if s.chunk > 1 { s.chunk.to_f32() } else { 0.0 })
         Gl.set_threes(last.color, 1, [s.stark_ink.x, s.stark_ink.y, s.stark_ink.z])
@@ -559,6 +564,7 @@ pub fn Chip.draw(mut c: Chip, mut s: scene.Scene, st: stage.Stage, art: [u8]) ne
         Gl.draw_plain(4, 0, 3)
         Gl.on(0x0b71)
     }
+    if own { Gl.colors(1, 1, 1, 1) }
     if c.map_works() { for (unit, what, id) in [(2u32, 0x0de1u32, c.light), (3, 0x0de1, c.side), (4, 0x0de1, c.dark), (5, 0x8513, c.world)] {
         Gl.unit(0x84c0 + unit)
         Gl.bind_picture(what, id)
