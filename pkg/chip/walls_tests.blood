@@ -100,3 +100,42 @@ test "the largest house has a place for each face" {
     for i in 0u64..500 { faces[i] = a_face(7, i.to_u32() + 50) }
     assert !goes(mut w, mut k, faces, 6) && w.other && w.room < 2000
 }
+
+test "a house that breaks more and more is sent whole one time at most, and the next one has the room from the start" {
+    let (w, k) = (NO_WALLS, Kept { there: [], read: [] })
+    let faces: Vec<scene.Face> = []
+    for i in 0u32..7000 { faces.push(a_face(i / 10, i)) }
+    let (now, whole) = (1u32, 0u32)
+    for house in 0u32..3 {
+        for i in 0..faces.len() { faces[i].left = house.to_f32() + 1.0 }
+        let broken = faces.clone()
+        assert !goes(mut w, mut k, broken, now) && w.other
+        // Each blow makes a hole with new faces round it, and the places of those that go away rest for some pictures.
+        for blow in 0u32..140 {
+            now = now + 2
+            for i in 0u32..25 { broken.push(a_face(700 + blow, 100000 * (house + 1) + blow * 25 + i)) }
+            for i in 0u64..400 { broken[(blow.to_u64() * 50 + i) % 7000].top = blow.to_f32() + 5.0 }
+            if !goes(mut w, mut k, broken, now) { assert !w.other; whole = whole + 1 }
+        }
+        now = now + 50
+    }
+    assert whole == 1
+}
+
+test "a house that breaks and has fewer faces each time keeps the room that it got" {
+    for (size, new) in [(4000u32, 1200u32), (900, 250), (900, 350)] {
+        let (w, k) = (NO_WALLS, Kept { there: [], read: [] })
+        let faces: Vec<scene.Face> = []
+        for i in 0..size { faces.push(a_face(i / 10, i)) }
+        assert !goes(mut w, mut k, faces, 1)
+        let (whole, room) = (0u32, w.room)
+        for n in 1u32..150 {
+            faces.truncate((size - n).to_u64())
+            for i in 0..new { faces[((n * 50 + i) % (size - n)).to_u64()].top = n.to_f32() + 5.0 }
+            if !goes(mut w, mut k, faces, n + 1) { whole = whole + 1 }
+            assert w.room >= room
+            room = w.room
+        }
+        assert whole >= 1 && whole <= 3
+    }
+}

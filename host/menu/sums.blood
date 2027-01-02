@@ -6,13 +6,13 @@ const SUMS_AFTER: u32 = 1500
 const SUMS_EACH: u32 = 300
 const SUMS_HERE: str = "/tmp/homeboy-sums"
 
-/// `file` is `.sums`, and `old` is what it had at the start: for each game the sum of its name, its size, its time and its sum. `missing` is false when nothing can be done for those that are still not known.
-struct Sums { file: brick.Name, old: Vec<u32>, worker: brick.Writer, works: bool, missing: bool, unsaved: bool, at: u32 }
+/// `file` is `.sums`, and `old` is what it had at the start: for each game the sum of its name, its size, its time and its sum. `missing` is false when nothing can be done for those that are still not known. `more` is true when the menu read a game again, so there is something to do after all.
+struct Sums { file: brick.Name, old: Vec<u32>, worker: brick.Writer, works: bool, missing: bool, more: bool, unsaved: bool, at: u32 }
 
 fn read_sums(file: brick.Name) -> Sums needs { brick.Kernel } {
     let bytes = [0u8; 1920]
     let had = brick.read_file(file, mut bytes)
-    Sums { file, old: if had <= bytes.len() && had % 16 == 0 { numbers_of(bytes[0..had]) } else { [] }, worker: brick.Writer.new(), works: false, missing: false, unsaved: false, at: 0 }
+    Sums { file, old: if had <= bytes.len() && had % 16 == 0 { numbers_of(bytes[0..had]) } else { [] }, worker: brick.Writer.new(), works: false, missing: false, more: false, unsaved: false, at: 0 }
 }
 
 fn sums_here() -> brick.Name { let name = brick.Name.new(); name.text(SUMS_HERE); name }
@@ -53,8 +53,9 @@ fn Sums.look(mut s: Sums, now: u32, mut shelf: Vec<Cart>, mut writer: brick.Writ
         if over { s.works = false; s.missing = false }
         return s.take(mut shelf)
     }
-    if s.missing {
+    if s.missing || s.more {
         s.at = now
+        s.more = false
         let files: Vec<brick.ToSum> = []
         for cart in shelf { if cart.known[3] == 0 && cart.known[1] != 0 { files.push(brick.ToSum { file: cart.file, known: cart.known }) } }
         if files.len() > 0 { s.worker.sum_all(files, sums_here()) { before, piece => link.sum_on(before, piece) } }
@@ -68,6 +69,40 @@ fn Sums.look(mut s: Sums, now: u32, mut shelf: Vec<Cart>, mut writer: brick.Writ
     false
 }
 
+/// If this file is the one that the menu read: as long, as old, and with the same end. The number of the version is there, but a repair has the same number. A card keeps the time in steps of two seconds.
+fn Cart.is_in(c: Cart, file: brick.Name) -> bool needs { brick.Kernel } {
+    let end = [0u8; 688]
+    let (size, time) = brick.size_and_time(file)
+    let was = c.known[2]
+    // What a friend gave has no time.
+    if was != 0 && (if time > was { time - was } else { was - time }) > 2 { return false }
+    size == c.known[1].to_i64() && (c.known[1].to_u64() < END || brick.read_tail(file, mut end) == END && end == c.end)
+}
+
+/// Where the game is that the menu read. A newer version can take its file at any time, also while another game runs, and device/shelve.sh puts this one into `older` then: `aside`. The sum is of this one, and the friend has the same, so the two must play this one and not the newer one. An empty name when it is not there any more.
+fn Cart.stands(c: Cart, aside: brick.Name) -> brick.Name needs { brick.Kernel } {
+    if c.is_in(c.file) { c.file } else if c.is_in(aside) { aside } else { brick.Name.new() }
+}
+
+/// What a friend gave gets its time when the card has it: from then on a repair of it is another file, and `.sums` keeps its sum.
+fn Sums.date(mut s: Sums, mut shelf: Vec<Cart>) needs { brick.Kernel } {
+    for i in 0..shelf.len() {
+        if shelf[i].known[2] != 0 || !shelf[i].is_in(shelf[i].file) { continue }
+        let (_, time) = brick.size_and_time(shelf[i].file)
+        shelf[i].known[2] = time
+        s.unsaved = true
+    }
+}
+
+/// This game as the shelf has it now, with no sum, when the menu must read it again. Else `None`. A newer version waits while the older one is in `aside`, because both can play that. But a repair leaves no older one, and a friend can ask with a newer version: `asked`, or 0.
+fn Cart.again(c: Cart, aside: brick.Name, asked: u32) -> Option<Cart> needs { brick.Kernel } {
+    if c.is_in(c.file) || asked <= shell.version_of(c.end) && c.is_in(aside) { return .None }
+    let end = [0u8; 688]
+    let (size, time) = brick.size_and_time(c.file)
+    if size < END.to_i64() || size > INBOX.to_i64() || brick.read_tail(c.file, mut end) != END { return .None }
+    .Some(Cart { file: c.file, end, known: [c.known[0], size.to_u32(), time, 0] })
+}
+
 /// Takes what the other process has until now. True when something is new.
 fn Sums.take(mut s: Sums, mut shelf: Vec<Cart>) -> bool needs { brick.Kernel } {
     let bytes = [0u8; 1920]
@@ -79,19 +114,21 @@ fn Sums.take(mut s: Sums, mut shelf: Vec<Cart>) -> bool needs { brick.Kernel } {
         let was = shelf[i].known
         if was[3] != 0 || was[1] == 0 { continue }
         shelf[i].known = known_of(list, shelf[i].file, was[1], was[2])
+        // A newer version came while the process read, so the sum can be of that one.
+        if shelf[i].known[3] != 0 && !shelf[i].is_in(shelf[i].file) { shelf[i].known[3] = 0 }
         if shelf[i].known[3] != 0 { new = true }
     }
     s.unsaved = s.unsaved || new
     new
 }
 
-/// A player waits for this one: he plays with his friend, or gives a game. False when the card does not give it.
-fn Sums.need(mut s: Sums, mut shelf: Vec<Cart>, slot: u64) -> bool needs { brick.Kernel } {
+/// A player waits for this one: he plays with his friend, or gives a game. `aside` is where it is when a newer one took its file. False when the card does not give it.
+fn Sums.need(mut s: Sums, mut shelf: Vec<Cart>, slot: u64, aside: brick.Name) -> bool needs { brick.Kernel } {
     // Two who read the card at once are both slow.
     if !s.rest(mut shelf) { let _ = s.take(mut shelf) }
     if slot >= shelf.len() { return false }
     if shelf[slot].known[3] == 0 {
-        shelf[slot].known[3] = brick.sum_file(shelf[slot].file, shelf[slot].known[1].to_u64()) { before, piece => link.sum_on(before, piece) }
+        shelf[slot].known[3] = brick.sum_file(shelf[slot].stands(aside), shelf[slot].known[1].to_u64()) { before, piece => link.sum_on(before, piece) }
         s.unsaved = s.unsaved || shelf[slot].known[3] != 0
     }
     // The menu reads the game for the friend now, so the rest waits.

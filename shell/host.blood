@@ -38,6 +38,23 @@ pub fn Shell.put_end(mut s: Shell, name: [u8; 16], end: [u8], size: u32, sum: u3
     s.place(slot)
 }
 
+/// The file of a game is another one now, and the host has no sum of it yet.
+pub fn Shell.put_again(mut s: Shell, slot: u32, end: [u8], size: u32) {
+    if slot >= s.count { return }
+    let fresh = plain_slot(s.shelf[slot.to_u64()].title, size, 0)
+    let _ = fresh.look(end)
+    s.shelf[slot.to_u64()] = fresh
+}
+
+/// The game that the friend may hear of next, and the version that he asks with, or 0. The host looks if its file is still the same.
+pub fn Shell.looks_at(s: Shell) -> (u32, u32) {
+    // The games are not in the row then. With a question they are back in the next picture.
+    if s.in_versions() { return (NO_GAME, 0) }
+    if s.link.phase == link.Phase.Asked { return (s.find(s.link.title), s.link.version) }
+    if s.link.phase == link.Phase.Idle && s.count > 0 { return (s.pick, 0) }
+    (NO_GAME, 0)
+}
+
 pub fn Shell.look(mut s: Shell, slot: u32, cart: [u8]) -> bool {
     if slot >= s.count || !s.shelf[slot.to_u64()].look(cart) { return false }
     // Only now we know where a cart that a friend gave stands.
