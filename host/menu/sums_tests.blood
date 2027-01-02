@@ -7,7 +7,9 @@ fn a_shelf(s: Sums, names: [str]) -> Vec<Cart> needs { brick.Kernel } {
     let out: Vec<Cart> = []
     for name in names {
         let (size, time) = brick.size_and_time(a_file(name))
-        out.push(Cart { file: a_file(name), end: [0; 688], known: known_of(s.old, a_file(name), size.to_u32(), time) })
+        let end = [0u8; 688]
+        let _ = brick.read_tail(a_file(name), mut end)
+        out.push(Cart { file: a_file(name), end, known: known_of(s.old, a_file(name), size.to_u32(), time) })
     }
     out
 }
@@ -16,7 +18,7 @@ fn until_done(mut s: Sums, mut shelf: Vec<Cart>, mut w: brick.Writer) -> u32 nee
     let new: u32 = 0
     for _ in 0..4000 {
         if s.look(s.at + SUMS_AFTER, mut shelf, mut w) { new += 1 }
-        if !s.works && !s.missing && !s.unsaved { break }
+        if !s.works && !s.missing && !s.more && !s.unsaved { break }
         brick.sleep_us(5000)
     }
     let _ = w.ready(true)
@@ -51,7 +53,7 @@ test "the shelf comes before the sums, a game stops the one who makes them, and 
         let changed = a_shelf(third, ["ONE", "TWO"])
         third.begin(changed)
         assert changed[0].known[3] == link.sum(one) && changed[1].known[3] == 0 && third.missing
-        assert third.need(mut changed, 1) && !third.need(mut changed, 2)
+        assert third.need(mut changed, 1, a_file("NONE")) && !third.need(mut changed, 2, a_file("NONE"))
         assert changed[1].known[3] == link.sum(a_cart(262145, 3)) && third.unsaved
 
         // A game begins while the other process is at a large file: what it had is kept.
@@ -67,7 +69,7 @@ test "the shelf comes before the sums, a game stops the one who makes them, and 
         // After the game it goes on with the rest. Then a player asks at once, and the other process ends.
         let _ = fourth.look(fourth.at + SUMS_AFTER, mut large, mut w)
         assert fourth.works && !w.failed
-        assert fourth.need(mut large, 1) && !fourth.works && large[1].known[3] == link.sum(a_cart(20000000, 2))
+        assert fourth.need(mut large, 1, a_file("NONE")) && !fourth.works && large[1].known[3] == link.sum(a_cart(20000000, 2))
         fourth.close(mut large, mut w)
         assert brick.size_at(file) == 32
 
@@ -90,5 +92,93 @@ test "the shelf comes before the sums, a game stops the one who makes them, and 
         assert sixth.missing && !sixth.unsaved
         for name in ["ONE", "TWO", "sums"] { brick.remove(a_file(name)) }
         brick.remove(sums_here())
+
+        newer_comes()
+        brick.remove(sums_here())
+        repair_comes()
+        brick.remove(sums_here())
     }
+}
+
+/// The same size in each version, which is the worst case.
+fn a_version(number: u8) -> Vec<u8> { let out = a_cart(400000, number); for i in 0..END { out[400000 - END + i] = 7 }; out[400000 - 72] = number; out[400000 - 71] = 0; for i in 0..8 { out[400000 - 8 + i] = "HBCART03".byte(i) }; out }
+fn a_known(name: str) -> Vec<Cart> needs { brick.Kernel } {
+    let (size, time) = brick.size_and_time(a_file(name))
+    let end = [0u8; 688]
+    assert brick.read_tail(a_file(name), mut end) == END
+    [Cart { file: a_file(name), end, known: [link.sum(a_file(name).view_of()), size.to_u32(), time, 0] }]
+}
+
+/// A newer version comes under a menu that has the older one: both play the one that they said yes to.
+fn newer_comes() needs { brick.Kernel } {
+    let (file, aside) = (a_file("PAIR"), a_file("PAIR-4"))
+    let (four, five) = (a_version(4), a_version(5))
+    brick.remove(aside)
+    assert brick.write_file(file, four, 0o600)
+    let shelf = a_known("PAIR")
+    assert shelf[0].stands(aside).same(file)
+    // As device/shelve.sh does it.
+    assert brick.move_file(file, aside) && brick.write_file(file, five, 0o600)
+    assert shelf[0].stands(aside).same(aside)
+    // The sum that the friend hears is of the older one too.
+    let s = read_sums(a_file("no-sums"))
+    s.begin(shelf)
+    assert s.need(mut shelf, 0, aside) && shelf[0].known[3] == link.sum(four) && link.sum(four) != link.sum(five)
+
+    // The other process read the newer one, and its sum does not count.
+    shelf[0].known[3] = 0
+    let w = brick.Writer.new()
+    s.missing = true
+    assert until_done(mut s, mut shelf, mut w) == 0 && shelf[0].known[3] == 0
+
+    // With neither of them there is no game for two.
+    brick.remove(aside)
+    assert shelf[0].stands(aside).is_empty() && !s.need(mut shelf, 0, aside)
+    brick.remove(file)
+    brick.remove(a_file("no-sums"))
+}
+
+/// A repair has the number of the version that it takes the place of, and the menu reads it again.
+fn repair_comes() needs { brick.Kernel } {
+    let (file, aside) = (a_file("FIX"), a_file("FIX-4"))
+    let (four, mended, five) = (a_version(4), a_version(4), a_version(5))
+    mended[1000] = 99
+    brick.remove(aside)
+    assert brick.write_file(file, four, 0o600)
+    let shelf = a_known("FIX")
+    assert shelf[0].again(aside, 0) is .None && shelf[0].again(aside, 9) is .None
+    // It is as long and has the same end, and it came some seconds later.
+    assert brick.write_file(file, mended, 0o600)
+    shelf[0].known[2] = shelf[0].known[2] - 60
+    assert shelf[0].stands(aside).is_empty()
+    if shelf[0].again(aside, 0) is .Some(cart) { shelf[0] = cart } else { assert false }
+    let s = read_sums(a_file("no-sums"))
+    s.begin(shelf)
+    assert shelf[0].stands(aside).same(file) && s.need(mut shelf, 0, aside) && shelf[0].known[3] == link.sum(mended)
+
+    // A game that a friend gave has no time until the card has it.
+    shelf[0].known[2] = 0
+    shelf[0].dates()
+    let (_, time) = brick.size_and_time(file)
+    assert shelf[0].known[2] == time && time != 0
+
+    // The menu reads a game again while the other process works. Its sum is made after that.
+    let w = brick.Writer.new()
+    s.missing = true
+    shelf[0].known[3] = 0
+    s.at = 0
+    let _ = s.look(SUMS_AFTER, mut shelf, mut w)
+    assert s.works
+    s.more = true
+    shelf[0].known[2] = time - 60
+    for _ in 0..4000 { if !s.works { break }; let _ = s.look(s.at + SUMS_AFTER, mut shelf, mut w); brick.sleep_us(2000) }
+    assert !s.works && !s.missing && shelf[0].known[3] == 0
+    shelf[0].known[2] = time
+    assert until_done(mut s, mut shelf, mut w) == 1 && shelf[0].known[3] == link.sum(mended)
+
+    // A newer version waits, but not when the friend asks with it.
+    assert brick.move_file(file, aside) && brick.write_file(file, five, 0o600)
+    assert shelf[0].again(aside, 0) is .None && shelf[0].again(aside, 4) is .None
+    if shelf[0].again(aside, 5) is .Some(cart) { assert cart.known[3] == 0 && shell.version_of(cart.end) == 5 } else { assert false }
+    for name in [file, aside, a_file("no-sums")] { brick.remove(name) }
 }

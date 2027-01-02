@@ -64,6 +64,8 @@ struct Menu {
     /// The version of the game that runs, and since when we know the one on the shelf.
     runs: u32,
     newer_at: u32,
+    /// When `look_again` looked, and at what: the slot, and the version that the friend asked with.
+    again_at: u32, again_for: (u32, u32),
     /// The player wants the version of the shelf in the place of the one that runs.
     wants_newer: bool,
     /// What a waiting version of the system has that is new, and what the game that runs has said of all that.
@@ -114,7 +116,7 @@ fn Menu.fetch_cart(mut m: Menu) needs { brick.Kernel } {
     m.giving = std.Vec.filled<u8>(m.shell.slot_size(slot.to_u32()).to_u64(), 0)
     let _ = m.writer.ready(true)
     // A give of a file that is not as it was finds a wrong sum at the other end.
-    let _ = brick.read_file(m.shelf[slot].file, mut m.giving)
+    let _ = brick.read_file(m.shelf[slot].stands(m.aside(slot)), mut m.giving)
 }
 
 /// Looks one time in two seconds.
@@ -395,9 +397,11 @@ fn Menu.picture(mut m: Menu, pad: u32, mut st: stage.Stage, alone: bool, chip: (
     m.learn(now)
     m.look_for_update(now)
     m.shell.feel(m.player.pad.all(), m.player.pad.leans())
+    m.look_again(now)
     let todo = m.shell.turn(now, pad)
     if todo & 255 == shell.SUM {
-        if !m.sums.need(mut m.shelf, ((todo >> 8) & 255).to_u64()) { brick.say("the card did not give the whole game") }
+        let slot = ((todo >> 8) & 255).to_u64()
+        if slot >= m.shelf.len() || !m.sums.need(mut m.shelf, slot, m.aside(slot)) { brick.say("the card did not give the whole game") }
         m.tell_sums()
         m.shell.go_on(now)
         todo = shell.REST
@@ -467,6 +471,24 @@ fn Menu.older_name(m: Menu, slot: u64, version: u32) -> brick.Name {
     name
 }
 
+/// Where device/shelve.sh puts the one in this slot when a newer one comes.
+fn Menu.aside(m: Menu, slot: u64) -> brick.Name { m.older_name(slot, shell.version_of(m.shelf[slot].end)) }
+
+/// Before the friend hears of a game, and before the player says yes to him: sums.blood.
+fn Menu.look_again(mut m: Menu, now: u32) needs { brick.Kernel } {
+    let (slot, asked) = m.shell.looks_at()
+    let i = slot.to_u64()
+    if i >= m.shelf.len() || (slot, asked) == m.again_for && brick.since(now, m.again_at) < 500 || !m.writer.ready(false) { return }
+    m.again_at = now
+    m.again_for = (slot, asked)
+    m.shelf[i].dates()
+    if m.shelf[i].again(m.aside(i), asked) is .Some(cart) {
+        m.shell.put_again(slot, cart.end, cart.known[1])
+        m.shelf[i] = cart
+        m.sums.more = true
+    }
+}
+
 /// Looks for every version of a game that is on the card, and shows them.
 fn Menu.find_versions(mut m: Menu, slot: u64) needs { brick.Kernel } {
     if slot >= m.shelf.len() { return }
@@ -511,7 +533,9 @@ fn Menu.keep(mut m: Menu, slot: u32) needs { brick.Kernel, std.sys.Stdio } {
     let aside = brick.Name.new()
     if slot.to_u64() < m.shelf.len() {
         file = m.shelf[slot.to_u64()].file
-        let old = shell.version_of(m.shelf[slot.to_u64()].end)
+        // Of the file as it is now: the crib can have put a newer one there, and the last one of a friend can still be on its way to the card.
+        let _ = m.writer.ready(true)
+        let old = version_in(file)
         if old > 0 && old != shell.version_of(m.inbox[0..size]) { aside = m.older_name(slot.to_u64(), old) }
     } else {
         file = m.shelf_file(m.shell.slot_title(slot))
@@ -797,7 +821,7 @@ pub fn run(number: u32, kept_folder: str, shelf_folder: str, by_chip: bool, chip
     let m = Menu {
         shell: shell.blank(number), player: brick.Player.open(brick.Name.new()), ear: brick.Ear.open(), radio: brick.Radio.open(number), shelf: [], versions: [],
         shelf_folder: shelf_folder.clone(), kept_folder: kept_folder.clone(), inbox: std.Vec.filled<u8>(INBOX, 0), giving: [], giving_for: 0, writer: brick.Writer.new(), sums: read_sums(sums_file), together: 0, battery_at: 0,
-        hand: brick.Hand.open(), facts: shell.Facts { volume: 0, light: 0, lights: 2, color: shell.first_color(number), lamp: 0, home: 0, version: [0; 8], ears: false, quiet: brick.is_quiet() }, behind: std.Vec.filled<u32>(786432, 0), lamps_at: 0, lamps_turn: 0, switched: -1, switched_at: 0, switch_seen: 0, kept_quiet_at: 0, mic: brick.Mic.new(), air: new_air(), blue: new_air(), read_at: 0, seeks_from: 0, ears_from: 0, pad_at: 0, solid: by_chip, listened_at: 0, heard: [0; 16], heard_size: 0, news_next: 0, runs: 0, newer_at: 0, wants_newer: false, update: [0; 60], update_at: 0, said_update: [0; 60], said_version: 0, said_at: 0, labels: no_labels(), phase: 0, phase_at: brick.now_ms(),
+        hand: brick.Hand.open(), facts: shell.Facts { volume: 0, light: 0, lights: 2, color: shell.first_color(number), lamp: 0, home: 0, version: [0; 8], ears: false, quiet: brick.is_quiet() }, behind: std.Vec.filled<u32>(786432, 0), lamps_at: 0, lamps_turn: 0, switched: -1, switched_at: 0, switch_seen: 0, kept_quiet_at: 0, mic: brick.Mic.new(), air: new_air(), blue: new_air(), read_at: 0, seeks_from: 0, ears_from: 0, pad_at: 0, solid: by_chip, listened_at: 0, heard: [0; 16], heard_size: 0, news_next: 0, runs: 0, newer_at: 0, again_at: 0, again_for: (0, 0), wants_newer: false, update: [0; 60], update_at: 0, said_update: [0; 60], said_version: 0, said_at: 0, labels: no_labels(), phase: 0, phase_at: brick.now_ms(),
     }
     if !m.player.works() {
         brick.say("no screen or no buttons")
@@ -887,7 +911,12 @@ pub fn run(number: u32, kept_folder: str, shelf_folder: str, by_chip: bool, chip
             let next = m.together - 1
             m.together = 0
             armed = false
-            if next < m.shelf.len() { m.play(m.shelf[next].file, m.shell.slot_title(next.to_u32()), brick.PairOrder { seat: (number + 1) % 2, session: m.shell.link.session() }, mut st) }
+            if next >= m.shelf.len() { continue }
+            let _ = m.writer.ready(true)
+            // The one that both said yes to.
+            let file = m.shelf[next].stands(m.aside(next))
+            if file.is_empty() { brick.say("the game for two is not on the card any more"); continue }
+            m.play(file, m.shell.slot_title(next.to_u32()), brick.PairOrder { seat: (number + 1) % 2, session: m.shell.link.session() }, mut st)
         }
     }
     m.sums.close(mut m.shelf, mut m.writer)

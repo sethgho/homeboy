@@ -1018,3 +1018,38 @@ test "two files with the same cart are both there, with and without their sums" 
         assert s.put_end([65; 16], end, 900, sum) && s.put_end([66; 16], end, 900, sum) && s.count == 2
     }
 }
+
+test "a friend asks for the repair of a game, and the menu reads its own one again before the answer" {
+    let (a, b) = (blank(1), blank(2))
+    let (old, new) = ([7u8; 900], [8u8; 950])
+    assert a.put([68, 79], new) && b.put([68, 79], old)
+    a.shelf[0].people = 2
+    let good = a.shelf[0].sum
+    assert b.looks_at() == (0, 0)
+    // While the versions are in the row there is no game to look at.
+    let room = b.desk.room
+    b.desk.room = Room.Versions
+    assert b.looks_at() == (NO_GAME, 0)
+    b.desk.room = room
+    let (first, second, again) = (REST, REST, 0u32)
+    let now: u32 = 100
+    for i in 0u32..400 {
+        now = now + 16
+        carry(now, mut a, mut b)
+        carry(now, mut b, mut a)
+        let todo = a.turn(now, if (i >= 20 && i < 24) || (i >= 30 && i < 34) { pixels.A } else { 0 })
+        if todo & 255 == PLAY_TOGETHER { first = todo }
+        if b.link.phase == link.Phase.Asked && again == 0 {
+            assert b.looks_at() == (0, 1)
+            b.put_again(0, new, 950)
+            again = 1
+            assert b.shelf[0].sum == 0 && b.shelf[0].size == 950 && b.find(a.shelf[0].title) == 0
+        }
+        let other = b.turn(now, if i > 150 && i % 8 < 4 && b.link.phase == link.Phase.Asked { pixels.A } else { 0 })
+        if other & 255 == SUM { b.tell_sum(0, good); b.go_on(now) }
+        if other & 255 == PLAY_TOGETHER { second = other }
+        // The game does not come over the air, because it is here.
+        assert b.link.phase != link.Phase.Taking
+    }
+    assert again == 1 && first == PLAY_TOGETHER && second == PLAY_TOGETHER
+}

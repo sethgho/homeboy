@@ -22,8 +22,10 @@ struct Walls {
     fresh: Vec<u16>, gone: Vec<u16>,
     /// More than half of the faces are new, so this is another house.
     other: bool,
+    /// One time there were not enough places for what was new, so this game breaks its houses and gets more room from then on.
+    breaks: bool,
 }
-const NO_WALLS: Walls = Walls { there: [], room: 0, used: 0, places: [], were: [], stretches: [], old: [], of_cell: [], resting: [], front: 0, many_resting: 0, fresh: [], gone: [], other: true }
+const NO_WALLS: Walls = Walls { there: [], room: 0, used: 0, places: [], were: [], stretches: [], old: [], of_cell: [], resting: [], front: 0, many_resting: 0, fresh: [], gone: [], other: true, breaks: false }
 
 fn cell_of(f: scene.Face) -> u16 { std.num.min(f.cell, 4095).to_u16() }
 fn same_spot(a: stage.Vec3, b: stage.Vec3) -> bool { a.x == b.x && a.y == b.y && a.z == b.z }
@@ -68,7 +70,13 @@ fn Walls.take(mut w: Walls, faces: [scene.Face], many: u64, now: u32) -> bool {
         if !s.found { for i in s.first..s.first + s.many { w.gone.push(w.were[i.to_u64()]) } }
     }
     w.other = w.fresh.len() * 2 > many
-    if w.other || many > w.room || w.fresh.len() > w.ready(now) { w.whole(faces, many); return false }
+    if w.other { w.whole(faces, many); return false }
+    if many > w.room || w.fresh.len() > w.ready(now) {
+        // With all the places that there are, more room is not what it lacks.
+        if w.room < scene.FACES { w.breaks = true; w.grow(many) }
+        w.whole(faces, many)
+        return false
+    }
     for i in w.fresh {
         let place = w.one(now)
         w.places[i.to_u64()] = place
@@ -109,16 +117,23 @@ fn Walls.cut(mut w: Walls, faces: [scene.Face], many: u64) {
     }
 }
 
+/// The room for a house of so many faces. One that breaks has more faces then, and the places of what went away rest.
+fn Walls.wants(w: Walls, many: u64) -> u64 { std.num.min(many + std.num.max(if w.breaks { many } else { many / 4 }, 1024), scene.FACES) }
+/// Twice the room that there was, or all that there can be.
+fn Walls.grow(mut w: Walls, many: u64) { w.make_room(std.num.min(std.num.max(w.wants(many), w.room * 2), scene.FACES)) }
+fn Walls.make_room(mut w: Walls, room: u64) {
+    w.room = room
+    let v = stage.vec(0.0, 0.0, 0.0)
+    w.there = std.Vec.filled<scene.Face>(room, scene.Face { at: v, along: v, up: v, left: 0.0, top: 0.0, wide: 0.0, high: 0.0, surface: 0, cell: 0, light: 0.0, casts: 0 })
+    w.resting = std.Vec.filled<Resting>(room, Resting { place: 0, until: 0 })
+    w.of_cell = std.Vec.filled<u16>(4096, NOWHERE)
+}
+
 /// All faces new, one after the other, with some room for those that come later. The chip gets other memory for them, so nothing rests.
 fn Walls.whole(mut w: Walls, faces: [scene.Face], many: u64) {
-    let wants = std.num.min(many + std.num.max(many / 4, 1024), scene.FACES)
-    if many > w.room || many + 256 > w.room && w.room < scene.FACES || w.room > wants * 2 {
-        w.room = wants
-        let v = stage.vec(0.0, 0.0, 0.0)
-        w.there = std.Vec.filled<scene.Face>(w.room, scene.Face { at: v, along: v, up: v, left: 0.0, top: 0.0, wide: 0.0, high: 0.0, surface: 0, cell: 0, light: 0.0, casts: 0 })
-        w.resting = std.Vec.filled<Resting>(w.room, Resting { place: 0, until: 0 })
-        w.of_cell = std.Vec.filled<u16>(4096, NOWHERE)
-    }
+    let wants = w.wants(many)
+    // Only another house gives room back. This one lacked places a moment ago, or it loses faces and lacks them soon.
+    if many > w.room || many + 256 > w.room && w.room < scene.FACES || w.breaks && w.room < wants || w.other && w.room > wants * 2 { w.make_room(wants) }
     w.cut(faces, many)
     w.places.clear()
     w.fresh.clear()
