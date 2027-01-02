@@ -158,9 +158,10 @@ fn repair_comes() needs { brick.Kernel } {
 
     // A game that a friend gave has no time until the card has it.
     shelf[0].known[2] = 0
-    shelf[0].dates()
+    s.unsaved = false
+    s.date(mut shelf)
     let (_, time) = brick.size_and_time(file)
-    assert shelf[0].known[2] == time && time != 0
+    assert shelf[0].known[2] == time && time != 0 && s.unsaved
 
     // The menu reads a game again while the other process works. Its sum is made after that.
     let w = brick.Writer.new()

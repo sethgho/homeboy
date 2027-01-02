@@ -283,6 +283,8 @@ fn Menu.news_of(m: Menu, name: str) -> ([u8; 60], u32) needs { brick.Kernel } {
 fn Menu.say_what_is_new(mut m: Menu, now: u32, title: [u8; 16]) needs { brick.Kernel } {
     if brick.since(now, m.said_at) < 2000 { return }
     m.said_at = now
+    // What a friend gave during this game is on the card soon after.
+    if m.writer.ready(false) { m.sums.date(mut m.shelf) }
     let label = [0u8; 664]
     if brick.read_tail(m.shelf_file(title), mut label) == 664 && shell.version_of(label) > std.num.max(m.runs, m.said_version) {
         m.said_version = shell.version_of(label)
@@ -481,7 +483,7 @@ fn Menu.look_again(mut m: Menu, now: u32) needs { brick.Kernel } {
     if i >= m.shelf.len() || (slot, asked) == m.again_for && brick.since(now, m.again_at) < 500 || !m.writer.ready(false) { return }
     m.again_at = now
     m.again_for = (slot, asked)
-    m.shelf[i].dates()
+    m.sums.date(mut m.shelf)
     if m.shelf[i].again(m.aside(i), asked) is .Some(cart) {
         m.shell.put_again(slot, cart.end, cart.known[1])
         m.shelf[i] = cart

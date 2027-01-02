@@ -85,10 +85,13 @@ fn Cart.stands(c: Cart, aside: brick.Name) -> brick.Name needs { brick.Kernel } 
 }
 
 /// What a friend gave gets its time when the card has it: from then on a repair of it is another file, and `.sums` keeps its sum.
-fn Cart.dates(mut c: Cart) needs { brick.Kernel } {
-    if c.known[2] != 0 || !c.is_in(c.file) { return }
-    let (_, time) = brick.size_and_time(c.file)
-    c.known[2] = time
+fn Sums.date(mut s: Sums, mut shelf: Vec<Cart>) needs { brick.Kernel } {
+    for i in 0..shelf.len() {
+        if shelf[i].known[2] != 0 || !shelf[i].is_in(shelf[i].file) { continue }
+        let (_, time) = brick.size_and_time(shelf[i].file)
+        shelf[i].known[2] = time
+        s.unsaved = true
+    }
 }
 
 /// This game as the shelf has it now, with no sum, when the menu must read it again. Else `None`. A newer version waits while the older one is in `aside`, because both can play that. But a repair leaves no older one, and a friend can ask with a newer version: `asked`, or 0.
